@@ -1,0 +1,539 @@
+/*
+ * Optional DreamSkin control bindings.
+ *
+ * The accepted Nahida v1.5.0 stylesheet immediately precedes this file and is
+ * the default visual source. Nothing in this file changes the page while the
+ * control center is pristine. User changes opt into the scoped rules below.
+ */
+
+html.codex-dream-skin {
+  --dream-filter-global: blur(var(--dream-glass-blur, 22px)) saturate(1.18);
+  --dream-fill-global: transparent;
+  --dream-filter-sidebar: var(--dream-filter-global);
+  --dream-filter-topbar: var(--dream-filter-global);
+  --dream-filter-composer: var(--dream-filter-global);
+  --dream-filter-cards: var(--dream-filter-global);
+  --dream-filter-right: var(--dream-filter-global);
+  --dream-filter-terminal: var(--dream-filter-global);
+  --dream-filter-overlays: var(--dream-filter-global);
+  --dream-fill-sidebar: var(--dream-fill-global);
+  --dream-fill-topbar: var(--dream-fill-global);
+  --dream-fill-composer: var(--dream-fill-global);
+  --dream-fill-cards: var(--dream-fill-global);
+  --dream-fill-right: var(--dream-fill-global);
+  --dream-fill-terminal: var(--dream-fill-global);
+  --dream-fill-overlays: var(--dream-fill-global);
+  --dream-font-global: inherit;
+  --dream-font-sidebar: inherit;
+  --dream-font-content: inherit;
+  --dream-font-composer: inherit;
+  --dream-font-overlays: inherit;
+  --dream-font-terminal: inherit;
+  --dream-color-global: inherit;
+  --dream-color-sidebar: inherit;
+  --dream-color-content: inherit;
+  --dream-color-composer: inherit;
+  --dream-color-overlays: inherit;
+  --dream-color-terminal: inherit;
+}
+
+/* The title bar is a native drag region. Only real controls receive hit tests. */
+html.codex-dream-skin #dream-skin-control-host {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147482000 !important;
+  display: block !important;
+  overflow: visible !important;
+  pointer-events: none !important;
+}
+
+/*
+ * Keep the native menu strip draggable. The full-screen DreamSkin shadow host
+ * is click-through and must not declare a no-drag region, otherwise Electron
+ * subtracts the entire title bar from the window drag map.
+ */
+html.codex-dream-skin [class~="group/application-menu-top-bar"] {
+  -webkit-app-region: drag !important;
+}
+
+html.codex-dream-skin [class~="group/application-menu-top-bar"] :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"],
+  [role="menuitem"],
+  .no-drag
+) {
+  -webkit-app-region: no-drag !important;
+}
+
+/* Optional wallpaper/video and canvas effects sit above the body art but below Codex. */
+html.codex-dream-skin #dream-skin-media-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  background: transparent;
+}
+
+html.codex-dream-skin body > #root {
+  position: relative;
+  z-index: 2;
+}
+
+/*
+ * The native top menu and navigation rail meet in an L shape. A single
+ * backdrop-filter layer avoids the hard edge produced by two independent
+ * Chromium blur surfaces sampling different pixels at the same boundary.
+ */
+html.codex-dream-skin #dream-skin-chrome-glass-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: none;
+  pointer-events: none;
+  contain: strict;
+  background: transparent;
+}
+
+/*
+ * Never put backdrop-filter on the full-window host. Chromium can leak a
+ * masked backdrop sample outside a concave/disconnected mask, which appears
+ * as a large invisible veil above the composer. Two real adjacent rectangles
+ * render the same material without sampling any content area.
+ */
+html.codex-dream-skin #dream-skin-chrome-glass-layer::before,
+html.codex-dream-skin #dream-skin-chrome-glass-layer::after {
+  content: "";
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  background: transparent;
+}
+
+html.codex-dream-skin #dream-skin-chrome-glass-layer::before {
+  inset: 0 0 auto;
+  height: 36px;
+}
+
+html.codex-dream-skin #dream-skin-chrome-glass-layer::after {
+  inset: 36px auto 0 0;
+  width: var(--dream-sidebar-width, 240px);
+}
+
+html.codex-dream-skin[data-dream-effect-global="gaussian"]
+  #dream-skin-chrome-glass-layer {
+  display: block;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html.codex-dream-skin[data-dream-effect-global="gaussian"]
+  #dream-skin-chrome-glass-layer::before,
+html.codex-dream-skin[data-dream-effect-global="gaussian"]
+  #dream-skin-chrome-glass-layer::after {
+  display: block;
+  -webkit-backdrop-filter: var(--dream-chrome-glass);
+  backdrop-filter: var(--dream-chrome-glass);
+}
+
+/*
+ * Codex creates a full-window cursor-grabbing layer while resizing the side
+ * task or terminal panel. In some Electron builds it survives pointer release
+ * and intercepts every later click. The controller marks only released/stale
+ * instances, so an active resize keeps its native capture surface.
+ */
+html.codex-dream-skin
+  .fixed.inset-0.cursor-grabbing[data-dream-skin-stale-drag-overlay="true"] {
+  pointer-events: none !important;
+}
+
+html.codex-dream-skin #dream-skin-media-layer .dream-skin-wallpaper-media,
+html.codex-dream-skin #dream-skin-media-layer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+html.codex-dream-skin #dream-skin-media-layer .dream-skin-wallpaper-media {
+  object-position: var(--dream-art-position);
+  image-rendering: auto;
+}
+
+html.codex-dream-skin #dream-skin-media-layer .dream-skin-wallpaper-backdrop {
+  z-index: 0;
+  object-fit: cover !important;
+  transform: scale(1.06);
+  filter: blur(28px) saturate(1.08) !important;
+  opacity: .72;
+}
+
+html.codex-dream-skin #dream-skin-media-layer
+  .dream-skin-wallpaper-media:not(.dream-skin-wallpaper-backdrop) {
+  z-index: 1;
+}
+
+html.codex-dream-skin #dream-skin-media-layer canvas {
+  z-index: 2;
+}
+
+html.codex-dream-skin[data-dream-wallpaper-source="custom"] body {
+  background-image: none !important;
+}
+
+/* Effect controls become authoritative only after a user changes a setting. */
+html.codex-dream-skin[data-dream-control-customized="on"]
+  aside.app-shell-left-panel {
+  background: var(--dream-fill-sidebar) !important;
+  -webkit-backdrop-filter: var(--dream-filter-sidebar) !important;
+  backdrop-filter: var(--dream-filter-sidebar) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([class~="group/application-menu-top-bar"], main.main-surface > header.app-header-tint) {
+  background: var(--dream-fill-topbar) !important;
+  -webkit-backdrop-filter: var(--dream-filter-topbar) !important;
+  backdrop-filter: var(--dream-filter-topbar) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  .composer-surface-chrome {
+  background: var(--dream-fill-composer) !important;
+  -webkit-backdrop-filter: var(--dream-filter-composer) !important;
+  backdrop-filter: var(--dream-filter-composer) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is(.dream-glass-surface, .dream-capability-card) {
+  background: var(--dream-fill-cards) !important;
+  -webkit-backdrop-filter: var(--dream-filter-cards) !important;
+  backdrop-filter: var(--dream-filter-cards) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  main.main-surface aside:not(.app-shell-left-panel) {
+  background: var(--dream-fill-right) !important;
+  -webkit-backdrop-filter: var(--dream-filter-right) !important;
+  backdrop-filter: var(--dream-filter-right) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([data-panel-type="terminal"], .xterm, .xterm-viewport) {
+  background: var(--dream-fill-terminal) !important;
+  -webkit-backdrop-filter: var(--dream-filter-terminal) !important;
+  backdrop-filter: var(--dream-filter-terminal) !important;
+}
+
+/*
+ * The accepted legacy layer intentionally kept terminals opaque and only knew
+ * the older tabpanel side drawer. Current Codex uses a plain aside for side
+ * tasks and an opaque app-theme wrapper around xterm. Gaussian glass is the
+ * default, so these two surfaces must not depend on the customized bit.
+ */
+html.codex-dream-skin main.main-surface aside:not(.app-shell-left-panel) {
+  background-color: var(--dream-fill-right) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: var(--dream-filter-right) !important;
+  backdrop-filter: var(--dream-filter-right) !important;
+}
+
+/* The drawer owns one Gaussian sample; nested shells and its toolbar must not
+   add a second tinted blur layer. */
+html.codex-dream-skin main.main-surface aside:not(.app-shell-left-panel)
+  :is(.dream-glass-surface, .h-toolbar) {
+  background-color: transparent !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.codex-dream-skin main.main-surface
+  div[class*="bg-token-main-surface-primary"]:has(.xterm) {
+  background-color: var(--dream-fill-terminal) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: var(--dream-filter-terminal) !important;
+  backdrop-filter: var(--dream-filter-terminal) !important;
+}
+
+html.codex-dream-skin main.main-surface
+  div[class~="bg-token-main-surface-primary"]:has(.xterm)
+  > .h-toolbar-pane {
+  background-color: transparent !important;
+  background-image: none !important;
+  border-color: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.codex-dream-skin main.main-surface div.app-theme:has(.xterm),
+html.codex-dream-skin :is(.xterm, .xterm-screen, .xterm-viewport) {
+  --vscode-terminal-background: transparent !important;
+  --vscode-panel-background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/*
+ * Use one continuous chrome material. The accepted visual had three slightly
+ * different blur, saturation and brightness recipes for the sidebar and top
+ * bars, which produced a visible seam at their shared edges.
+ */
+html.codex-dream-skin {
+  --dream-chrome-glass: blur(26px) saturate(1.24);
+}
+
+html.codex-dream-skin[data-dream-effect-global="gaussian"]
+  body > #root aside.app-shell-left-panel,
+html.codex-dream-skin[data-dream-effect-global="gaussian"]
+  [class~="group/application-menu-top-bar"] {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/*
+ * Current Codex mounts 224px vertical fade masks for tool/activity groups near
+ * the sticky composer. When several groups overlap the footer they resemble a
+ * large Gaussian veil above the input. Keep their native scroll boxes, but
+ * remove only the visual mask inside the conversation.
+ */
+html.codex-dream-skin main.main-surface .thread-scroll-container
+  .vertical-scroll-fade-mask {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+/*
+ * Codex paints a full-height footer wash behind the composer. With a wallpaper
+ * this reads as a second glass sheet beginning above the input. The composer
+ * already owns its own Gaussian surface, so remove only that redundant wash.
+ */
+html.codex-dream-skin main.main-surface [data-thread-scroll-footer="true"] {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.codex-dream-skin main.main-surface
+  [data-thread-scroll-footer="true"]
+  > .pointer-events-none.absolute.inset-x-0.bottom-0 {
+  display: none !important;
+}
+
+/*
+ * Current Codex inserts an empty banner slot before the actual new-task home
+ * content. The legacy layout treated the first child as the hero and gave it a
+ * full viewport height, which pushed the title, project search and composer
+ * below the fold. Keep the native banner slot collapsed when it is empty.
+ */
+html.codex-dream-skin .dream-home > .home-banners:empty,
+html.codex-dream-skin .dream-home > div:has(> .home-banners:empty) {
+  min-height: 0 !important;
+  height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  flex: 0 0 0 !important;
+  overflow: hidden !important;
+}
+
+/* The task title is pure text and controls, never a second material strip. */
+html.codex-dream-skin.dream-art-wide[data-dream-control-customized]
+  main.main-surface > header.app-header-tint,
+html.codex-dream-skin.dream-art-wide[data-dream-control-customized]
+  main.main-surface > header.app-header-tint
+  [data-testid="app-shell-header-context-menu-surface"] {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.codex-dream-skin :is(
+  [class~="group/application-menu-top-bar"],
+  main.main-surface > header.app-header-tint
+) :is(button, [role="button"]) {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/*
+ * Side-task tabs stay in the drawer toolbar. Avoid inherited full-width tabs
+ * and solid token fills that can hide labels or displace toolbar actions.
+ */
+html.codex-dream-skin main.main-surface aside:not(.app-shell-left-panel)
+  .h-toolbar {
+  min-width: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+html.codex-dream-skin main.main-surface aside:not(.app-shell-left-panel)
+  [class~="group/tab"] {
+  width: auto !important;
+  min-width: 76px !important;
+  max-width: 156px !important;
+  flex: 0 1 156px !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]) {
+  background: var(--dream-fill-overlays) !important;
+  -webkit-backdrop-filter: var(--dream-filter-overlays) !important;
+  backdrop-filter: var(--dream-filter-overlays) !important;
+}
+
+/* Font and ink ranges are also opt-in; the old page remains untouched by default. */
+html.codex-dream-skin[data-dream-control-customized="on"] body {
+  color: var(--dream-color-global) !important;
+  font-family: var(--dream-font-global) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"] aside.app-shell-left-panel,
+html.codex-dream-skin[data-dream-control-customized="on"] aside.app-shell-left-panel * {
+  color: var(--dream-color-sidebar) !important;
+  font-family: var(--dream-font-sidebar) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([data-message-author-role], article, .thread-scroll-container) {
+  color: var(--dream-color-content) !important;
+  font-family: var(--dream-font-content) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"] .composer-surface-chrome,
+html.codex-dream-skin[data-dream-control-customized="on"] .composer-surface-chrome * {
+  color: var(--dream-color-composer) !important;
+  font-family: var(--dream-font-composer) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]),
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]) * {
+  color: var(--dream-color-overlays) !important;
+  font-family: var(--dream-font-overlays) !important;
+}
+
+html.codex-dream-skin[data-dream-control-customized="on"]
+  :is([data-panel-type="terminal"], .xterm, .xterm *) {
+  color: var(--dream-color-terminal) !important;
+  font-family: var(--dream-font-terminal) !important;
+}
+
+/* Explicitly disabled wallpaper ranges use the old palette, never a cyan veil. */
+html.codex-dream-skin[data-dream-wallpaper-sidebar="off"] aside.app-shell-left-panel,
+html.codex-dream-skin[data-dream-wallpaper-topbar="off"]
+  :is([class~="group/application-menu-top-bar"], main.main-surface > header.app-header-tint),
+html.codex-dream-skin[data-dream-wallpaper-main="off"] main.main-surface,
+html.codex-dream-skin[data-dream-wallpaper-right="off"]
+  main.main-surface aside:not(.app-shell-left-panel),
+html.codex-dream-skin[data-dream-wallpaper-terminal="off"]
+  :is([data-panel-type="terminal"], .xterm-viewport) {
+  background: var(--dream-surface) !important;
+  background-image: none !important;
+}
+
+html.codex-dream-skin[data-dream-glass-motion="on"] .dream-skin-glass-active {
+  position: relative;
+  z-index: 2;
+  transform:
+    perspective(900px)
+    rotateX(var(--dream-tilt-x, 0deg))
+    rotateY(var(--dream-tilt-y, 0deg))
+    translateZ(2px);
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition:
+    transform 80ms linear,
+    border-color 160ms ease,
+    box-shadow 160ms ease !important;
+  border-color: rgb(255 255 255 / .58) !important;
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / .62),
+    0 16px 42px rgb(30 70 43 / .14) !important;
+}
+
+html.codex-dream-skin #dream-skin-pointer-light {
+  position: fixed;
+  z-index: 1500;
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background: radial-gradient(
+    circle,
+    rgb(255 255 255 / .2),
+    rgb(177 255 190 / .08) 38%,
+    transparent 70%
+  );
+  filter: blur(10px);
+  contain: strict;
+}
+
+/* Native confirmation and branch dialogs keep their native geometry and stay interactive. */
+html.codex-dream-skin :is(
+  [role="dialog"]:not([aria-label*="预览"]),
+  [data-radix-popper-content-wrapper]
+) {
+  z-index: 2147483000 !important;
+  pointer-events: auto !important;
+}
+
+/* Codex image preview is a fixed lightbox; never turn it into an in-flow card. */
+html.codex-dream-skin [role="dialog"][aria-label*="预览"] {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  transform: none !important;
+  pointer-events: none !important;
+}
+
+html.codex-dream-skin:has([role="dialog"]) #dream-skin-control-host {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/*
+ * The legacy skin used soft text shadows to lift a few headings from the
+ * wallpaper. On current Chromium subpixel rendering those shadows resemble a
+ * theme outline, so remove only the shadows introduced by that legacy layer.
+ * Native text sizing, weight, color, and layout remain unchanged.
+ */
+html.codex-dream-skin :is(
+  [class~="group/application-menu-top-bar"],
+  main.main-surface > header.app-header-tint,
+  .dream-home [data-feature="game-source"]
+),
+html.codex-dream-skin :is(
+  [class~="group/application-menu-top-bar"],
+  main.main-surface > header.app-header-tint,
+  .dream-home [data-feature="game-source"]
+) * {
+  text-shadow: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.codex-dream-skin .dream-skin-glass-active {
+    transform: none !important;
+    transition: none !important;
+  }
+
+  html.codex-dream-skin #dream-skin-pointer-light {
+    display: none !important;
+  }
+}

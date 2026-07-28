@@ -1,0 +1,1297 @@
+// Shared renderer control center. It is prepended to the renderer payload by
+// the platform injector and intentionally has no Node or privileged API access.
+globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
+  const {
+    artUrl,
+    theme = {},
+    runtime = {},
+    root = document.documentElement,
+  } = context || {};
+  const STORAGE_KEY = "codex-dream-skin-control-center/v4";
+  const DB_NAME = "codex-dream-skin-local-assets";
+  const DB_STORE = "assets";
+  const HOST_ID = "dream-skin-control-host";
+  const MEDIA_ID = "dream-skin-media-layer";
+  const CHROME_GLASS_ID = "dream-skin-chrome-glass-layer";
+  const LIGHT_ID = "dream-skin-pointer-light";
+  const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
+  const CAPABILITIES = [
+    ["极致优化 UI 和动效", "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。"],
+    ["极致减小软件体积", "请系统分析当前项目的依赖、资源、构建产物与重复实现，在不损失功能的前提下极致减小软件体积。"],
+    ["极致提升性能", "请定位当前项目的启动、渲染、计算、IO 与内存瓶颈，并以可验证指标为依据进行极致性能优化。"],
+    ["极致提高安全性", "请全面审查当前项目的输入、权限、凭据、依赖、通信与数据边界，并进行极致安全加固与验证。"],
+  ];
+  const FONT_RANGES = ["global", "sidebar", "content", "composer", "overlays", "terminal"];
+  const EFFECT_RANGES = ["global", "sidebar", "topbar", "composer", "cards", "right", "terminal", "overlays"];
+  const WALLPAPER_RANGES = ["sidebar", "topbar", "main", "right", "terminal"];
+  const EFFECTS = new Set(["gaussian", "liquid", "blur", "clear", "inherit"]);
+  const RANGE_LABELS = {
+    global: "全局", sidebar: "侧边栏", topbar: "顶栏", main: "主内容",
+    content: "对话内容", composer: "输入区", cards: "卡片", right: "右侧工具",
+    terminal: "终端", overlays: "菜单与弹窗",
+  };
+  const defaultSettings = {
+    version: 4,
+    customized: false,
+    autoAccent: true,
+    customAccent: "#78c95a",
+    wallpaper: {
+      source: "default",
+      id: null,
+      name: "当前主题壁纸",
+      fit: "smart",
+      clarity: 100,
+      fitModeVersion: 1,
+    },
+    wallpaperRanges: Object.fromEntries(WALLPAPER_RANGES.map((name) => [name, true])),
+    ripples: false,
+    leaves: false,
+    glassMotion: true,
+    usageVisible: true,
+    performance: {
+      animationFps: "system",
+      effectResolution: 1,
+      antialias: true,
+      pauseHidden: true,
+      domOptimization: true,
+      gpuHints: true,
+    },
+    effects: {
+      global: "gaussian",
+      sidebar: "inherit",
+      topbar: "inherit",
+      composer: "inherit",
+      cards: "inherit",
+      right: "inherit",
+      terminal: "inherit",
+      overlays: "inherit",
+    },
+    fonts: Object.fromEntries(FONT_RANGES.map((name) => [name, "inherit"])),
+    colors: Object.fromEntries(FONT_RANGES.map((name) => [name, "inherit"])),
+  };
+
+  let destroyed = false;
+  let host = null;
+  let shadow = null;
+  let panel = null;
+  let mediaLayer = null;
+  let chromeGlassLayer = null;
+  let wallpaperBackdropNode = null;
+  let imageNode = null;
+  let videoNode = null;
+  let rippleCanvas = null;
+  let leafCanvas = null;
+  let rippleContext = null;
+  let leafContext = null;
+  let animationFrame = 0;
+  let pointerFrame = 0;
+  let activeGlass = null;
+  let importedWallpaperUrl = null;
+  let importedFontUrl = null;
+  let mediaGeneration = 0;
+  let resizeObserver = null;
+  let dragOverlayObserver = null;
+  let dragOverlayReleaseTimer = 0;
+  let primaryPointerDown = false;
+  let activeResizeGesture = false;
+  let usageSnapshot = runtime.usage || null;
+  let lastAnimationAt = 0;
+  let lastRippleAt = 0;
+  let ripples = [];
+  let leaves = [];
+  let panelOpen = false;
+  let bodyReadyHandler = null;
+
+  const safeJson = (value, fallback) => {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const mergeSettings = (stored) => {
+    const next = structuredClone(defaultSettings);
+    if (!stored || typeof stored !== "object") return next;
+    for (const key of [
+      "customized", "autoAccent", "customAccent", "ripples", "leaves",
+      "glassMotion", "usageVisible",
+    ]) {
+      if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
+    }
+    for (const key of ["wallpaper", "wallpaperRanges", "performance", "effects", "fonts", "colors"]) {
+      if (stored[key] && typeof stored[key] === "object" && !Array.isArray(stored[key])) {
+        Object.assign(next[key], stored[key]);
+      }
+    }
+    if (next.wallpaper.source !== "default" &&
+        !Number.isFinite(stored.wallpaper?.fitModeVersion)) {
+      next.wallpaper.fit = "smart";
+      next.wallpaper.fitModeVersion = 1;
+    }
+    return next;
+  };
+  let settings = mergeSettings(safeJson(localStorage.getItem(STORAGE_KEY), null));
+  const isLegacyDefaultVisual = (value) => (
+    value.wallpaper?.source === "default" &&
+    WALLPAPER_RANGES.every((range) => value.wallpaperRanges?.[range] === true) &&
+    value.autoAccent === true &&
+    value.ripples === false &&
+    value.leaves === false &&
+    value.glassMotion === true &&
+    value.usageVisible === true &&
+    value.performance?.animationFps === "system" &&
+    Number(value.performance?.effectResolution) === 1 &&
+    value.performance?.antialias === true &&
+    value.performance?.pauseHidden === true &&
+    value.performance?.domOptimization === true &&
+    value.performance?.gpuHints === true &&
+    value.effects?.global === "gaussian" &&
+    EFFECT_RANGES.filter((range) => range !== "global")
+      .every((range) => value.effects?.[range] === "inherit") &&
+    FONT_RANGES.every((range) =>
+      value.fonts?.[range] === "inherit" && value.colors?.[range] === "inherit")
+  );
+  // v4 previews could persist `customized: true` even after every control was
+  // returned to its default. Normalize that stale bit so an untouched control
+  // panel is pixel-equivalent to the accepted legacy page.
+  const normalizedLegacyDefault = isLegacyDefaultVisual(settings);
+  if (normalizedLegacyDefault) settings.customized = false;
+  const persist = () => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch {}
+  };
+  persist();
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
+  const setAttr = (name, value) => {
+    const normalized = String(value);
+    if (root.getAttribute(name) !== normalized) root.setAttribute(name, normalized);
+  };
+  const setVar = (name, value) => {
+    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+  };
+  const removeVar = (name) => root.style.removeProperty(name);
+
+  const openDb = () => new Promise((resolve, reject) => {
+    if (!globalThis.indexedDB) return reject(new Error("IndexedDB unavailable"));
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(DB_STORE)) {
+        request.result.createObjectStore(DB_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("IndexedDB failed"));
+  });
+  const dbGet = async (key) => {
+    const db = await openDb();
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = db.transaction(DB_STORE, "readonly");
+        const request = transaction.objectStore(DB_STORE).get(key);
+        request.onsuccess = () => resolve(request.result ?? null);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  };
+  const dbPut = async (key, value) => {
+    const db = await openDb();
+    try {
+      await new Promise((resolve, reject) => {
+        const transaction = db.transaction(DB_STORE, "readwrite");
+        transaction.objectStore(DB_STORE).put(value, key);
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+      });
+    } finally {
+      db.close();
+    }
+  };
+
+  const sourceForWallpaper = async () => {
+    if (settings.wallpaper.source === "wallpaper-engine") {
+      const item = runtime.wallpaperEngine?.catalog?.find((candidate) =>
+        candidate.id === settings.wallpaper.id);
+      if (item?.playable && item.contentUrl) {
+        const contentUrl = item.appContentUrl || item.contentUrl;
+        return {
+          url: contentUrl,
+          fallbackUrl: item.appPreviewUrl || item.previewUrl || "",
+          type: /^video/i.test(item.type) || /\.(?:mp4|webm|m4v|mov)(?:$|\?)/i.test(contentUrl)
+            ? "video" : "image",
+          name: item.title,
+          crossOrigin: /^https?:/i.test(contentUrl),
+        };
+      }
+      if (item?.appPreviewUrl || item?.previewUrl) {
+        const previewUrl = item.appPreviewUrl || item.previewUrl;
+        return {
+          url: previewUrl,
+          type: "image",
+          name: item.title,
+          crossOrigin: /^https?:/i.test(previewUrl),
+        };
+      }
+    }
+    if (settings.wallpaper.source === "imported") {
+      const record = await dbGet("wallpaper").catch(() => null);
+      if (record?.blob instanceof Blob) {
+        if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
+        importedWallpaperUrl = URL.createObjectURL(record.blob);
+        return {
+          url: importedWallpaperUrl,
+          type: String(record.type || record.blob.type).startsWith("video/") ? "video" : "image",
+          name: record.name || "导入壁纸",
+        };
+      }
+    }
+    return { url: artUrl, type: "image", name: theme.name || "当前主题壁纸" };
+  };
+
+  const updateAccentFromMedia = async (node) => {
+    if (!settings.autoAccent || !node) return;
+    if (settings.wallpaper.source === "default") {
+      const value = typeof theme?.palette?.accent === "string" ? theme.palette.accent.trim() : "";
+      if (/^#[\da-f]{6}$/i.test(value)) {
+        const number = Number.parseInt(value.slice(1), 16);
+        const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
+        setVar("--ds-user-accent", value);
+        setVar("--ds-accent-rgb", rgb);
+        setVar("--ds-green", value);
+      }
+      return;
+    }
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 12;
+      canvas.height = 12;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(node, 0, 0, 12, 12);
+      const data = ctx.getImageData(0, 0, 12, 12).data;
+      let red = 0;
+      let green = 0;
+      let blue = 0;
+      let weight = 0;
+      for (let index = 0; index < data.length; index += 4) {
+        if (data[index + 3] < 96) continue;
+        const max = Math.max(data[index], data[index + 1], data[index + 2]);
+        const min = Math.min(data[index], data[index + 1], data[index + 2]);
+        const saturation = max - min;
+        const sampleWeight = 1 + saturation / 48;
+        red += data[index] * sampleWeight;
+        green += data[index + 1] * sampleWeight;
+        blue += data[index + 2] * sampleWeight;
+        weight += sampleWeight;
+      }
+      if (weight < 1) return;
+      const rgb = [red, green, blue].map((value) => Math.round(value / weight));
+      setVar("--ds-user-accent", `rgb(${rgb.join(" ")})`);
+      setVar("--ds-accent-rgb", rgb.join(" "));
+      setVar("--ds-green", `rgb(${rgb.join(" ")})`);
+    } catch {
+      // Canvas sampling may be unavailable for a remote media source. The
+      // selected custom/theme accent remains intact.
+    }
+  };
+
+  const applyCustomAccent = () => {
+    if (settings.autoAccent) return;
+    const value = /^#[\da-f]{6}$/i.test(settings.customAccent) ? settings.customAccent : "#78c95a";
+    setVar("--ds-user-accent", value);
+    const number = Number.parseInt(value.slice(1), 16);
+    const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
+    setVar("--ds-accent-rgb", rgb);
+    setVar("--ds-green", value);
+  };
+
+  const configureMediaNode = async () => {
+    if (!mediaLayer) return;
+    const generation = ++mediaGeneration;
+    wallpaperBackdropNode?.remove();
+    imageNode?.remove();
+    videoNode?.remove();
+    wallpaperBackdropNode = null;
+    imageNode = null;
+    videoNode = null;
+    if (settings.wallpaper.source === "default") {
+      setAttr("data-dream-wallpaper-source", "default");
+      settings.wallpaper.name = theme.name || "当前主题壁纸";
+      renderWallpaperStatus();
+      return;
+    }
+    setAttr("data-dream-wallpaper-source", "custom");
+    const source = await sourceForWallpaper();
+    const mountWallpaperBackdrop = (url) => {
+      wallpaperBackdropNode?.remove();
+      wallpaperBackdropNode = null;
+      if (!url || generation !== mediaGeneration) return;
+      wallpaperBackdropNode = document.createElement("img");
+      wallpaperBackdropNode.className =
+        "dream-skin-wallpaper-media dream-skin-wallpaper-backdrop";
+      wallpaperBackdropNode.alt = "";
+      wallpaperBackdropNode.decoding = "async";
+      if (/^https?:/i.test(url)) wallpaperBackdropNode.crossOrigin = "anonymous";
+      wallpaperBackdropNode.src = url;
+      mediaLayer.prepend(wallpaperBackdropNode);
+    };
+    const applyMediaFit = (node) => {
+      const width = Number(node.videoWidth || node.naturalWidth || 0);
+      const height = Number(node.videoHeight || node.naturalHeight || 0);
+      const requested = ["cover", "contain"].includes(settings.wallpaper.fit)
+        ? settings.wallpaper.fit : "smart";
+      let resolved = requested;
+      if (requested === "smart") {
+        const sourceRatio = width > 0 && height > 0 ? width / height : 0;
+        const viewportRatio = innerWidth / Math.max(1, innerHeight);
+        const mismatch = sourceRatio > 0
+          ? Math.max(sourceRatio / viewportRatio, viewportRatio / sourceRatio) : 1;
+        resolved = mismatch > 1.18 ? "contain" : "cover";
+      }
+      node.style.objectFit = resolved;
+      node.dataset.dreamWallpaperFit = resolved;
+      if (resolved === "contain") {
+        mountWallpaperBackdrop(source.fallbackUrl || source.url);
+      } else {
+        wallpaperBackdropNode?.remove();
+        wallpaperBackdropNode = null;
+      }
+    };
+    const common = (node) => {
+      node.className = "dream-skin-wallpaper-media";
+      node.style.objectFit = settings.wallpaper.fit === "contain" ? "contain" : "cover";
+      const clarity = clamp(Number(settings.wallpaper.clarity) || 100, 80, 130);
+      const contrast = 1 + (clarity - 100) * 0.004;
+      const saturation = 1 + (clarity - 100) * 0.0015;
+      node.style.filter = clarity === 100
+        ? "none" : `contrast(${contrast.toFixed(3)}) saturate(${saturation.toFixed(3)})`;
+      if (source.crossOrigin) node.crossOrigin = "anonymous";
+      return node;
+    };
+    const mountImage = (url) => {
+      if (!url || generation !== mediaGeneration) return;
+      videoNode?.remove();
+      videoNode = null;
+      imageNode?.remove();
+      imageNode = common(document.createElement("img"));
+      imageNode.decoding = "async";
+      imageNode.addEventListener("load", () => {
+        applyMediaFit(imageNode);
+        updateAccentFromMedia(imageNode);
+      }, { once: true });
+      imageNode.src = url;
+      mediaLayer.prepend(imageNode);
+    };
+    if (source.type === "video") {
+      videoNode = common(document.createElement("video"));
+      videoNode.autoplay = true;
+      videoNode.loop = true;
+      videoNode.muted = true;
+      videoNode.playsInline = true;
+      videoNode.preload = "auto";
+      videoNode.addEventListener("loadeddata", () => {
+        applyMediaFit(videoNode);
+        updateAccentFromMedia(videoNode);
+      }, { once: true });
+      videoNode.addEventListener("error", () => mountImage(source.fallbackUrl), { once: true });
+      videoNode.src = source.url;
+      mediaLayer.prepend(videoNode);
+      videoNode.play().catch(() => {});
+    } else {
+      mountImage(source.url);
+    }
+    settings.wallpaper.name = source.name;
+    if (!settings.autoAccent) applyCustomAccent();
+    renderWallpaperStatus();
+  };
+
+  const sizeCanvases = () => {
+    if (!rippleCanvas || !leafCanvas) return;
+    const scale = clamp(Number(settings.performance.effectResolution) || 1, 0.5, 1);
+    const ratio = Math.min(devicePixelRatio || 1, 2) * scale;
+    const width = Math.max(1, Math.round(innerWidth * ratio));
+    const height = Math.max(1, Math.round(innerHeight * ratio));
+    for (const canvas of [rippleCanvas, leafCanvas]) {
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+        canvas.style.width = `${innerWidth}px`;
+        canvas.style.height = `${innerHeight}px`;
+      }
+    }
+    rippleContext = rippleCanvas.getContext("2d", { alpha: true, desynchronized: true });
+    leafContext = leafCanvas.getContext("2d", { alpha: true, desynchronized: true });
+    if (rippleContext) rippleContext.imageSmoothingEnabled = settings.performance.antialias;
+    if (leafContext) leafContext.imageSmoothingEnabled = settings.performance.antialias;
+  };
+
+  const mediaPoint = (clientX, clientY) => {
+    const scaleX = (rippleCanvas?.width || innerWidth) / Math.max(1, innerWidth);
+    const scaleY = (rippleCanvas?.height || innerHeight) / Math.max(1, innerHeight);
+    return { x: clientX * scaleX, y: clientY * scaleY, scale: (scaleX + scaleY) / 2 };
+  };
+
+  const drawRipples = () => {
+    if (!rippleContext || !rippleCanvas) return;
+    rippleContext.clearRect(0, 0, rippleCanvas.width, rippleCanvas.height);
+    if (!settings.ripples) {
+      ripples = [];
+      return;
+    }
+    const next = [];
+    for (const ripple of ripples) {
+      ripple.life += 1;
+      const progress = ripple.life / ripple.duration;
+      if (progress >= 1) continue;
+      const radius = ripple.start + progress * ripple.max;
+      const alpha = (1 - progress) * 0.34;
+      rippleContext.beginPath();
+      rippleContext.arc(ripple.x, ripple.y, radius, 0, Math.PI * 2);
+      rippleContext.strokeStyle = `rgba(255,255,255,${alpha})`;
+      rippleContext.lineWidth = Math.max(1, 2.2 * ripple.scale * (1 - progress * 0.6));
+      rippleContext.stroke();
+      rippleContext.beginPath();
+      rippleContext.arc(ripple.x, ripple.y, radius * 0.72, 0, Math.PI * 2);
+      rippleContext.strokeStyle = `rgba(116,211,164,${alpha * 0.62})`;
+      rippleContext.lineWidth = Math.max(0.8, 1.3 * ripple.scale);
+      rippleContext.stroke();
+      next.push(ripple);
+    }
+    ripples = next;
+  };
+
+  const seedLeaves = () => {
+    const count = Math.round(18 * clamp(Number(settings.performance.effectResolution) || 1, 0.5, 1));
+    leaves = Array.from({ length: count }, (_, index) => ({
+      x: Math.random() * (leafCanvas?.width || innerWidth),
+      y: Math.random() * (leafCanvas?.height || innerHeight),
+      size: 5 + Math.random() * 11,
+      speed: 0.25 + Math.random() * 0.55,
+      drift: Math.random() * Math.PI * 2,
+      spin: Math.random() * Math.PI * 2,
+      hue: 86 + Math.random() * 34,
+      delay: index / count,
+    }));
+  };
+
+  const drawLeaves = () => {
+    if (!leafContext || !leafCanvas) return;
+    leafContext.clearRect(0, 0, leafCanvas.width, leafCanvas.height);
+    if (!settings.leaves) return;
+    if (!leaves.length) seedLeaves();
+    const ratio = leafCanvas.height / Math.max(1, innerHeight);
+    for (const leaf of leaves) {
+      leaf.y += leaf.speed * ratio;
+      leaf.x += Math.sin(leaf.drift += 0.009) * 0.34 * ratio;
+      leaf.spin += 0.012;
+      if (leaf.y > leafCanvas.height + 30) {
+        leaf.y = -30;
+        leaf.x = Math.random() * leafCanvas.width;
+      }
+      leafContext.save();
+      leafContext.translate(leaf.x, leaf.y);
+      leafContext.rotate(leaf.spin);
+      leafContext.scale(1, 0.58);
+      leafContext.beginPath();
+      leafContext.ellipse(0, 0, leaf.size * ratio, leaf.size * 0.58 * ratio, 0, 0, Math.PI * 2);
+      leafContext.fillStyle = `hsla(${leaf.hue}, 64%, 50%, .52)`;
+      leafContext.fill();
+      leafContext.strokeStyle = "rgba(255,255,255,.34)";
+      leafContext.lineWidth = Math.max(0.6, ratio * 0.7);
+      leafContext.stroke();
+      leafContext.restore();
+    }
+  };
+
+  const animationLoop = (timestamp) => {
+    animationFrame = 0;
+    if (destroyed || !mediaLayer) return;
+    const fpsSetting = settings.performance.animationFps;
+    const fps = fpsSetting === "system" ? 0 : clamp(Number(fpsSetting) || 60, 24, 165);
+    const interval = fps ? 1000 / fps : 0;
+    if (!interval || timestamp - lastAnimationAt >= interval) {
+      lastAnimationAt = timestamp;
+      drawRipples();
+      drawLeaves();
+    }
+    if (settings.ripples || settings.leaves) animationFrame = requestAnimationFrame(animationLoop);
+  };
+  const ensureAnimation = () => {
+    if ((settings.ripples || settings.leaves) && !animationFrame &&
+      !(settings.performance.pauseHidden && document.hidden)) {
+      animationFrame = requestAnimationFrame(animationLoop);
+    }
+  };
+
+  const applyRangeSettings = () => {
+    const effectTokens = {
+      gaussian: { filter: "blur(26px) saturate(1.24)", fill: "transparent", blur: "26px" },
+      liquid: { filter: "blur(32px) saturate(1.48) contrast(1.035)", fill: "transparent", blur: "32px" },
+      blur: { filter: "blur(14px) saturate(1.06)", fill: "transparent", blur: "14px" },
+      clear: { filter: "none", fill: "transparent", blur: "0px" },
+    };
+    const globalEffect = effectTokens[settings.effects.global] || effectTokens.gaussian;
+    setAttr("data-dream-control-customized", settings.customized ? "on" : "off");
+    if (settings.customized) root.style.setProperty("--dream-glass-blur", globalEffect.blur);
+    else root.style.removeProperty("--dream-glass-blur");
+    setAttr("data-dream-auto-accent", settings.autoAccent ? "on" : "off");
+    setAttr("data-dream-ripples", settings.ripples ? "on" : "off");
+    setAttr("data-dream-leaves", settings.leaves ? "on" : "off");
+    setAttr("data-dream-glass-motion", settings.glassMotion ? "on" : "off");
+    setAttr("data-dream-dom-optimization", settings.performance.domOptimization ? "on" : "off");
+    setAttr("data-dream-gpu-hints", settings.performance.gpuHints ? "on" : "off");
+    for (const range of WALLPAPER_RANGES) {
+      setAttr(`data-dream-wallpaper-${range}`, settings.wallpaperRanges[range] === false ? "off" : "on");
+    }
+    for (const range of EFFECT_RANGES) {
+      const effect = EFFECTS.has(settings.effects[range]) ? settings.effects[range] : "inherit";
+      setAttr(`data-dream-effect-${range}`, effect);
+      const tokens = effect === "inherit" ? globalEffect : (effectTokens[effect] || globalEffect);
+      setVar(`--dream-filter-${range}`, tokens.filter);
+      setVar(`--dream-fill-${range}`, tokens.fill);
+    }
+    for (const range of FONT_RANGES) {
+      const font = String(settings.fonts[range] || "inherit").slice(0, 180);
+      const color = String(settings.colors[range] || "inherit").slice(0, 64);
+      setVar(`--dream-font-${range}`, font === "inherit" ? "inherit" : font);
+      setVar(`--dream-color-${range}`, /^(?:inherit|#[\da-f]{6})$/i.test(color) ? color : "inherit");
+    }
+    setVar("--dream-effect-resolution", String(settings.performance.effectResolution));
+    setAttr("data-dream-antialias", settings.performance.antialias ? "on" : "off");
+    if (!settings.autoAccent) applyCustomAccent();
+    sizeCanvases();
+    ensureAnimation();
+    renderUsage();
+  };
+
+  const formatTokens = (value) => {
+    const number = Number(value) || 0;
+    if (number >= 1_000_000_000) return `${(number / 1_000_000_000).toFixed(1)}B`;
+    if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1)}M`;
+    if (number >= 1_000) return `${(number / 1_000).toFixed(1)}K`;
+    return String(number);
+  };
+  const formatReset = (seconds) => {
+    if (!Number.isFinite(Number(seconds))) return "未知";
+    const delta = Math.max(0, Number(seconds) * 1000 - Date.now());
+    const hours = Math.floor(delta / 3_600_000);
+    const minutes = Math.floor((delta % 3_600_000) / 60_000);
+    if (hours >= 24) return `${Math.floor(hours / 24)}天${hours % 24}小时`;
+    if (hours > 0) return `${hours}小时${minutes}分`;
+    return `${minutes}分钟`;
+  };
+  const usageWindowsHtml = (compact = false) => {
+    const windows = Array.isArray(usageSnapshot?.windows) ? usageSnapshot.windows : [];
+    const preferred = compact
+      ? ["5h", "7d"].map((label) => windows.find((window) =>
+        String(window?.label || "").toLowerCase() === label) || { label, unavailable: true })
+      : (windows.length ? windows : [{ label: "5h", unavailable: true }, { label: "7d", unavailable: true }]);
+    return preferred.map((window) => `
+      <div class="usage-window${compact ? " compact" : ""}" title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
+        <span>${escapeHtml(window.label)}</span>
+        <div class="usage-track"><i style="width:${window.unavailable ? 0 : clamp(Number(window.remainingPercent) || 0, 0, 100)}%"></i></div>
+        <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
+      </div>`).join("");
+  };
+  const renderUsage = () => {
+    if (!shadow) return;
+    const compact = shadow.querySelector(".usage-compact");
+    const detail = shadow.querySelector(".usage-detail");
+    const meter = shadow.querySelector(".usage-meter");
+    if (meter) meter.hidden = !settings.usageVisible;
+    if (compact) {
+      const total = usageSnapshot?.tokens?.total;
+      compact.innerHTML = `${usageWindowsHtml(true)}
+        <span class="usage-token-compact" title="今日 Token">T ${Number.isFinite(total) ? formatTokens(total) : "—"}</span>`;
+    }
+    if (detail) {
+      const tokens = usageSnapshot?.tokens;
+      detail.innerHTML = `${usageWindowsHtml(false)}
+        <div class="token-summary">
+          <span>今日 Token</span><b>${tokens ? formatTokens(tokens.total) : "—"}</b>
+          <small>${tokens ? `输入 ${formatTokens(tokens.input)} · 缓存 ${formatTokens(tokens.cachedInput)} · 输出 ${formatTokens(tokens.output)}` : "等待今日 Codex 用量快照"}</small>
+        </div>`;
+    }
+  };
+  const renderWallpaperStatus = () => {
+    if (!shadow) return;
+    const target = shadow.querySelector("[data-wallpaper-status]");
+    if (target) target.textContent = settings.wallpaper.name || "当前主题壁纸";
+  };
+
+  const writeComposerPrompt = (prompt) => {
+    const editor = document.querySelector(
+      '[data-ds-part="composer"] textarea, [data-ds-part="composer"] [contenteditable="true"], ' +
+      '.composer-surface-chrome textarea, .composer-surface-chrome [contenteditable="true"]',
+    );
+    if (!editor) return false;
+    editor.focus?.();
+    if ("value" in editor) editor.value = prompt;
+    else editor.textContent = prompt;
+    const EventConstructor = globalThis.InputEvent || globalThis.Event;
+    if (typeof EventConstructor === "function") {
+      editor.dispatchEvent?.(new EventConstructor("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: prompt,
+      }));
+    }
+    return true;
+  };
+
+  const reconcileCapabilityCards = () => {
+    const source = document.querySelector?.('[data-feature="game-source"]');
+    if (!source?.parentElement) {
+      document.getElementById(CAPABILITY_GRID_ID)?.remove();
+      return;
+    }
+    for (const nativeGroup of source.parentElement.querySelectorAll?.(
+      '[class~="group/home-suggestions"]',
+    ) || []) {
+      nativeGroup.setAttribute("data-dream-native-suggestions", "hidden");
+    }
+    let grid = document.getElementById(CAPABILITY_GRID_ID);
+    if (!grid || grid.parentElement !== source.parentElement) {
+      grid?.remove();
+      grid = document.createElement("div");
+      grid.id = CAPABILITY_GRID_ID;
+      grid.setAttribute("role", "list");
+      source.parentElement.appendChild(grid);
+    }
+    if (grid.children.length === CAPABILITIES.length) return;
+    grid.replaceChildren();
+    for (const [label, prompt] of CAPABILITIES) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "dream-capability-card";
+      card.setAttribute("role", "listitem");
+      card.setAttribute("aria-label", `${label}：写入优化目标`);
+      card.innerHTML = `<strong>${escapeHtml(label)}</strong><small>点击写入优化目标 →</small>`;
+      card.addEventListener("click", () => writeComposerPrompt(prompt));
+      grid.appendChild(card);
+    }
+  };
+
+  const panelMarkup = () => {
+    const catalog = Array.isArray(runtime.wallpaperEngine?.catalog)
+      ? runtime.wallpaperEngine.catalog : [];
+    const effectOptions = [
+      ["inherit", "继承"], ["gaussian", "高斯模糊"], ["liquid", "液态玻璃"],
+      ["blur", "普通模糊"], ["clear", "透明"],
+    ];
+    const fontPresets = [
+      ["inherit", "继承"], ['"Microsoft YaHei UI", "Microsoft YaHei", sans-serif', "微软雅黑"],
+      ['"SimSun", serif', "宋体"], ['"Segoe UI Variable", "Segoe UI", sans-serif', "Segoe UI"],
+      ['"Cascadia Mono", "Consolas", monospace', "Cascadia Mono"],
+    ];
+    return `
+      <button class="launcher" type="button" aria-label="打开 DreamSkin 控制中心" title="DreamSkin 控制中心">
+        <span class="launcher-mark">${runtime.dreamSkinIconUrl
+          ? `<img src="${escapeHtml(runtime.dreamSkinIconUrl)}" alt="">` : "叶"}</span><span>DreamSkin</span>
+      </button>
+      <div class="usage-meter" title="点击打开额度详情">
+        <div class="usage-compact"></div>
+      </div>
+      <section class="panel" aria-label="DreamSkin 控制中心" hidden>
+        <header>
+          <div><strong>DreamSkin 控制中心</strong><small>壁纸、玻璃、字体与性能</small></div>
+          <button type="button" data-action="close" aria-label="关闭">×</button>
+        </header>
+        <nav>
+          <button type="button" data-tab="wallpaper" aria-selected="true">壁纸</button>
+          <button type="button" data-tab="glass">玻璃</button>
+          <button type="button" data-tab="type">字体</button>
+          <button type="button" data-tab="performance">性能</button>
+          <button type="button" data-tab="usage">额度</button>
+        </nav>
+        <main>
+          <article data-page="wallpaper">
+            <div class="section-title"><span>当前壁纸</span><b data-wallpaper-status>${escapeHtml(settings.wallpaper.name)}</b></div>
+            <div class="button-row">
+              <button type="button" data-action="wallpaper-default">恢复默认壁纸</button>
+              <label class="file-button">导入图片 / MP4<input data-input="wallpaper-file" type="file" accept="image/*,video/mp4,video/webm,video/quicktime"></label>
+            </div>
+            <label>Wallpaper Engine 壁纸
+              <select data-setting="wallpaper-engine">
+                <option value="">已识别 ${catalog.length} 个项目 · 请选择</option>
+                ${catalog.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)} · ${escapeHtml(item.playable ? item.type : `${item.type}（使用预览）`)}</option>`).join("")}
+              </select>
+            </label>
+            <div class="settings-grid">
+              <label><span>画面适配</span><select data-wallpaper-setting="fit">
+                ${[["smart", "智能适配（推荐）"], ["cover", "铺满画面"], ["contain", "完整显示"]]
+                  .map(([value, label]) => `<option value="${value}" ${settings.wallpaper.fit === value ? "selected" : ""}>${label}</option>`).join("")}
+              </select></label>
+              <label><span>清晰度增强</span><input type="range" min="80" max="130" step="5"
+                value="${clamp(Number(settings.wallpaper.clarity) || 100, 80, 130)}"
+                data-wallpaper-setting="clarity"></label>
+            </div>
+            <div class="section-title"><span>壁纸延伸范围</span><small>默认全部开启</small></div>
+            <div class="range-grid">
+              ${WALLPAPER_RANGES.map((range) => `<label class="check"><input type="checkbox" data-wallpaper-range="${range}" ${settings.wallpaperRanges[range] === false ? "" : "checked"}><span>${RANGE_LABELS[range]}</span></label>`).join("")}
+            </div>
+            <div class="split">
+              <label class="check"><input type="checkbox" data-setting="autoAccent" ${settings.autoAccent ? "checked" : ""}><span>自动提取主题色</span></label>
+              <label>自定义主题色<input type="color" data-setting="customAccent" value="${escapeHtml(settings.customAccent)}" ${settings.autoAccent ? "disabled" : ""}></label>
+            </div>
+            <div class="split">
+              <label class="check"><input type="checkbox" data-setting="ripples" ${settings.ripples ? "checked" : ""}><span>鼠标水波纹（默认关）</span></label>
+              <label class="check"><input type="checkbox" data-setting="leaves" ${settings.leaves ? "checked" : ""}><span>落叶（默认关）</span></label>
+            </div>
+          </article>
+          <article data-page="glass" hidden>
+            <p class="hint">高斯模糊为默认全局效果。各范围可单独覆盖，性能档位不会缩小高斯模糊范围或强度。</p>
+            <div class="settings-grid">
+              ${EFFECT_RANGES.map((range) => `<label><span>${RANGE_LABELS[range]}</span><select data-effect-range="${range}">${effectOptions.map(([value, label]) => `<option value="${value}" ${settings.effects[range] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
+            </div>
+            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>玻璃随鼠标微倾斜并显示局部光效</span></label>
+          </article>
+          <article data-page="type" hidden>
+            <p class="hint">字体与颜色可以按区域分别应用。导入字体仅保存在本机 IndexedDB。</p>
+            <div class="button-row">
+              <button type="button" data-action="font-yahei">一键全局微软雅黑</button>
+              <label class="file-button">导入字体<input data-input="font-file" type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"></label>
+            </div>
+            <div class="settings-grid type-grid">
+              ${FONT_RANGES.map((range) => `<div class="type-row"><b>${RANGE_LABELS[range]}</b><select data-font-range="${range}">${fontPresets.map(([value, label]) => `<option value="${escapeHtml(value)}" ${settings.fonts[range] === value ? "selected" : ""}>${label}</option>`).join("")}<option value="__imported__">已导入字体</option></select><label class="color-field"><input type="color" data-color-range="${range}" value="${settings.colors[range] === "inherit" ? "#111111" : escapeHtml(settings.colors[range])}"><span>颜色</span></label><button type="button" data-color-reset="${range}">继承</button></div>`).join("")}
+            </div>
+          </article>
+          <article data-page="performance" hidden>
+            <p class="hint">性能设置只调整动画与特效采样，不减少高斯模糊覆盖。隐藏窗口时默认暂停可选动画。</p>
+            <div class="settings-grid">
+              <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
+              <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+            </div>
+            ${[["antialias", "Canvas 抗锯齿"], ["pauseHidden", "后台暂停可选动画"], ["domOptimization", "限制 DOM 扫描与合并更新"], ["gpuHints", "启用 GPU 合成提示"]].map(([key, label]) => `<label class="check"><input type="checkbox" data-performance="${key}" ${settings.performance[key] ? "checked" : ""}><span>${label}</span></label>`).join("")}
+          </article>
+          <article data-page="usage" hidden>
+            <p class="hint">从本机 Codex 会话的 token_count 快照读取；不访问 auth.json，不上传凭据。</p>
+            <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
+            <div class="usage-detail"></div>
+          </article>
+        </main>
+        <footer><span>本机配置 · 无云同步</span><button type="button" data-action="reset">恢复默认</button></footer>
+      </section>`;
+  };
+
+  const controlCss = `
+    :host {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147482000;
+      display: block;
+      overflow: visible;
+      pointer-events: none;
+      color: #111;
+      font-family: "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
+    }
+    *,*::before,*::after { box-sizing: border-box; }
+    button,input,select { font: inherit; color: inherit; }
+    .launcher,.usage-meter,.panel,.panel * {
+      -webkit-app-region: no-drag !important;
+      app-region: no-drag !important;
+    }
+    .launcher,.usage-meter,.panel { pointer-events: auto; }
+    .launcher { position:fixed; top:7px; right:132px; z-index:720; height:28px; padding:0 10px 0 5px; border:0; border-radius:10px; display:flex; align-items:center; gap:6px; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; touch-action:manipulation; user-select:none; }
+    .launcher:hover { background:rgba(255,255,255,.28); }
+    .launcher-mark { width:20px; height:20px; display:grid; place-items:center; overflow:hidden; border-radius:7px; color:#17351c; background:transparent; font-size:12px; font-weight:700; }
+    .launcher-mark img { display:block; width:100%; height:100%; object-fit:cover; }
+    .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:280px; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
+    .usage-compact { display:flex; align-items:center; gap:7px; height:100%; }
+    .usage-window { display:grid; grid-template-columns:28px 1fr 36px; align-items:center; gap:7px; min-height:29px; font-size:12px; }
+    .usage-window.compact { grid-template-columns:22px 48px 28px; gap:4px; min-height:18px; font-size:10px; }
+    .usage-window span { font-weight:650; }
+    .usage-window b { text-align:right; font-variant-numeric:tabular-nums; }
+    .usage-track { height:5px; overflow:hidden; border-radius:99px; background:rgba(17,17,17,.12); }
+    .usage-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#47b95c,#a4db58); }
+    .usage-token-compact { margin-left:auto; padding-left:7px; border-left:1px solid rgba(17,17,17,.16); font-size:10px; font-weight:650; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .usage-unavailable { color:rgba(17,17,17,.62); font-size:11px; white-space:nowrap; }
+    .panel { position:fixed; z-index:1600; top:45px; right:14px; bottom:14px; width:min(430px,calc(100vw - 28px)); min-width:0; max-width:calc(100vw - 28px); overflow:hidden; border:1px solid rgba(255,255,255,.5); border-radius:24px; color:#111; background:rgba(255,255,255,.08); -webkit-backdrop-filter:blur(34px) saturate(1.48); backdrop-filter:blur(34px) saturate(1.48); box-shadow:inset 0 1px rgba(255,255,255,.72),0 22px 70px rgba(22,45,31,.2); transform-origin:top right; animation:panel-in .2s cubic-bezier(.2,.8,.2,1); }
+    @keyframes panel-in { from { opacity:0; transform:translateY(-5px) scale(.985); } }
+    .panel>header { height:68px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
+    .panel>header div { display:grid; gap:2px; }
+    .panel>header strong { font-size:17px; font-weight:700; }
+    .panel>header small { font-size:11px; color:rgba(17,17,17,.58); }
+    .panel>header button { width:32px; height:32px; border:0; border-radius:10px; background:transparent; font-size:24px; cursor:pointer; }
+    .panel>header button:hover { background:rgba(17,17,17,.08); }
+    nav { height:46px; padding:6px 10px; display:flex; gap:3px; border-bottom:1px solid rgba(17,17,17,.08); }
+    nav button { flex:1; border:0; border-radius:10px; background:transparent; font-size:12px; cursor:pointer; }
+    nav button[aria-selected="true"] { background:rgba(255,255,255,.36); box-shadow:inset 0 1px rgba(255,255,255,.62); font-weight:650; }
+    main { position:absolute; inset:114px 0 45px; min-width:0; max-width:100%; overflow-x:hidden; overflow-y:auto; padding:16px 18px 28px; scrollbar-width:thin; }
+    article { display:grid; width:100%; min-width:0; max-width:100%; gap:14px; overflow-x:hidden; }
+    article[hidden] { display:none !important; }
+    .section-title { display:flex; min-width:0; max-width:100%; align-items:baseline; justify-content:space-between; gap:12px; }
+    .section-title>* { min-width:0; max-width:100%; }
+    .section-title span { font-size:13px; font-weight:700; }
+    .section-title b,.section-title small { color:rgba(17,17,17,.58); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    label { display:grid; gap:6px; color:rgba(17,17,17,.72); font-size:11px; }
+    select,input[type="color"] { width:100%; min-width:0; max-width:100%; height:34px; border:1px solid rgba(17,17,17,.12); border-radius:10px; background:rgba(255,255,255,.26); padding:0 10px; outline:none; text-overflow:ellipsis; }
+    select:focus,input:focus { border-color:rgba(61,151,78,.52); box-shadow:0 0 0 3px rgba(83,180,102,.12); }
+    input[type="color"] { padding:4px; }
+    .button-row,.split { display:flex; min-width:0; max-width:100%; gap:10px; align-items:center; }
+    .button-row>* { min-width:0; max-width:100%; flex:1; }
+    .split>* { min-width:0; max-width:100%; flex:1; }
+    .button-row button,.file-button,footer button,.type-row>button { min-height:35px; border:1px solid rgba(17,17,17,.1); border-radius:11px; background:rgba(255,255,255,.26); display:grid; place-items:center; padding:0 10px; cursor:pointer; font-size:12px; }
+    .button-row button:hover,.file-button:hover,footer button:hover,.type-row>button:hover { background:rgba(255,255,255,.44); }
+    .file-button input { display:none; }
+    .range-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    .check { min-height:34px; display:flex; align-items:center; gap:8px; padding:7px 9px; border-radius:10px; background:rgba(255,255,255,.16); color:#111; cursor:pointer; }
+    .check input { accent-color:#56b865; }
+    .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .settings-grid label { min-width:0; }
+    .settings-grid label>span { font-weight:650; color:#111; }
+    .hint { margin:0; padding:11px 12px; border-radius:12px; background:rgba(255,255,255,.2); color:rgba(17,17,17,.68); font-size:11px; line-height:1.55; }
+    .type-grid { display:block; }
+    .type-row { display:grid; grid-template-columns:58px 1fr 54px 44px; align-items:center; gap:7px; min-height:48px; border-bottom:1px solid rgba(17,17,17,.08); }
+    .type-row b { font-size:11px; }
+    .type-row select { min-width:0; }
+    .color-field { display:flex; align-items:center; gap:4px; }
+    .color-field input { width:28px; height:28px; padding:3px; }
+    .color-field span { font-size:10px; }
+    .type-row>button { min-height:28px; padding:0 5px; font-size:10px; }
+    .usage-detail { display:grid; gap:8px; padding:12px; border-radius:14px; background:rgba(255,255,255,.18); }
+    .token-summary { display:grid; grid-template-columns:1fr auto; gap:4px; padding-top:7px; border-top:1px solid rgba(17,17,17,.1); font-size:12px; }
+    .token-summary small { grid-column:1/-1; color:rgba(17,17,17,.58); }
+    footer { position:absolute; inset:auto 0 0; height:45px; padding:7px 14px 7px 20px; display:flex; align-items:center; justify-content:space-between; border-top:1px solid rgba(17,17,17,.08); background:rgba(255,255,255,.12); color:rgba(17,17,17,.5); font-size:10px; }
+    footer button { min-height:28px; }
+    @media (max-width:900px) { .usage-meter { display:none; } .launcher { right:118px; } }
+    @media (prefers-reduced-motion:reduce) { .panel { animation:none; } }
+  `;
+
+  const showTab = (name) => {
+    for (const button of shadow.querySelectorAll("[data-tab]")) {
+      button.setAttribute("aria-selected", button.dataset.tab === name ? "true" : "false");
+    }
+    for (const page of shadow.querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== name;
+    if (name === "usage") renderUsage();
+  };
+  const setPanelOpen = (open) => {
+    panelOpen = Boolean(open);
+    if (panel) panel.hidden = !panelOpen;
+    host?.setAttribute("data-open", panelOpen ? "true" : "false");
+  };
+
+  const installImportedFont = async () => {
+    const record = await dbGet("font").catch(() => null);
+    if (!record?.blob) return false;
+    if (importedFontUrl) URL.revokeObjectURL(importedFontUrl);
+    importedFontUrl = URL.createObjectURL(record.blob);
+    const face = new FontFace("DreamSkin Imported", `url("${importedFontUrl}")`);
+    await face.load();
+    document.fonts.add(face);
+    return true;
+  };
+
+  const onShadowClick = async (event) => {
+    const button = event.target.closest("button,[data-tab],.usage-meter");
+    if (!button) return;
+    if (button.classList.contains("launcher")) return setPanelOpen(!panelOpen);
+    if (button.classList.contains("usage-meter")) {
+      setPanelOpen(true);
+      return showTab("usage");
+    }
+    if (button.dataset.tab) return showTab(button.dataset.tab);
+    const action = button.dataset.action;
+    if (action === "close") return setPanelOpen(false);
+    if (action === "wallpaper-default") {
+      settings.customized = true;
+      settings.wallpaper = structuredClone(defaultSettings.wallpaper);
+      persist();
+      applyRangeSettings();
+      await configureMediaNode();
+    } else if (action === "font-yahei") {
+      settings.customized = true;
+      for (const range of FONT_RANGES) settings.fonts[range] = '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
+      persist();
+      applyRangeSettings();
+      for (const select of shadow.querySelectorAll("[data-font-range]")) select.value = settings.fonts[select.dataset.fontRange];
+    } else if (action === "reset") {
+      settings = structuredClone(defaultSettings);
+      persist();
+      applyRangeSettings();
+      await configureMediaNode();
+      setPanelOpen(false);
+    } else if (button.dataset.colorReset) {
+      settings.customized = true;
+      const range = button.dataset.colorReset;
+      settings.colors[range] = "inherit";
+      persist();
+      applyRangeSettings();
+    }
+  };
+
+  const onShadowChange = async (event) => {
+    const input = event.target;
+    if (input.dataset.input === "wallpaper-file" && input.files?.[0]) {
+      const file = input.files[0];
+      if (!(file.type.startsWith("image/") || file.type.startsWith("video/")) || file.size > 2 * 1024 * 1024 * 1024) return;
+      await dbPut("wallpaper", { blob: file, name: file.name, type: file.type });
+      settings.customized = true;
+      settings.wallpaper = {
+        source: "imported", id: null, name: file.name,
+        fit: "smart", clarity: 100, fitModeVersion: 1,
+      };
+      persist();
+      applyRangeSettings();
+      await configureMediaNode();
+      input.value = "";
+      return;
+    }
+    if (input.dataset.input === "font-file" && input.files?.[0]) {
+      const file = input.files[0];
+      if (file.size < 1 || file.size > 64 * 1024 * 1024) return;
+      await dbPut("font", { blob: file, name: file.name, type: file.type });
+      if (await installImportedFont()) {
+        settings.customized = true;
+        for (const range of FONT_RANGES) settings.fonts[range] = '"DreamSkin Imported"';
+        persist();
+        applyRangeSettings();
+      }
+      input.value = "";
+      return;
+    }
+    if (input.dataset.setting === "wallpaper-engine" && input.value) {
+      const item = runtime.wallpaperEngine?.catalog?.find((candidate) => candidate.id === input.value);
+      if (!item) return;
+      settings.customized = true;
+      settings.wallpaper = {
+        source: "wallpaper-engine", id: item.id, name: item.title,
+        fit: "smart", clarity: 100, fitModeVersion: 1,
+      };
+      persist();
+      applyRangeSettings();
+      await configureMediaNode();
+      return;
+    }
+    if (input.dataset.wallpaperSetting) {
+      settings.customized = true;
+      const key = input.dataset.wallpaperSetting;
+      settings.wallpaper[key] = key === "clarity" ? Number(input.value) : input.value;
+      settings.wallpaper.fitModeVersion = 1;
+      persist();
+      applyRangeSettings();
+      await configureMediaNode();
+      return;
+    }
+    if (input.dataset.setting) {
+      const key = input.dataset.setting;
+      settings.customized = true;
+      settings[key] = input.type === "checkbox" ? input.checked : input.value;
+      if (key === "autoAccent") {
+        const color = shadow.querySelector('[data-setting="customAccent"]');
+        if (color) color.disabled = settings.autoAccent;
+        if (settings.autoAccent) await configureMediaNode();
+      }
+      persist();
+      applyRangeSettings();
+      return;
+    }
+    if (input.dataset.wallpaperRange) {
+      settings.customized = true;
+      settings.wallpaperRanges[input.dataset.wallpaperRange] = input.checked;
+      persist();
+      applyRangeSettings();
+      return;
+    }
+    if (input.dataset.effectRange) {
+      settings.customized = true;
+      settings.effects[input.dataset.effectRange] = input.value;
+      persist();
+      applyRangeSettings();
+      return;
+    }
+    if (input.dataset.fontRange) {
+      settings.customized = true;
+      const range = input.dataset.fontRange;
+      if (input.value === "__imported__") {
+        if (await installImportedFont()) settings.fonts[range] = '"DreamSkin Imported"';
+      } else settings.fonts[range] = input.value;
+      persist();
+      applyRangeSettings();
+      return;
+    }
+    if (input.dataset.colorRange) {
+      settings.customized = true;
+      settings.colors[input.dataset.colorRange] = input.value;
+      persist();
+      applyRangeSettings();
+      return;
+    }
+    if (input.dataset.performance) {
+      settings.customized = true;
+      const key = input.dataset.performance;
+      settings.performance[key] = input.type === "checkbox" ? input.checked
+        : key === "effectResolution" ? Number(input.value) : input.value;
+      persist();
+      applyRangeSettings();
+    }
+  };
+
+  const glassSelector = [
+    '[data-ds-part="composer"]',
+    '[role="menu"]', '[data-radix-popper-content-wrapper]>*',
+    '.dream-skin-tilt', '.dream-capability-card', '[class*="rounded-xl"][class*="border"]',
+    '[class*="rounded-2xl"][class*="border"]',
+  ].join(",");
+  const resetActiveGlass = () => {
+    if (!activeGlass) return;
+    activeGlass.classList.remove("dream-skin-glass-active");
+    activeGlass.style.removeProperty("--dream-tilt-x");
+    activeGlass.style.removeProperty("--dream-tilt-y");
+    activeGlass = null;
+    const light = document.getElementById(LIGHT_ID);
+    if (light) light.hidden = true;
+  };
+  const updateGlassPointer = (event) => {
+    if (!settings.glassMotion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const candidate = event.target?.closest?.(glassSelector);
+    if (!candidate || host?.contains(candidate)) return resetActiveGlass();
+    if (candidate.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
+      return resetActiveGlass();
+    }
+    const rect = candidate.getBoundingClientRect();
+    if (rect.width < 80 || rect.height < 34 || rect.width > innerWidth * 0.82 || rect.height > innerHeight * 0.72) {
+      return resetActiveGlass();
+    }
+    if (candidate !== activeGlass) {
+      resetActiveGlass();
+      activeGlass = candidate;
+      activeGlass.classList.add("dream-skin-glass-active");
+    }
+    if (pointerFrame) return;
+    const clientX = event.clientX;
+    const clientY = event.clientY;
+    pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = 0;
+      if (!activeGlass) return;
+      const current = activeGlass.getBoundingClientRect();
+      const x = clamp((clientX - current.left) / current.width, 0, 1);
+      const y = clamp((clientY - current.top) / current.height, 0, 1);
+      activeGlass.style.setProperty("--dream-tilt-x", `${((0.5 - y) * 2.1).toFixed(2)}deg`);
+      activeGlass.style.setProperty("--dream-tilt-y", `${((x - 0.5) * 2.5).toFixed(2)}deg`);
+      const light = document.getElementById(LIGHT_ID);
+      if (light) {
+        light.hidden = false;
+        light.style.left = `${clientX - 110}px`;
+        light.style.top = `${clientY - 110}px`;
+      }
+    });
+  };
+
+  const onPointerMove = (event) => {
+    updateGlassPointer(event);
+    if (!settings.ripples || event.pointerType === "touch") return;
+    const current = performance.now();
+    if (current - lastRippleAt < 52) return;
+    lastRippleAt = current;
+    const point = mediaPoint(event.clientX, event.clientY);
+    ripples.push({
+      x: point.x, y: point.y, scale: point.scale,
+      life: 0, duration: 70, start: 3 * point.scale, max: 74 * point.scale,
+    });
+    if (ripples.length > 20) ripples.shift();
+    ensureAnimation();
+  };
+
+  const dragOverlaySelector = ".fixed.inset-0.cursor-grabbing[aria-hidden='true']";
+  const releaseStaleDragOverlays = () => {
+    if (primaryPointerDown && activeResizeGesture) return;
+    document.querySelectorAll(dragOverlaySelector).forEach((node) => {
+      node.setAttribute("data-dream-skin-stale-drag-overlay", "true");
+    });
+  };
+  const scheduleDragOverlayRelease = () => {
+    if (dragOverlayReleaseTimer) clearTimeout(dragOverlayReleaseTimer);
+    dragOverlayReleaseTimer = setTimeout(() => {
+      dragOverlayReleaseTimer = 0;
+      releaseStaleDragOverlays();
+    }, 80);
+  };
+  const onDragOverlayMutations = (records) => {
+    const blockerChanged = records.some((record) => {
+      if (record.type === "attributes") {
+        return record.target.matches?.(dragOverlaySelector) &&
+          !record.target.hasAttribute("data-dream-skin-stale-drag-overlay");
+      }
+      return [...record.addedNodes].some((node) =>
+        node.nodeType === Node.ELEMENT_NODE &&
+        (node.matches?.(dragOverlaySelector) || node.querySelector?.(dragOverlaySelector)));
+    });
+    if (!blockerChanged) return;
+    if (primaryPointerDown && !activeResizeGesture) releaseStaleDragOverlays();
+    else scheduleDragOverlayRelease();
+  };
+  const isResizeGestureTarget = (node) => {
+    for (let current = node; current && current !== document.body; current = current.parentElement) {
+      if (current.matches?.('[role="separator"],[data-panel-resize-handle-id],[class*="resize-handle"]')) {
+        return true;
+      }
+      if (/(?:col|row|ew|ns)-resize/.test(getComputedStyle(current).cursor)) return true;
+    }
+    return false;
+  };
+  const onPrimaryPointerDown = (event) => {
+    if (event.isPrimary === false || event.button !== 0) return;
+    primaryPointerDown = true;
+    activeResizeGesture = isResizeGestureTarget(event.target);
+    if (dragOverlayReleaseTimer) {
+      clearTimeout(dragOverlayReleaseTimer);
+      dragOverlayReleaseTimer = 0;
+    }
+    if (!activeResizeGesture) releaseStaleDragOverlays();
+  };
+  const onPrimaryPointerRelease = (event) => {
+    if (event?.isPrimary === false) return;
+    primaryPointerDown = false;
+    activeResizeGesture = false;
+    scheduleDragOverlayRelease();
+  };
+  const onPointerOut = (event) => {
+    if (!event.relatedTarget) resetActiveGlass();
+  };
+  const onVisibility = () => {
+    if (document.hidden && settings.performance.pauseHidden) {
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      animationFrame = 0;
+      videoNode?.pause();
+    } else {
+      videoNode?.play().catch(() => {});
+      ensureAnimation();
+    }
+  };
+
+  const install = async () => {
+    if (destroyed || !document.body) return;
+    document.getElementById(HOST_ID)?.remove();
+    document.getElementById(MEDIA_ID)?.remove();
+    document.getElementById(CHROME_GLASS_ID)?.remove();
+    document.getElementById(LIGHT_ID)?.remove();
+    mediaLayer = document.createElement("div");
+    mediaLayer.id = MEDIA_ID;
+    mediaLayer.innerHTML = '<canvas class="dream-skin-ripples"></canvas><canvas class="dream-skin-leaves"></canvas>';
+    document.body.prepend(mediaLayer);
+    rippleCanvas = mediaLayer.querySelector(".dream-skin-ripples");
+    leafCanvas = mediaLayer.querySelector(".dream-skin-leaves");
+    chromeGlassLayer = document.createElement("div");
+    chromeGlassLayer.id = CHROME_GLASS_ID;
+    chromeGlassLayer.setAttribute("aria-hidden", "true");
+    mediaLayer.after(chromeGlassLayer);
+    const light = document.createElement("div");
+    light.id = LIGHT_ID;
+    light.hidden = true;
+    document.body.appendChild(light);
+    host = document.createElement("div");
+    host.id = HOST_ID;
+    host.setAttribute("data-dream-skin-ui", "true");
+    document.body.appendChild(host);
+    shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
+    panel = shadow.querySelector(".panel");
+    shadow.addEventListener("click", onShadowClick);
+    shadow.addEventListener("change", onShadowChange);
+    resizeObserver = new ResizeObserver(sizeCanvases);
+    resizeObserver.observe(document.documentElement);
+    dragOverlayObserver = new MutationObserver(onDragOverlayMutations);
+    dragOverlayObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-dream-skin-stale-drag-overlay"],
+    });
+    document.addEventListener("pointerdown", onPrimaryPointerDown, true);
+    document.addEventListener("pointerup", onPrimaryPointerRelease, true);
+    document.addEventListener("pointercancel", onPrimaryPointerRelease, true);
+    window.addEventListener("blur", onPrimaryPointerRelease);
+    document.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.addEventListener("pointerout", onPointerOut, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    await installImportedFont().catch(() => false);
+    applyRangeSettings();
+    await configureMediaNode();
+    renderUsage();
+    scheduleDragOverlayRelease();
+    reconcileCapabilityCards();
+  };
+
+  const updateUsage = (next) => {
+    if (next && typeof next === "object") usageSnapshot = next;
+    renderUsage();
+  };
+  globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
+
+  const cleanup = () => {
+    if (destroyed) return;
+    destroyed = true;
+    if (typeof document.removeEventListener === "function") {
+      if (bodyReadyHandler) document.removeEventListener("DOMContentLoaded", bodyReadyHandler);
+      document.removeEventListener("pointerdown", onPrimaryPointerDown, true);
+      document.removeEventListener("pointerup", onPrimaryPointerRelease, true);
+      document.removeEventListener("pointercancel", onPrimaryPointerRelease, true);
+      document.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerout", onPointerOut);
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+    window.removeEventListener("blur", onPrimaryPointerRelease);
+    if (dragOverlayReleaseTimer) clearTimeout(dragOverlayReleaseTimer);
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    resizeObserver?.disconnect();
+    dragOverlayObserver?.disconnect();
+    resetActiveGlass();
+    host?.remove();
+    mediaLayer?.remove();
+    chromeGlassLayer?.remove();
+    chromeGlassLayer = null;
+    wallpaperBackdropNode = null;
+    document.getElementById(CAPABILITY_GRID_ID)?.remove();
+    for (const nativeGroup of document.querySelectorAll?.(
+      '[data-dream-native-suggestions="hidden"]',
+    ) || []) {
+      nativeGroup.removeAttribute("data-dream-native-suggestions");
+    }
+    document.getElementById(LIGHT_ID)?.remove();
+    if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
+    if (importedFontUrl) URL.revokeObjectURL(importedFontUrl);
+    if (globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ === updateUsage) {
+      delete globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__;
+    }
+    for (const attribute of [...root.attributes]) {
+      if (attribute.name.startsWith("data-dream-effect-") ||
+          attribute.name.startsWith("data-dream-wallpaper-") ||
+          ["data-dream-auto-accent", "data-dream-ripples", "data-dream-leaves",
+            "data-dream-glass-motion", "data-dream-dom-optimization", "data-dream-gpu-hints",
+            "data-dream-antialias", "data-dream-control-customized",
+            "data-dream-wallpaper-source"].includes(attribute.name)) {
+        root.removeAttribute(attribute.name);
+      }
+    }
+    for (const property of [...root.style]) {
+      if (property.startsWith("--dream-font-") || property.startsWith("--dream-color-") ||
+          property === "--dream-effect-resolution" || property === "--ds-user-accent") {
+        root.style.removeProperty(property);
+      }
+    }
+  };
+
+  if (document.body) install();
+  else if (typeof document.addEventListener === "function") {
+    bodyReadyHandler = () => install();
+    document.addEventListener("DOMContentLoaded", bodyReadyHandler, { once: true });
+  }
+  return {
+    cleanup,
+    updateUsage,
+    apply: applyRangeSettings,
+    reconcile: reconcileCapabilityCards,
+    open: () => setPanelOpen(true),
+    close: () => setPanelOpen(false),
+    isOpen: () => panelOpen,
+    host: () => host,
+    settings: () => structuredClone(settings),
+  };
+};

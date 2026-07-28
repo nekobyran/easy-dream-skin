@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createLocalRuntimeBridge, readLatestCodexUsage } from "../scripts/local-runtime-bridge.mjs";
+import { loadPayload } from "../scripts/injector.mjs";
+
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-local-bridge-"));
+const steamRoot = path.join(root, "Steam");
+const projectId = "999999999999";
+const projectRoot = path.join(
+  steamRoot,
+  "steamapps",
+  "workshop",
+  "content",
+  "431960",
+  projectId,
+);
+const codexHome = path.join(root, "codex-home");
+const now = new Date();
+const localYear = String(now.getFullYear());
+const localMonth = String(now.getMonth() + 1).padStart(2, "0");
+const localDay = String(now.getDate()).padStart(2, "0");
+const sessionRoot = path.join(codexHome, "sessions", localYear, localMonth, localDay);
+const oldSessionRoot = path.join(codexHome, "sessions", "2020", "01", "01");
+const todayAt = (hour, minute) => new Date(
+  now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0,
+).toISOString();
+const media = Buffer.from("nahida-video-fixture", "utf8");
+const reset5h = Math.floor(Date.now() / 1000) + 3000;
+const reset7d = Math.floor(Date.now() / 1000) + 300000;
+
+await fs.mkdir(projectRoot, { recursive: true });
+await fs.mkdir(sessionRoot, { recursive: true });
+await fs.mkdir(oldSessionRoot, { recursive: true });
+await fs.writeFile(path.join(projectRoot, "wallpaper.mp4"), media);
+await fs.writeFile(path.join(projectRoot, "preview.png"), Buffer.from("preview"));
+await fs.writeFile(path.join(projectRoot, "project.json"), JSON.stringify({
+  title: "Nahida Test Video",
+  type: "video",
+  file: "wallpaper.mp4",
+  preview: "preview.png",
+}));
+await fs.writeFile(path.join(sessionRoot, "fixture.jsonl"), [
+  JSON.stringify({ timestamp: todayAt(12, 0), payload: { type: "ignored" } }),
+  JSON.stringify({
+    timestamp: todayAt(12, 1),
+    payload: {
+      type: "token_count",
+      info: {
+        last_token_usage: {
+          input_tokens: 1200,
+          cached_input_tokens: 800,
+          output_tokens: 300,
+          reasoning_output_tokens: 100,
+          total_tokens: 2400,
+        },
+        total_token_usage: {
+          input_tokens: 1200,
+          cached_input_tokens: 800,
+          output_tokens: 300,
+          reasoning_output_tokens: 100,
+          total_tokens: 2400,
+        },
+        model_context_window: 258400,
+      },
+      rate_limits: {
+        plan_type: "test",
+        primary: { used_percent: 25, window_minutes: 300, resets_at: reset5h },
+        secondary: { used_percent: 60, window_minutes: 10080, resets_at: reset7d },
+      },
+    },
+  }),
+].join("\n"));
+await fs.writeFile(path.join(sessionRoot, "fixture-2.jsonl"), JSON.stringify({
+  timestamp: todayAt(13, 1),
+  payload: {
+    type: "token_count",
+    info: {
+      last_token_usage: {
+        input_tokens: 300,
+        cached_input_tokens: 100,
+        output_tokens: 150,
+        reasoning_output_tokens: 50,
+        total_tokens: 600,
+      },
+      total_token_usage: {
+        input_tokens: 300,
+        cached_input_tokens: 100,
+        output_tokens: 150,
+        reasoning_output_tokens: 50,
+        total_tokens: 600,
+      },
+      model_context_window: 258400,
+    },
+    rate_limits: {
+      plan_type: "test",
+      primary: { used_percent: 30, window_minutes: 300, resets_at: reset5h },
+      secondary: { used_percent: 65, window_minutes: 10080, resets_at: reset7d },
+    },
+  },
+}));
+await fs.writeFile(path.join(oldSessionRoot, "old.jsonl"), JSON.stringify({
+  timestamp: "2020-01-01T12:00:00.000Z",
+  payload: {
+    type: "token_count",
+    info: {
+      last_token_usage: { input_tokens: 900, total_tokens: 900 },
+      total_token_usage: { input_tokens: 900, total_tokens: 900 },
+    },
+  },
+}));
+
+const previousSteamPath = process.env.STEAM_PATH;
+process.env.STEAM_PATH = steamRoot;
+let bridge;
+try {
+  const usage = await readLatestCodexUsage(codexHome);
+  assert.equal(usage.windows.length, 2);
+  assert.deepEqual(usage.windows.map((entry) => entry.label), ["5h", "7d"]);
+  assert.deepEqual(usage.windows.map((entry) => entry.remainingPercent), [70, 35]);
+  assert.equal(usage.tokens.total, 3000);
+  assert.equal(usage.tokens.input, 1500);
+  assert.equal(usage.tokens.period, "today");
+  assert.equal(usage.tokens.day, `${localYear}-${localMonth}-${localDay}`);
+  assert.equal(usage.tokens.contextWindow, 258400);
+
+  const payloadWithoutUsage = await loadPayload(undefined, null, {});
+  const payloadWithUsage = await loadPayload(undefined, null, { usage });
+  assert.equal(payloadWithUsage.revision, payloadWithoutUsage.revision,
+    "Dynamic usage data must not change the visual verification revision.");
+  assert.notEqual(payloadWithUsage.payload, payloadWithoutUsage.payload,
+    "Dynamic usage data must still reach the renderer payload.");
+
+  bridge = await createLocalRuntimeBridge({ codexHome });
+  assert.match(
+    bridge.config.dreamSkinIconUrl,
+    /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/assets\/nahida-dream-skin\.png$/,
+  );
+  const item = bridge.config.wallpaperEngine.catalog.find((entry) => entry.id === projectId);
+  assert.ok(item?.playable);
+  assert.equal(item.title, "Nahida Test Video");
+  assert.match(item.contentUrl, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}\/wallpaper\//);
+  assert.match(
+    item.appContentUrl,
+    /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/wallpaper\.mp4$/,
+    "Codex media elements need an app:// URL because renderer CSP blocks loopback media.",
+  );
+  assert.match(item.appPreviewUrl, /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/preview\.png$/);
+  assert.equal("contentPath" in item, false);
+  assert.equal("previewPath" in item, false);
+  assert.equal("workshopRoot" in item, false);
+
+  const response = await fetch(item.contentUrl, { headers: { Range: "bytes=0-5" } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get("content-range"), `bytes 0-5/${media.length}`);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), media.subarray(0, 6));
+
+  const invalidUrl = new URL(item.contentUrl);
+  invalidUrl.pathname = invalidUrl.pathname.replace(
+    /^\/[A-Za-z0-9_-]{32}\//,
+    `/${"x".repeat(32)}/`,
+  );
+  assert.equal((await fetch(invalidUrl)).status, 404);
+} finally {
+  await bridge?.close();
+  if (previousSteamPath === undefined) delete process.env.STEAM_PATH;
+  else process.env.STEAM_PATH = previousSteamPath;
+  await fs.rm(root, { recursive: true, force: true });
+}
+
+console.log("PASS: local Wallpaper Engine media bridge and Codex usage parsing are bounded.");
