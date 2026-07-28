@@ -186,7 +186,7 @@ jobs:
           NODE: ${{ steps.node.outputs.path }}
           CODEX_DREAM_SKIN_SKIP_SIGNED_RUNTIME_TESTS: "1"
           CODEX_DREAM_SKIN_SKIP_DOCTOR: "1"
-        run: bash -x ./macos/tests/run-tests.sh
+        run: ./macos/tests/run-tests.sh
 
       - name: Build and test the native menu bar app
         run: swift test --package-path macos/menubar-app
