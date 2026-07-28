@@ -5,6 +5,12 @@
 # macOS launchers must stay executable after a Windows checkout or package build.
 *.sh text eol=lf
 *.command text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
 
 # Release-reviewed build inputs are hashed byte-for-byte.
 macos/presets/preset-gothic-void-crusade/theme.json text eol=lf

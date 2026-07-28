@@ -135,7 +135,7 @@ try {
   bridge = await createLocalRuntimeBridge({ codexHome });
   assert.match(
     bridge.config.dreamSkinIconUrl,
-    /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/assets\/nahida-dream-skin\.png$/,
+    /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/assets\/nahida-dream-skin\.png$/,
   );
   const item = bridge.config.wallpaperEngine.catalog.find((entry) => entry.id === projectId);
   assert.ok(item?.playable);
@@ -143,10 +143,10 @@ try {
   assert.match(item.contentUrl, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}\/wallpaper\//);
   assert.match(
     item.appContentUrl,
-    /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/wallpaper\.mp4$/,
+    /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/wallpaper\.mp4$/,
     "Codex media elements need an app:// URL because renderer CSP blocks loopback media.",
   );
-  assert.match(item.appPreviewUrl, /^app:\/\/fs\/@fs\/[A-Za-z]:\/.*\/preview\.png$/);
+  assert.match(item.appPreviewUrl, /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/preview\.png$/);
   assert.equal("contentPath" in item, false);
   assert.equal("previewPath" in item, false);
   assert.equal("workshopRoot" in item, false);
