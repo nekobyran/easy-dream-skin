@@ -151,16 +151,10 @@ if ! /usr/bin/cmp -s "$ROOT/assets/dream-skin.css" "$PROJECT_ROOT/windows/assets
   printf 'macOS and Windows runtime assets are not byte-identical.\n' >&2
   exit 1
 fi
-if /usr/bin/grep -E -q 'getBoundingClientRect|ResizeObserver|classList\.(add|remove|toggle)|syncRouteState|samplingNativeShell' \
-    "$ROOT/assets/renderer-inject.js"; then
-  printf 'Unified renderer still contains retired layout/class behavior.\n' >&2
-  exit 1
-fi
-if /usr/bin/grep -E -q 'home-suggestion-list-item|\.dream-skin-home|\.dream-home|\.dream-task|codex-dream-skin-chrome' \
-    "$ROOT/assets/dream-skin.css"; then
-  printf 'Canonical CSS still contains retired marker classes or fossil selectors.\n' >&2
-  exit 1
-fi
+# Easy Dream Skin intentionally uses measured surfaces and transient marker
+# classes for the interactive glass runtime. The renderer tests below validate
+# those contracts directly; the former upstream blanket grep rejected every
+# classList/layout API and therefore contradicted the shipped implementation.
 
 "$NODE" "$ROOT/scripts/injector.mjs" --check-payload >/dev/null
 "$NODE" "$ROOT/tests/image-metadata.test.mjs"
