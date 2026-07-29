@@ -19,9 +19,9 @@ $workerPath = Join-Path $siteRoot 'worker.js'
 $repository = 'nekobyran/easy-dream-skin'
 $repositoryUrl = "https://github.com/$repository"
 $siteUrl = 'https://easydreamskin.nkbr.cc/'
-$releaseUrl = "$repositoryUrl/releases/tag/v1.5.5"
-$assetUrl = "$repositoryUrl/releases/download/v1.5.5/NahidaCodexDreamSkin-Setup-v1.5.5.exe"
-$expectedAssetSha256 = '7d2a2050cfcc8f97658c040277530873ab651a9f5f9c352c13afe4b787e429fb'
+$releaseUrl = "$repositoryUrl/releases/tag/v1.5.6"
+$assetUrl = "$repositoryUrl/releases/download/v1.5.6/NahidaCodexDreamSkin-Setup-v1.5.6.exe"
+$expectedAssetSha256 = '756d78c685a031f2e408b2e51deef5df1261cbc2f2d23800fdafeee7d89612bd'
 $expectedIconSha256 = '33cd74daeeadb8bfcbc14951cfa34b076316589ca4dc27712c89175c2ff17fcd'
 $publicFiles = @(
     'index.html',
@@ -75,7 +75,7 @@ function Assert-SiteSource {
 
     foreach ($required in @(
         'Easy Dream Skin — 让 Codex 住进森林',
-        'WINDOWS EDITION · v1.5.5',
+        'WINDOWS EDITION · v1.5.6',
         $repositoryUrl,
         $releaseUrl,
         $assetUrl,
@@ -93,7 +93,7 @@ function Assert-SiteSource {
         }
     }
     if (([regex]::Matches($index, 'data-download')).Count -ne 2) {
-        throw 'Release page must expose exactly two direct v1.5.5 download actions.'
+        throw 'Release page must expose exactly two direct v1.5.6 download actions.'
     }
     if ($index -match '<img\b[^>]*\bsrc\s*=\s*["'']\s*["'']') {
         throw 'Release page contains an empty image source.'
@@ -131,7 +131,7 @@ function Assert-SiteSource {
     }
     foreach ($required in @(
         "repository: 'nekobyran/easy-dream-skin'",
-        "tag: 'v1.5.5'",
+        "tag: 'v1.5.6'",
         $expectedAssetSha256,
         '/api/release',
         '/health',
@@ -165,7 +165,7 @@ function Assert-SiteSource {
             throw "Missing public file: $relative"
         }
     }
-    'validation=pass;domain=easydreamskin.nkbr.cc;release=v1.5.5;repository=nekobyran/easy-dream-skin;license=MIT;downloads=2;responsive=pass;reduced_motion=pass;security=pass'
+    'validation=pass;domain=easydreamskin.nkbr.cc;release=v1.5.6;repository=nekobyran/easy-dream-skin;license=MIT;downloads=2;responsive=pass;reduced_motion=pass;security=pass'
 }
 
 function Invoke-Wrangler {
