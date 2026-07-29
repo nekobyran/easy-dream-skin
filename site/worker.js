@@ -1,17 +1,17 @@
 const RELEASE = Object.freeze({
   ok: true,
   repository: 'nekobyran/easy-dream-skin',
-  tag: 'v1.5.5',
-  releaseUrl: 'https://github.com/nekobyran/easy-dream-skin/releases/tag/v1.5.5',
+  tag: 'v1.5.6',
+  releaseUrl: 'https://github.com/nekobyran/easy-dream-skin/releases/tag/v1.5.6',
   license: {
     spdx: 'MIT',
     url: 'https://github.com/nekobyran/easy-dream-skin/blob/main/LICENSE',
   },
   asset: {
-    name: 'NahidaCodexDreamSkin-Setup-v1.5.5.exe',
-    size: 25160746,
-    sha256: '7d2a2050cfcc8f97658c040277530873ab651a9f5f9c352c13afe4b787e429fb',
-    downloadUrl: 'https://github.com/nekobyran/easy-dream-skin/releases/download/v1.5.5/NahidaCodexDreamSkin-Setup-v1.5.5.exe',
+    name: 'NahidaCodexDreamSkin-Setup-v1.5.6.exe',
+    size: 25153576,
+    sha256: '756d78c685a031f2e408b2e51deef5df1261cbc2f2d23800fdafeee7d89612bd',
+    downloadUrl: 'https://github.com/nekobyran/easy-dream-skin/releases/download/v1.5.6/NahidaCodexDreamSkin-Setup-v1.5.6.exe',
   },
 });
 
