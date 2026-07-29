@@ -41,7 +41,7 @@
 - 顶栏本地额度视图读取 Codex 会话中的 `token_count` 快照，显示 5 小时/7 天剩余额度、重置时间和 Token 用量；不读取或上传认证 Token。
 
 > 本仓库是 [Fei-Away/Codex-Dream-Skin](https://github.com/Fei-Away/Codex-Dream-Skin)
-> v1.5.5 的 Windows 定制发行版。上游软件许可与第三方素材边界见
+> v1.5.6 的 Windows 定制发行版。上游软件许可与第三方素材边界见
 > [`macos/LICENSE`](./macos/LICENSE) 和 [`macos/NOTICE.md`](./macos/NOTICE.md)。
 
 ## 赞助商

@@ -633,6 +633,13 @@ html.codex-dream-skin .dream-glass-surface:focus-within {
   backdrop-filter: blur(calc(var(--dream-glass-blur) + 3px)) saturate(1.38) !important;
 }
 
+/* The composer already exposes the caret as its keyboard focus indicator.
+   Keep its outer glass border neutral instead of tinting the whole input
+   green whenever the editor owns focus. */
+html.codex-dream-skin .composer-surface-chrome.dream-glass-surface:focus-within {
+  border-color: var(--dream-glass-line) !important;
+}
+
 html.codex-dream-skin .dream-glass-surface > header[class*="bg-token-dropdown-background"] {
   background: color-mix(in oklab, var(--dream-surface-raised) 9%, transparent) !important;
   border-bottom: 1px solid var(--dream-line-soft) !important;
@@ -1115,7 +1122,7 @@ html.codex-dream-skin #codex-dream-capability-grid {
   margin-inline: auto !important;
 }
 
-html.codex-dream-skin .dream-native-suggestions-hidden {
+html.codex-dream-skin [data-dream-native-suggestions="hidden"] {
   display: none !important;
 }
 
@@ -1407,30 +1414,6 @@ html.codex-dream-skin .dream-fast-mode-banner {
 html.codex-dream-skin .dream-fast-mode-banner * {
   color: #111 !important;
   -webkit-text-fill-color: #111 !important;
-}
-
-/* The native browser WebView is a fixed sibling of the React shell. Keep it
-   above our fixed task header so navigation controls and page input receive
-   pointer events, without changing Electron's own inline geometry. */
-/* Electron positions webview guests in native screen coordinates. Never
-   override their z-index or transform: doing so detaches the guest bitmap from
-   the React side-panel placeholder. Runtime geometry marks only truly
-   off-screen guests stale; this avoids a display:none measurement feedback
-   loop when the user switches tasks. */
-html.codex-dream-skin .dream-browser-surface-stale,
-html.codex-dream-skin .dream-browser-surface-stale > webview {
-  display: none !important;
-  pointer-events: none !important;
-}
-
-html.codex-dream-skin .dream-browser-surface-active.dream-browser-surface-empty {
-  background: transparent !important;
-  -webkit-backdrop-filter: blur(calc(var(--dream-glass-blur) + 4px)) saturate(1.24) brightness(1.04) !important;
-  backdrop-filter: blur(calc(var(--dream-glass-blur) + 4px)) saturate(1.24) brightness(1.04) !important;
-}
-
-html.codex-dream-skin .dream-browser-surface-active.dream-browser-surface-empty > webview {
-  background: transparent !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

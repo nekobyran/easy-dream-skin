@@ -30,6 +30,7 @@
     "dream-motion-transition",
     "dream-motion-conversation",
     "dream-browser-active",
+    "dream-browser-reflow",
   ];
   const ROOT_PROPERTIES = [
     "--dream-art",
@@ -50,10 +51,17 @@
   const ROUTE_PANE_CLASS = "dream-route-pane";
   const CAPABILITY_CARD_CLASS = "dream-capability-card";
   const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
+  const NATIVE_SUGGESTIONS_SELECTOR = '[class~="group/home-suggestions"]';
+  const NATIVE_SUGGESTIONS_HIDDEN_ATTR = "data-dream-native-suggestions";
   const FAST_MODE_BANNER_CLASS = "dream-fast-mode-banner";
-  const BROWSER_SURFACE_CLASS = "dream-browser-surface";
-  const BROWSER_EMPTY_CLASS = "dream-browser-surface-empty";
-  const BROWSER_STALE_CLASS = "dream-browser-surface-stale";
+  const BROWSER_SURFACE_CLASSES = [
+    "dream-browser-surface",
+    "dream-browser-surface-empty",
+    "dream-browser-surface-stale",
+    "dream-browser-surface-active",
+  ];
+  const BROWSER_LAYER_HOST_CLASS = "dream-browser-layer-host";
+  const BROWSER_LAYER_ACTIVE_CLASS = "dream-browser-layer-active";
   const CAPABILITY_CARDS = [
     {
       label: "极致优化 UI 和动效",
@@ -407,6 +415,85 @@
     return "light";
   };
 
+  const clearBrowserSurfaceClasses = (root, clearLayerHosts = false) => {
+    root?.classList.remove("dream-browser-active");
+    const selector = BROWSER_SURFACE_CLASSES.map((className) => `.${className}`).join(",");
+    document.querySelectorAll(selector).forEach((node) => {
+      node.classList.remove(...BROWSER_SURFACE_CLASSES);
+    });
+    if (clearLayerHosts) {
+      document.querySelectorAll(`.${BROWSER_LAYER_HOST_CLASS}`).forEach((node) => {
+        node.classList.remove(BROWSER_LAYER_HOST_CLASS, BROWSER_LAYER_ACTIVE_CLASS);
+      });
+    }
+  };
+
+  const browserLayerHost = (webview) => {
+    let host = webview?.parentElement;
+    while (host?.parentElement && host.parentElement !== document.body) host = host.parentElement;
+    return host?.parentElement === document.body ? host : null;
+  };
+
+  const browserLayerActive = (webview) => {
+    let node = webview;
+    while (node && node !== document.body) {
+      const style = node.style;
+      if (style && (
+        style.visibility === "hidden" ||
+        style.display === "none" ||
+        style.pointerEvents === "none" ||
+        style.opacity === "0"
+      )) return false;
+      node = node.parentElement;
+    }
+    return node === document.body;
+  };
+
+  const syncBrowserLayerHosts = () => {
+    const current = new Set();
+    for (const webview of document.querySelectorAll("webview")) {
+      const host = browserLayerHost(webview);
+      if (!host?.classList) continue;
+      const active = browserLayerActive(webview);
+      if (!host.classList.contains(BROWSER_LAYER_HOST_CLASS)) {
+        host.classList.add(BROWSER_LAYER_HOST_CLASS);
+      }
+      if (host.classList.contains(BROWSER_LAYER_ACTIVE_CLASS) !== active) {
+        host.classList.toggle(BROWSER_LAYER_ACTIVE_CLASS, active);
+      }
+      current.add(host);
+    }
+    for (const host of document.querySelectorAll(`.${BROWSER_LAYER_HOST_CLASS}`)) {
+      if (current.has(host)) continue;
+      if (host.classList.contains(BROWSER_LAYER_HOST_CLASS)) {
+        host.classList.remove(BROWSER_LAYER_HOST_CLASS);
+      }
+      if (host.classList.contains(BROWSER_LAYER_ACTIVE_CLASS)) {
+        host.classList.remove(BROWSER_LAYER_ACTIVE_CLASS);
+      }
+    }
+  };
+
+  const nodeContainsWebview = (node) => Boolean(node?.nodeType === 1 && (
+    node.tagName === "WEBVIEW" || node.querySelector?.("webview")
+  ));
+
+  const browserMutationTarget = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    if (node === document.documentElement || node === document.body || node.id === "root") return false;
+    if (node.tagName === "WEBVIEW" ||
+      node.classList?.contains(BROWSER_LAYER_HOST_CLASS) ||
+      node.closest?.(`.${BROWSER_LAYER_HOST_CLASS}`)) return true;
+    return Boolean(node.querySelector?.("webview"));
+  };
+
+  const browserMutationRelevant = (record) => {
+    if (record.type === "attributes") return browserMutationTarget(record.target);
+    if (record.type !== "childList") return false;
+    if (browserMutationTarget(record.target)) return true;
+    return [...(record.addedNodes || []), ...(record.removedNodes || [])].some(nodeContainsWebview);
+  };
+
   const clearSkinDom = () => {
     const root = document.documentElement;
     root?.classList.remove(...ROOT_CLASSES);
@@ -439,15 +526,14 @@
       delete node.dataset?.dreamLabel;
       delete node.dataset?.dreamPrompt;
     });
-    document.querySelectorAll(".dream-native-suggestions-hidden").forEach((node) => {
-      node.classList.remove("dream-native-suggestions-hidden");
+    document.querySelectorAll(`[${NATIVE_SUGGESTIONS_HIDDEN_ATTR}="hidden"]`).forEach((node) => {
+      node.removeAttribute(NATIVE_SUGGESTIONS_HIDDEN_ATTR);
+      node.style?.removeProperty?.("display");
     });
     document.querySelectorAll(`.${FAST_MODE_BANNER_CLASS}`).forEach((node) => {
       node.classList.remove(FAST_MODE_BANNER_CLASS);
     });
-    document.querySelectorAll(`.${BROWSER_SURFACE_CLASS}`).forEach((node) => {
-      node.classList.remove(BROWSER_SURFACE_CLASS, BROWSER_EMPTY_CLASS, BROWSER_STALE_CLASS, "dream-browser-surface-active");
-    });
+    clearBrowserSurfaceClasses(root, true);
     document.getElementById(CAPABILITY_GRID_ID)?.remove();
     document.querySelectorAll("[data-dream-original-menu-text]").forEach((node) => {
       node.textContent = node.dataset.dreamOriginalMenuText;
@@ -634,10 +720,22 @@
     capabilityHandlerInstalled = false;
   };
 
+  const hideNativeSuggestions = (scope) => {
+    if (!scope) return;
+    const candidates = [];
+    if (scope.matches?.(NATIVE_SUGGESTIONS_SELECTOR)) candidates.push(scope);
+    candidates.push(...(scope.querySelectorAll?.(NATIVE_SUGGESTIONS_SELECTOR) || []));
+    for (const candidate of candidates) {
+      candidate.setAttribute(NATIVE_SUGGESTIONS_HIDDEN_ATTR, "hidden");
+      // Apply the invariant immediately in the MutationObserver callback. The
+      // stylesheet may be temporarily detached while Codex replaces its shell.
+      candidate.style?.setProperty?.("display", "none", "important");
+    }
+  };
+
   const markCapabilityCards = (home) => {
     const source = document.querySelector('[data-feature="game-source"]');
-    const nativeSuggestions = home?.querySelectorAll?.('[class~="group/home-suggestions"]') || [];
-    for (const candidate of nativeSuggestions) candidate.classList.add("dream-native-suggestions-hidden");
+    hideNativeSuggestions(home);
     if (!source?.parentElement) {
       document.getElementById(CAPABILITY_GRID_ID)?.remove();
       return;
@@ -705,44 +803,6 @@
     for (const candidate of document.querySelectorAll(`.${FAST_MODE_BANNER_CLASS}`)) {
       if (!surfaces.has(candidate)) candidate.classList.remove(FAST_MODE_BANNER_CLASS);
     }
-  };
-
-  const markBrowserSurfaces = (root) => {
-    const current = new Set();
-    let browserActive = false;
-    for (const webview of document.querySelectorAll("webview")) {
-      const surface = webview.parentElement;
-      if (!surface?.classList) continue;
-      const rect = webview.getBoundingClientRect?.();
-      const surfaceStyle = surface.style || {};
-      const inlineLeft = Number.parseFloat(surfaceStyle.left);
-      const inlineTop = Number.parseFloat(surfaceStyle.top);
-      const inlineWidth = Number.parseFloat(surfaceStyle.width);
-      const inlineHeight = Number.parseFloat(surfaceStyle.height);
-      const bounds = rect?.width > 0 && rect?.height > 0 ? rect : {
-        left: inlineLeft,
-        top: inlineTop,
-        right: inlineLeft + inlineWidth,
-        bottom: inlineTop + inlineHeight,
-        width: inlineWidth,
-        height: inlineHeight,
-      };
-      const onScreen = Boolean(bounds && bounds.width > 0 && bounds.height > 0 &&
-        bounds.right > 0 && bounds.bottom > 0 && bounds.left < window.innerWidth && bounds.top < window.innerHeight);
-      const currentUrl = webview.getURL?.() || webview.getAttribute?.("src") || "";
-      const empty = !currentUrl || currentUrl === "about:blank";
-      surface.classList.add(BROWSER_SURFACE_CLASS);
-      surface.classList.toggle(BROWSER_EMPTY_CLASS, empty);
-      surface.classList.toggle(BROWSER_STALE_CLASS, !onScreen);
-      surface.classList.toggle("dream-browser-surface-active", onScreen);
-      current.add(surface);
-      browserActive ||= onScreen;
-    }
-    for (const surface of document.querySelectorAll(`.${BROWSER_SURFACE_CLASS}`)) {
-      if (current.has(surface)) continue;
-      surface.classList.remove(BROWSER_SURFACE_CLASS, BROWSER_EMPTY_CLASS, BROWSER_STALE_CLASS, "dream-browser-surface-active");
-    }
-    root.classList.toggle("dream-browser-active", browserActive);
   };
 
   const markGlassCandidate = (candidate, surfaces = null) => {
@@ -838,6 +898,7 @@
       if (record.type !== "childList") continue;
       for (const node of record.addedNodes || []) {
         if (node?.nodeType !== 1) continue;
+        hideNativeSuggestions(node);
         for (const selector of GLASS_SELECTORS) {
           if (node.matches?.(selector)) markGlassCandidate(node);
           for (const candidate of node.querySelectorAll?.(selector) || []) markGlassCandidate(candidate);
@@ -894,7 +955,11 @@
     for (const candidate of utilityBars) candidate.classList.add(HOME_UTILITY_CLASS);
     markCapabilityCards(home);
     markFastModeBanner();
-    markBrowserSurfaces(root);
+    // Electron owns WebView guest geometry and visibility. Remove historical
+    // DreamSkin state, then layer the official host from Electron's own inline
+    // visibility without writing guest bounds, visibility, or transforms.
+    clearBrowserSurfaceClasses(root);
+    syncBrowserLayerHosts();
     localizeApplicationMenus();
     shellMain.classList.toggle("dream-home-shell", Boolean(home));
     for (const candidate of document.querySelectorAll("main.main-surface .main-surface")) {
@@ -931,6 +996,7 @@
   };
 
   let controlCenter = null;
+  let browserReflowTimer = null;
   const cleanup = () => {
     const state = window[STATE_KEY];
     if (state?.installToken !== installToken) return false;
@@ -942,6 +1008,8 @@
     if (state?.timer) clearInterval(state.timer);
     if (state?.scheduler?.timeout) clearTimeout(state.scheduler.timeout);
     if (motionClassTimer) clearTimeout(motionClassTimer);
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    window.removeEventListener?.("resize", onBrowserWindowResize);
     state?.controlCenter?.cleanup?.();
     if (state?.artUrl) URL.revokeObjectURL(state.artUrl);
     delete window[STATE_KEY];
@@ -949,6 +1017,16 @@
   };
 
   const scheduler = { timeout: null };
+  const onBrowserWindowResize = () => {
+    const root = document.documentElement;
+    root?.classList.add("dream-browser-reflow");
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    browserReflowTimer = setTimeout(() => {
+      browserReflowTimer = null;
+      syncBrowserLayerHosts();
+      root?.classList.remove("dream-browser-reflow");
+    }, 180);
+  };
   const scheduleEnsure = () => {
     if (scheduler.timeout) clearTimeout(scheduler.timeout);
     scheduler.timeout = setTimeout(() => {
@@ -958,6 +1036,19 @@
   };
   observer = new MutationObserver((records) => {
     if (samplingNativeShell) return;
+    const hasBrowserMutation = records.some(browserMutationRelevant);
+    if (hasBrowserMutation) syncBrowserLayerHosts();
+    const onlyBrowserStateMutations = records.length > 0 && records.every((record) =>
+      record.type === "attributes" &&
+      (record.attributeName === "class" || record.attributeName === "style") &&
+      browserMutationTarget(record.target));
+    if (onlyBrowserStateMutations) return;
+    const onlyUnrelatedInlineStyles = records.length > 0 && records.every((record) =>
+      record.type === "attributes" &&
+      record.attributeName === "style" &&
+      record.target?.tagName !== "WEBVIEW" &&
+      !record.target?.querySelector?.(":scope > webview"));
+    if (onlyUnrelatedInlineStyles) return;
     markAddedGlassSurfaces(records);
     scheduleEnsure();
   });
@@ -965,8 +1056,9 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["class", "data-theme", "data-appearance", "data-color-mode"],
+    attributeFilter: ["class", "style", "data-theme", "data-appearance", "data-color-mode"],
   });
+  window.addEventListener("resize", onBrowserWindowResize);
   const timer = setInterval(ensure, 5000);
   window[STATE_KEY] = {
     ensure, cleanup, observer, timer, scheduler, motionClassTimer, artUrl, profile, config, installToken,

@@ -8,12 +8,19 @@ import { loadPayload } from "../scripts/injector.mjs";
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-local-bridge-"));
 const steamRoot = path.join(root, "Steam");
 const projectId = "999999999999";
-const projectRoot = path.join(
+const highResolutionProjectId = "999999999998";
+const lowResolutionProjectId = "999999999997";
+const traversalProjectId = "999999999996";
+const depthBoundaryProjectId = "999999999995";
+const workshopRoot = path.join(
   steamRoot,
   "steamapps",
   "workshop",
   "content",
   "431960",
+);
+const projectRoot = path.join(
+  workshopRoot,
   projectId,
 );
 const codexHome = path.join(root, "codex-home");
@@ -27,6 +34,14 @@ const todayAt = (hour, minute) => new Date(
   now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0,
 ).toISOString();
 const media = Buffer.from("nahida-video-fixture", "utf8");
+const pngHeader = (width, height) => {
+  const bytes = Buffer.alloc(24);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
+  bytes.write("IHDR", 12, "ascii");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+};
 const reset5h = Math.floor(Date.now() / 1000) + 3000;
 const reset7d = Math.floor(Date.now() / 1000) + 300000;
 
@@ -39,6 +54,48 @@ await fs.writeFile(path.join(projectRoot, "project.json"), JSON.stringify({
   title: "Nahida Test Video",
   type: "video",
   file: "wallpaper.mp4",
+  preview: "preview.png",
+}));
+const highResolutionRoot = path.join(workshopRoot, highResolutionProjectId);
+await fs.mkdir(path.join(highResolutionRoot, "files"), { recursive: true });
+await fs.writeFile(path.join(highResolutionRoot, "preview.png"), pngHeader(160, 160));
+await fs.writeFile(path.join(highResolutionRoot, "files", "33.png"), pngHeader(2560, 1440));
+await fs.writeFile(path.join(highResolutionRoot, "scene.json"), "{}");
+await fs.writeFile(path.join(highResolutionRoot, "project.json"), JSON.stringify({
+  title: "Preset-backed scene",
+  type: "scene",
+  file: "scene.json",
+  preview: "preview.png",
+  preset: { background: "files/33.png" },
+}));
+const lowResolutionRoot = path.join(workshopRoot, lowResolutionProjectId);
+await fs.mkdir(lowResolutionRoot, { recursive: true });
+await fs.writeFile(path.join(lowResolutionRoot, "preview.png"), pngHeader(256, 256));
+await fs.writeFile(path.join(lowResolutionRoot, "scene.json"), "{}");
+await fs.writeFile(path.join(lowResolutionRoot, "project.json"), JSON.stringify({
+  title: "Low-resolution preview only",
+  type: "scene",
+  file: "scene.json",
+  preview: "preview.png",
+}));
+const traversalRoot = path.join(workshopRoot, traversalProjectId);
+await fs.mkdir(traversalRoot, { recursive: true });
+await fs.writeFile(path.join(traversalRoot, "preview.png"), pngHeader(160, 160));
+await fs.writeFile(path.join(workshopRoot, "outside.png"), pngHeader(3840, 2160));
+await fs.writeFile(path.join(traversalRoot, "project.json"), JSON.stringify({
+  title: "Traversal must fail closed",
+  type: "scene",
+  preview: "preview.png",
+  preset: { background: "../outside.png" },
+}));
+const depthBoundaryRoot = path.join(workshopRoot, depthBoundaryProjectId);
+const tooDeepRoot = path.join(depthBoundaryRoot, "a", "b", "c", "d", "e");
+await fs.mkdir(tooDeepRoot, { recursive: true });
+await fs.writeFile(path.join(depthBoundaryRoot, "preview.png"), pngHeader(160, 160));
+await fs.writeFile(path.join(tooDeepRoot, "deep.png"), pngHeader(3840, 2160));
+await fs.writeFile(path.join(depthBoundaryRoot, "project.json"), JSON.stringify({
+  title: "Scan depth must be bounded",
+  type: "scene",
   preview: "preview.png",
 }));
 await fs.writeFile(path.join(sessionRoot, "fixture.jsonl"), [
@@ -137,6 +194,11 @@ try {
     bridge.config.dreamSkinIconUrl,
     /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/assets\/nahida-dream-skin\.png$/,
   );
+  assert.match(
+    bridge.config.control.pauseBinding,
+    /^__CODEX_DREAM_SKIN_PAUSE_[a-f0-9]{32}$/,
+    "Every watcher must expose an unguessable per-process pause binding.",
+  );
   const item = bridge.config.wallpaperEngine.catalog.find((entry) => entry.id === projectId);
   assert.ok(item?.playable);
   assert.equal(item.title, "Nahida Test Video");
@@ -150,6 +212,33 @@ try {
   assert.equal("contentPath" in item, false);
   assert.equal("previewPath" in item, false);
   assert.equal("workshopRoot" in item, false);
+
+  const highResolutionItem = bridge.config.wallpaperEngine.catalog
+    .find((entry) => entry.id === highResolutionProjectId);
+  assert.equal(highResolutionItem?.playable, true);
+  assert.equal(highResolutionItem?.usable, true);
+  assert.deepEqual(highResolutionItem?.resolution, { width: 2560, height: 1440 });
+  assert.equal(highResolutionItem?.quality, "high");
+  assert.equal(highResolutionItem?.qualitySource, "metadata");
+  assert.match(highResolutionItem?.appContentUrl, /\/files\/33\.png$/);
+
+  const lowResolutionItem = bridge.config.wallpaperEngine.catalog
+    .find((entry) => entry.id === lowResolutionProjectId);
+  assert.equal(lowResolutionItem?.playable, false);
+  assert.equal(lowResolutionItem?.usable, false);
+  assert.deepEqual(lowResolutionItem?.resolution, { width: 256, height: 256 });
+  assert.equal(lowResolutionItem?.quality, "low");
+  assert.equal(lowResolutionItem?.qualitySource, "preview");
+  assert.match(lowResolutionItem?.appPreviewUrl, /\/preview\.png$/);
+
+  for (const rejectedId of [traversalProjectId, depthBoundaryProjectId]) {
+    const rejectedItem = bridge.config.wallpaperEngine.catalog
+      .find((entry) => entry.id === rejectedId);
+    assert.equal(rejectedItem?.playable, false);
+    assert.equal(rejectedItem?.usable, false);
+    assert.equal(rejectedItem?.qualitySource, "preview");
+    assert.equal(rejectedItem?.appContentUrl, null);
+  }
 
   const response = await fetch(item.contentUrl, { headers: { Range: "bytes=0-5" } });
   assert.equal(response.status, 206);

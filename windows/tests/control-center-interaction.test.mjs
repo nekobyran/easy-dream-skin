@@ -8,7 +8,24 @@ const assets = path.resolve(here, "../assets");
 const control = await fs.readFile(path.join(assets, "control-center.js"), "utf8");
 const css = await fs.readFile(path.join(assets, "dream-skin.css"), "utf8");
 const renderer = await fs.readFile(path.join(assets, "renderer-inject.js"), "utf8");
+const runtimeRenderer = await fs.readFile(path.resolve(here, "../../runtime/renderer-inject.js"), "utf8");
 const injector = await fs.readFile(path.resolve(here, "../scripts/injector.mjs"), "utf8");
+
+assert.match(
+  control,
+  /nativeGroup\.setAttribute\("data-dream-native-suggestions", "hidden"\);\s*nativeGroup\.style\?\.setProperty\?\.\("display", "none", "important"\);/,
+  "The control center must hide native home suggestions synchronously, not only tag them for later CSS.",
+);
+assert.match(
+  control,
+  /nativeGroup\.removeAttribute\("data-dream-native-suggestions"\);\s*nativeGroup\.style\?\.removeProperty\?\.\("display"\);/,
+  "Control-center cleanup must restore the native suggestion display property.",
+);
+assert.match(
+  css,
+  /html\.codex-dream-skin \[data-dream-native-suggestions="hidden"\]\s*\{\s*display:\s*none !important;/,
+  "The generated stylesheet must honor the shared native-suggestion hidden attribute.",
+);
 
 assert.match(
   control,
@@ -31,11 +48,31 @@ assert.match(
   /button\.classList\.contains\("launcher"\)\)\s*return setPanelOpen\(!panelOpen\)/,
   "Launcher clicks must toggle the control panel.",
 );
+assert.match(
+  control,
+  /data-action="pause-skin"[\s\S]*?立即取消皮肤/,
+  "The control panel must expose an immediate remove action.",
+);
+assert.match(
+  control,
+  /action === "pause-skin"[\s\S]*?runtime\.control\?\.pauseBinding[\s\S]*?globalThis\[bindingName\]/,
+  "The remove action must use the watcher's CSP-independent CDP binding.",
+);
 assert.match(control, /isOpen:\s*\(\)\s*=>\s*panelOpen/);
 assert.match(
   css,
   /#dream-skin-control-host\s*\{[\s\S]*?pointer-events:\s*none\s*!important;/,
   "The early adopted stylesheet must keep the full-screen host click-through.",
+);
+assert.match(
+  css,
+  /#dream-skin-control-host\s*\{[\s\S]*?z-index:\s*2147483600\s*!important;/,
+  "The control host must remain above Codex dialogs and native browser hosts.",
+);
+assert.doesNotMatch(
+  css,
+  /:has\(\[role="dialog"\]\)\s+#dream-skin-control-host/,
+  "Native dialogs must never hide or disable the emergency control host.",
 );
 assert.doesNotMatch(
   css.match(/#dream-skin-control-host\s*\{[\s\S]*?\}/)?.[0] || "",
@@ -66,6 +103,16 @@ assert.match(
   css,
   /--dream-fill-global:\s*transparent;/,
   "Control-driven effects must blur the wallpaper without adding a cyan fill.",
+);
+assert.match(
+  css,
+  /html\.codex-dream-skin body\s*\{[\s\S]*?isolation:\s*isolate;[\s\S]*?#dream-skin-media-layer\s*\{[\s\S]*?z-index:\s*-2;[\s\S]*?body > #root\s*\{[\s\S]*?z-index:\s*auto;[\s\S]*?body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;[\s\S]*?dream-browser-layer-active\s*\{[\s\S]*?z-index:\s*1 !important;[\s\S]*?#dream-skin-chrome-glass-layer\s*\{[\s\S]*?z-index:\s*-1;/,
+  "React must cover stale WebView bitmaps while Electron's active host remains above it.",
+);
+assert.match(
+  css,
+  /dream-browser-reflow body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;/,
+  "A resizing window must temporarily mask the stale native guest bitmap.",
 );
 assert.match(control, /data-dream-control-customized/);
 assert.match(control, /settings\.customized\s*=\s*true/);
@@ -118,6 +165,16 @@ assert.match(
 );
 assert.match(
   css,
+  /aside\[data-app-shell-focus-area="right-panel"\][\s\S]*?\[class\*="bg-token-main-surface-primary"\][\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?background-image:\s*none\s*!important;/,
+  "The empty right-panel launcher must reveal the Gaussian aside even before a tabpanel exists.",
+);
+assert.match(
+  css,
+  /aside\[data-app-shell-focus-area="right-panel"\]:not\(:has\(\[role="tabpanel"\]\)\)[\s\S]*?button\[class\*="bg-token-bg-fog"\][\s\S]*?background:\s*color-mix\([\s\S]*?backdrop-filter:\s*blur\(calc\(var\(--dream-glass-blur\) - 8px\)\) saturate\(1\.18\)\s*!important;/,
+  "The empty right-panel launcher buttons must be Gaussian glass instead of opaque fog cards.",
+);
+assert.match(
+  css,
   /:has\(\.xterm\)[\s\S]*?>\s*\.h-toolbar-pane[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?backdrop-filter:\s*none\s*!important;/,
   "The terminal toolbar must reveal the Gaussian terminal surface below it.",
 );
@@ -160,6 +217,21 @@ assert.match(
   control,
   /fallbackUrl:\s*item\.appPreviewUrl\s*\|\|\s*item\.previewUrl[\s\S]*?addEventListener\("error",\s*\(\)\s*=>\s*mountImage\(source\.fallbackUrl\)/,
   "Unsupported Wallpaper Engine videos must fall back to their preview image.",
+);
+assert.match(
+  control,
+  /item\?\.usable !== false[\s\S]*?item\?\.playable[\s\S]*?item\?\.usable !== false[\s\S]*?appPreviewUrl/,
+  "Low-quality Wallpaper Engine previews must never become the full-window media source.",
+);
+assert.match(
+  control,
+  /item\.usable === false[\s\S]*?source:\s*"default"[\s\S]*?data-dream-wallpaper-source",\s*"default"/,
+  "A persisted low-quality Wallpaper Engine selection must recover to the theme wallpaper.",
+);
+assert.match(
+  control,
+  /item\.usable === false\s*\?\s*`?\$\{item\.type\}（仅低清预览，已禁用）`?[\s\S]*?"disabled"/,
+  "The Wallpaper Engine picker must identify and disable preview-only low-resolution projects.",
 );
 assert.match(
   control,
@@ -225,6 +297,46 @@ assert.match(
   renderer,
   /candidate\.closest\?\.\('\[role="dialog"\], \[role="alertdialog"\], \[aria-modal="true"\]'\)[\s\S]*?return false/,
   "Fresh modal descendants must be rejected before the glass class is painted.",
+);
+assert.match(
+  runtimeRenderer,
+  /Electron owns WebView guest geometry and visibility[\s\S]*?clearBrowserSurfaceClasses\(root\)[\s\S]*?syncBrowserLayerHosts\(\)/,
+  "The renderer pass must clear historical classes and reconcile the native host layer.",
+);
+assert.match(
+  runtimeRenderer,
+  /const browserLayerActive = \(webview\) => \{[\s\S]*?style\.visibility === "hidden"[\s\S]*?node = node\.parentElement[\s\S]*?querySelectorAll\("webview"\)[\s\S]*?classList\.contains\(BROWSER_LAYER_ACTIVE_CLASS\) !== active[\s\S]*?classList\.toggle\(BROWSER_LAYER_ACTIVE_CLASS, active\)/,
+  "DreamSkin must layer browser hosts from Electron-owned ancestor state without unchanged class writes.",
+);
+assert.match(
+  runtimeRenderer,
+  /const hasBrowserMutation = records\.some\(browserMutationRelevant\);[\s\S]*?if \(hasBrowserMutation\) syncBrowserLayerHosts\(\);[\s\S]*?if \(onlyBrowserStateMutations\) return;/,
+  "Unrelated shell mutations must not rescan WebViews or feed host class changes back into reconciliation.",
+);
+assert.doesNotMatch(
+  runtimeRenderer,
+  /webview\.(?:style|getBoundingClientRect)|(?:surface|host)\.style\.(?:setProperty|removeProperty)|surface\.classList/,
+  "DreamSkin must not write Electron WebView bounds, visibility, or transforms.",
+);
+assert.match(
+  runtimeRenderer,
+  /attributeFilter:\s*\[[^\]]*"style"[\s\S]*?addEventListener\("resize", onBrowserWindowResize\)/,
+  "Window and native host style changes must trigger bounded browser-layer reconciliation.",
+);
+assert.match(
+  runtimeRenderer,
+  /const BROWSER_SURFACE_CLASSES = \[[\s\S]*?"dream-browser-surface-stale"[\s\S]*?"dream-browser-surface-active"[\s\S]*?\];/,
+  "The cleanup set must include every legacy class that can alter native browser visibility.",
+);
+assert.match(
+  runtimeRenderer,
+  /const clearBrowserSurfaceClasses = \(root, clearLayerHosts = false\) => \{[\s\S]*?classList\.remove\("dream-browser-active"\)[\s\S]*?classList\.remove\(\.\.\.BROWSER_SURFACE_CLASSES\)/,
+  "Historical browser visibility classes must still be removed idempotently.",
+);
+assert.match(
+  runtimeRenderer,
+  /if \(clearLayerHosts\)[\s\S]*?clearBrowserSurfaceClasses\(root, true\)[\s\S]*?clearBrowserSurfaceClasses\(root\);\s*syncBrowserLayerHosts\(\)/,
+  "Layer-host markers must survive normal reconciliation to avoid a MutationObserver feedback loop.",
 );
 assert.match(
   control,
