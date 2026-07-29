@@ -41,7 +41,7 @@ html.codex-dream-skin {
 html.codex-dream-skin #dream-skin-control-host {
   position: fixed !important;
   inset: 0 !important;
-  z-index: 2147482000 !important;
+  z-index: 2147483600 !important;
   display: block !important;
   overflow: visible !important;
   pointer-events: none !important;
@@ -69,11 +69,19 @@ html.codex-dream-skin [class~="group/application-menu-top-bar"] :is(
   -webkit-app-region: no-drag !important;
 }
 
-/* Optional wallpaper/video and canvas effects sit above the body art but below Codex. */
+/*
+ * Keep wallpaper effects in the body's isolated negative stack. Codex mounts
+ * native WebView hosts as fixed siblings of #root; raising the entire React
+ * root above them hides the guest surface and exposes the wallpaper instead.
+ */
+html.codex-dream-skin body {
+  isolation: isolate;
+}
+
 html.codex-dream-skin #dream-skin-media-layer {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -2;
   overflow: hidden;
   pointer-events: none;
   contain: strict;
@@ -82,7 +90,26 @@ html.codex-dream-skin #dream-skin-media-layer {
 
 html.codex-dream-skin body > #root {
   position: relative;
-  z-index: 2;
+  z-index: auto;
+}
+
+/*
+ * Electron keeps WebView guests in fixed body-level hosts. A hidden guest can
+ * retain its last native bitmap after a window resize even though its DOM
+ * surface is already hidden. Keep inactive/reflowing hosts below React, and
+ * raise only the host Electron marks interactive. This changes stacking only:
+ * DreamSkin never writes guest bounds, display, visibility, or transforms.
+ */
+html.codex-dream-skin body > .dream-browser-layer-host {
+  z-index: -1 !important;
+}
+
+html.codex-dream-skin body > .dream-browser-layer-host.dream-browser-layer-active {
+  z-index: 1 !important;
+}
+
+html.codex-dream-skin.dream-browser-reflow body > .dream-browser-layer-host {
+  z-index: -1 !important;
 }
 
 /*
@@ -93,7 +120,7 @@ html.codex-dream-skin body > #root {
 html.codex-dream-skin #dream-skin-chrome-glass-layer {
   position: fixed;
   inset: 0;
-  z-index: 1;
+  z-index: -1;
   display: none;
   pointer-events: none;
   contain: strict;
@@ -241,6 +268,29 @@ html.codex-dream-skin main.main-surface aside:not(.app-shell-left-panel) {
   background-image: none !important;
   -webkit-backdrop-filter: var(--dream-filter-right) !important;
   backdrop-filter: var(--dream-filter-right) !important;
+}
+
+/*
+ * The empty right-panel launcher has no tabpanel yet, so the renderer cannot
+ * discover it through the normal semantic panel path. Clear its opaque native
+ * shells by the stable focus-area marker and let the aside own the one Gaussian
+ * sample above.
+ */
+html.codex-dream-skin main.main-surface
+  aside[data-app-shell-focus-area="right-panel"]
+  [class*="bg-token-main-surface-primary"] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+html.codex-dream-skin main.main-surface
+  aside[data-app-shell-focus-area="right-panel"]:not(:has([role="tabpanel"]))
+  ul > li > button[class*="bg-token-bg-fog"] {
+  border: 1px solid var(--dream-glass-line) !important;
+  background: color-mix(in oklab, var(--dream-surface-raised) 18%, transparent) !important;
+  box-shadow: inset 0 1px color-mix(in oklab, white 18%, transparent) !important;
+  -webkit-backdrop-filter: blur(calc(var(--dream-glass-blur) - 8px)) saturate(1.18) !important;
+  backdrop-filter: blur(calc(var(--dream-glass-blur) - 8px)) saturate(1.18) !important;
 }
 
 /* The drawer owns one Gaussian sample; nested shells and its toolbar must not
@@ -500,11 +550,6 @@ html.codex-dream-skin [role="dialog"][aria-label*="预览"] {
   width: 100vw !important;
   height: 100dvh !important;
   transform: none !important;
-  pointer-events: none !important;
-}
-
-html.codex-dream-skin:has([role="dialog"]) #dream-skin-control-host {
-  visibility: hidden !important;
   pointer-events: none !important;
 }
 

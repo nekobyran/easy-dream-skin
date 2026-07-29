@@ -40,7 +40,7 @@ const stableTestidLiteral = (testid) => {
   }
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
-const SKIN_VERSION = "1.5.5";
+const SKIN_VERSION = "1.5.6";
 const MAX_ART_BYTES = 10 * 1024 * 1024;
 const MAX_SAFE_CSS_BYTES = 256 * 1024;
 const STRONG_THEME_AUDIT_MS = 30000;
@@ -812,6 +812,24 @@ async function applyToSession(session, payload) {
   return session.evaluate(payload);
 }
 
+async function writePauseMarker(pauseFile) {
+  if (!pauseFile) throw new Error("Pause marker path is unavailable");
+  if (await fileExists(pauseFile)) return;
+  const parent = path.dirname(pauseFile);
+  await fs.mkdir(parent, { recursive: true });
+  const parentStat = await fs.lstat(parent);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+    throw new Error("Rejected an unsafe pause marker directory");
+  }
+  const temporary = `${pauseFile}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await fs.writeFile(temporary, "paused\r\n", { encoding: "utf8", flag: "wx" });
+    await fs.rename(temporary, pauseFile);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+  }
+}
+
 async function updateUsageInSession(session, usage) {
   const serialized = JSON.stringify(usage && typeof usage === "object" ? usage : {});
   return session.evaluate(
@@ -1431,7 +1449,25 @@ async function runWatch(options) {
   let loadedPayload = null;
   let paused = false;
   let lastUsageRefreshAt = 0;
+  let pauseMarkerWrite = null;
   const stop = () => { stopping = true; };
+  const requestEmergencyPause = () => {
+    if (pauseMarkerWrite || paused) return;
+    pauseMarkerWrite = writePauseMarker(options.pauseFile)
+      .catch((error) => {
+        console.error(`[dream-skin] emergency pause request failed: ${error.message}`);
+      })
+      .finally(() => { pauseMarkerWrite = null; });
+  };
+  const attachEmergencyPauseBinding = async (session) => {
+    const pauseBinding = localBridge?.config?.control?.pauseBinding;
+    if (!pauseBinding) throw new Error("Emergency pause binding is unavailable");
+    await session.send("Runtime.enable");
+    await session.send("Runtime.addBinding", { name: pauseBinding });
+    session.on("Runtime.bindingCalled", ({ name }) => {
+      if (name === pauseBinding) requestEmergencyPause();
+    });
+  };
   const rejectTarget = (target, baseDelayMs, error = null) => {
     const previous = targetFailures.get(target.id) ?? { failures: 0, lastLogAt: 0 };
     const failures = previous.failures + 1;
@@ -1606,6 +1642,7 @@ async function runWatch(options) {
         try {
           session = await connectTarget(target, options.port);
           if (identityAnchor.closed) throw new CdpIdentityMismatchError("Original CDP browser identity closed");
+          await attachEmergencyPauseBinding(session);
           let earlyInjectionFallback = false;
           if (!paused) {
             try {

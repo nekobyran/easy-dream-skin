@@ -164,7 +164,7 @@ try {
         )
       }
     } else {
-      $null = Add-DreamSkinTrayItem -Items $menu.Items -Text '暂停皮肤' -Action {
+      $null = Add-DreamSkinTrayItem -Items $menu.Items -Text '紧急取消皮肤（无需重启）' -Action {
         # Match macOS pause: marker + live remove with in-window loading / result.
         $removal = Invoke-DreamSkinTrayThemeOperation -Action {
           Set-DreamSkinPaused -Paused $true -StateRoot $StateRoot | Out-Null

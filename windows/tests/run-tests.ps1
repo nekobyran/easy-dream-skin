@@ -1151,7 +1151,7 @@ try {
     throw 'macOS and Windows selector contract assets are not byte-identical.'
   }
   $traySource = Read-DreamSkinUtf8File -Path (Join-Path $Root 'scripts\tray-dream-skin.ps1')
-  foreach ($requiredTrayAction in @('System.Windows.Forms.NotifyIcon', '暂停皮肤', '继续显示皮肤', '更换背景图', '已保存主题', '完全恢复 Codex')) {
+  foreach ($requiredTrayAction in @('System.Windows.Forms.NotifyIcon', '紧急取消皮肤（无需重启）', '继续显示皮肤', '更换背景图', '已保存主题', '完全恢复 Codex')) {
     if (-not $traySource.Contains($requiredTrayAction)) { throw "Tray action is missing: $requiredTrayAction" }
   }
   if (-not $traySource.Contains('Invoke-DreamSkinLiveRemove') -or
@@ -1241,16 +1241,26 @@ try {
     -not $startSource.Contains('Start-DreamSkinCodexForDebugging -Codex $codex')) {
     throw 'Start bypasses the guarded package-activation and Store-executable launch strategy.'
   }
+  foreach ($requiredPauseBindingToken in @(
+    'Runtime.addBinding',
+    'Runtime.bindingCalled',
+    'pauseBinding',
+    'writePauseMarker'
+  )) {
+    if (-not $injectorSource.Contains($requiredPauseBindingToken)) {
+      throw "Windows injector emergency pause binding is missing: $requiredPauseBindingToken"
+    }
+  }
   $stateReadIndex = $startSource.IndexOf('$previousState = Read-DreamSkinState', [System.StringComparison]::Ordinal)
-  $restartPromptIndex = $startSource.IndexOf('$restartAuthorized = Confirm-DreamSkinRestart', [System.StringComparison]::Ordinal)
+  $safePromptIndex = $startSource.IndexOf('No restart was performed; close Codex manually', [System.StringComparison]::Ordinal)
+  $restartStopIndex = $startSource.IndexOf('Stop-DreamSkinCodex -Codex $codexToStop -AllowForce', [System.StringComparison]::Ordinal)
   $recordedStopIndex = $startSource.IndexOf('$recordedInjectorStopped = Stop-DreamSkinRecordedInjector', [System.StringComparison]::Ordinal)
-  $cancelIndex = $startSource.IndexOf("Write-Host 'Dream Skin launch was cancelled", [System.StringComparison]::Ordinal)
   $pauseClearIndex = $startSource.IndexOf('Set-DreamSkinPaused -Paused $false', [System.StringComparison]::Ordinal)
   if ($stateReadIndex -lt 0 -or $pauseClearIndex -le $stateReadIndex -or
-    ($restartPromptIndex -ge 0 -and $pauseClearIndex -le $restartPromptIndex) -or
+    $safePromptIndex -lt 0 -or $restartStopIndex -le $safePromptIndex -or
     ($recordedStopIndex -ge 0 -and $pauseClearIndex -le $recordedStopIndex) -or
-    ($cancelIndex -ge 0 -and $cancelIndex -ge $pauseClearIndex)) {
-    throw 'Start clears the pause marker before state validation or restart consent, or before its cancellation branch.'
+    $startSource.Contains('Confirm-DreamSkinRestart')) {
+    throw 'Interactive startup can still restart Codex, or clears pause before state validation and safe cancellation.'
   }
   if (-not $startSource.Contains('$pauseWasSet = Test-DreamSkinPaused') -or
     -not $startSource.Contains('$pauseCleared = $true') -or

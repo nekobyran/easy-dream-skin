@@ -250,6 +250,38 @@ export async function runRendererRuntimeTest(assetRoot) {
     assert.match(template, /revision:\s*PAYLOAD_REVISION/);
     assert.match(css, /:root\.codex-dream-skin/);
     assert.match(css, /html\.codex-dream-skin \.composer-surface-chrome/);
+    assert.match(css,
+      /html\.codex-dream-skin \[data-dream-native-suggestions="hidden"\]\s*\{\s*display:\s*none !important;/);
+    assert.match(template,
+      /const hideNativeSuggestions = \(scope\) => \{[\s\S]*?setAttribute\(NATIVE_SUGGESTIONS_HIDDEN_ATTR, "hidden"\)[\s\S]*?setProperty\?\.\("display", "none", "important"\)/,
+      "Native home suggestions must be hidden immediately, even while the injected stylesheet is being replaced.");
+    assert.match(template,
+      /for \(const node of record\.addedNodes \|\| \[\]\) \{[\s\S]*?hideNativeSuggestions\(node\);[\s\S]*?for \(const selector of GLASS_SELECTORS\)/,
+      "Late-mounted native suggestions must be hidden in the MutationObserver callback before the debounced reconciliation.");
+    assert.doesNotMatch(template, /dream-native-suggestions-hidden/,
+      "The native suggestion invariant must use the shared data-attribute contract.");
+    assert.match(css,
+      /\.composer-surface-chrome\.dream-glass-surface:focus-within\s*\{\s*border-color:\s*var\(--dream-glass-line\) !important;/);
+    assert.doesNotMatch(css, /\.dream-browser-surface-(?:stale|empty)/,
+      "DreamSkin must not override native browser WebView visibility or paint a blurred placeholder.");
+    assert.match(css,
+      /body > #root\s*\{[\s\S]*?z-index:\s*auto;[\s\S]*?body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;[\s\S]*?dream-browser-layer-active\s*\{[\s\S]*?z-index:\s*1 !important;[\s\S]*?dream-browser-reflow body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;/,
+      "Hidden and resizing WebView hosts must stay below React while Electron's active host stays above it.");
+    assert.match(template,
+      /const browserLayerActive = \(webview\) => \{[\s\S]*?style\.visibility === "hidden"[\s\S]*?node = node\.parentElement[\s\S]*?const syncBrowserLayerHosts = \(\) => \{[\s\S]*?classList\.contains\(BROWSER_LAYER_ACTIVE_CLASS\) !== active[\s\S]*?classList\.toggle\(BROWSER_LAYER_ACTIVE_CLASS, active\)/,
+      "Browser host stacking must follow every Electron-owned ancestor's inline visibility and avoid unchanged class writes.");
+    assert.match(template,
+      /const browserMutationRelevant = \(record\) => \{[\s\S]*?record\.type === "attributes"[\s\S]*?record\.type !== "childList"[\s\S]*?const hasBrowserMutation = records\.some\(browserMutationRelevant\);[\s\S]*?if \(hasBrowserMutation\) syncBrowserLayerHosts\(\);[\s\S]*?if \(onlyBrowserStateMutations\) return;/,
+      "Unrelated shell mutations must not rescan WebViews or feed browser-layer class changes back into reconciliation.");
+    assert.match(template,
+      /const onBrowserWindowResize = \(\) => \{[\s\S]*?classList\.add\("dream-browser-reflow"\)[\s\S]*?syncBrowserLayerHosts\(\)[\s\S]*?classList\.remove\("dream-browser-reflow"\)/,
+      "Window resize must mask stale guest bitmaps until the native host reflows.");
+    assert.match(template,
+      /const clearBrowserSurfaceClasses = \(root, clearLayerHosts = false\)[\s\S]*?if \(clearLayerHosts\)[\s\S]*?clearBrowserSurfaceClasses\(root, true\)[\s\S]*?clearBrowserSurfaceClasses\(root\);\s*syncBrowserLayerHosts\(\)/,
+      "Normal reconciliation must preserve stable layer markers; only cleanup may remove them.");
+    assert.doesNotMatch(template,
+      /webview\.(?:style|getBoundingClientRect)|(?:surface|host)\.style\.(?:setProperty|removeProperty)|surface\.classList/,
+      "DreamSkin must not write WebView geometry or visibility.");
     assert.match(css, /data-dream-control-customized="on"/);
     assert.match(css, /#dream-skin-control-host/);
     assert.match(css, /--dream-fill-global:\s*transparent/);

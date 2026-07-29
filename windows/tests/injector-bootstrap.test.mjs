@@ -93,10 +93,23 @@ assert.doesNotMatch(earlySource, /MutationObserver|childList|subtree/,
 assert.match(earlySource, /DOMContentLoaded/);
 assert.match(earlySource, /setInterval\(install, 250\)/);
 const registrationStart = source.indexOf("earlyScriptId = await registerEarlyPayload");
+const pauseBindingStart = source.indexOf("await attachEmergencyPauseBinding(session)");
 const evaluateStart = source.indexOf("await session.evaluate(earlyPayloadFor", registrationStart);
 const probeStart = source.indexOf("const probe = await waitForCodexProbe", registrationStart);
 assert.ok(registrationStart >= 0 && evaluateStart > registrationStart && probeStart > evaluateStart,
   "New targets must register and run the early payload before full shell probing.");
+assert.ok(pauseBindingStart >= 0 && pauseBindingStart < registrationStart,
+  "Every renderer must receive its emergency pause binding before DreamSkin UI is injected.");
+assert.match(
+  source,
+  /session\.on\("Runtime\.bindingCalled"[\s\S]*?requestEmergencyPause\(\)/,
+  "The watcher must consume the renderer pause binding outside the renderer process.",
+);
+assert.match(
+  source,
+  /async function writePauseMarker[\s\S]*?fs\.rename\(temporary, pauseFile\)[\s\S]*?writePauseMarker\(options\.pauseFile\)/,
+  "Emergency cancellation must persist an atomic pause marker before live removal.",
+);
 assert.match(source, /if \(earlyInjectionFallback\) attachLoadFallback\(/,
   "Load-event reinjection must be attached only when early injection falls back.");
 assert.match(source, /if \(!fallbackTargets\.get\(id\)\) return;/,

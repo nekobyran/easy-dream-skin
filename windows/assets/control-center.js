@@ -216,7 +216,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (settings.wallpaper.source === "wallpaper-engine") {
       const item = runtime.wallpaperEngine?.catalog?.find((candidate) =>
         candidate.id === settings.wallpaper.id);
-      if (item?.playable && item.contentUrl) {
+      if (item?.usable !== false && item?.playable && item.contentUrl) {
         const contentUrl = item.appContentUrl || item.contentUrl;
         return {
           url: contentUrl,
@@ -227,7 +227,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           crossOrigin: /^https?:/i.test(contentUrl),
         };
       }
-      if (item?.appPreviewUrl || item?.previewUrl) {
+      if (item?.usable !== false && (item?.appPreviewUrl || item?.previewUrl)) {
         const previewUrl = item.appPreviewUrl || item.previewUrl;
         return {
           url: previewUrl,
@@ -323,6 +323,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       settings.wallpaper.name = theme.name || "当前主题壁纸";
       renderWallpaperStatus();
       return;
+    }
+    if (settings.wallpaper.source === "wallpaper-engine") {
+      const item = runtime.wallpaperEngine?.catalog?.find((candidate) =>
+        candidate.id === settings.wallpaper.id);
+      if (!item || item.usable === false) {
+        settings.wallpaper = {
+          ...settings.wallpaper,
+          source: "default",
+          id: null,
+          name: theme.name || "当前主题壁纸",
+        };
+        persist();
+        setAttr("data-dream-wallpaper-source", "default");
+        renderWallpaperStatus();
+        return;
+      }
     }
     setAttr("data-dream-wallpaper-source", "custom");
     const source = await sourceForWallpaper();
@@ -653,6 +669,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       '[class~="group/home-suggestions"]',
     ) || []) {
       nativeGroup.setAttribute("data-dream-native-suggestions", "hidden");
+      nativeGroup.style?.setProperty?.("display", "none", "important");
     }
     let grid = document.getElementById(CAPABILITY_GRID_ID);
     if (!grid || grid.parentElement !== source.parentElement) {
@@ -718,7 +735,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <label>Wallpaper Engine 壁纸
               <select data-setting="wallpaper-engine">
                 <option value="">已识别 ${catalog.length} 个项目 · 请选择</option>
-                ${catalog.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)} · ${escapeHtml(item.playable ? item.type : `${item.type}（使用预览）`)}</option>`).join("")}
+                ${catalog.map((item) => {
+                  const resolution = item.resolution?.width && item.resolution?.height
+                    ? ` · ${item.resolution.width}×${item.resolution.height}` : "";
+                  const status = item.usable === false
+                    ? `${item.type}（仅低清预览，已禁用）`
+                    : item.playable ? item.type : `${item.type}（使用预览）`;
+                  return `<option value="${escapeHtml(item.id)}" ${item.usable === false ? "disabled" : ""}>${escapeHtml(item.title)} · ${escapeHtml(status + resolution)}</option>`;
+                }).join("")}
               </select>
             </label>
             <div class="settings-grid">
@@ -774,7 +798,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <div class="usage-detail"></div>
           </article>
         </main>
-        <footer><span>本机配置 · 无云同步</span><button type="button" data-action="reset">恢复默认</button></footer>
+        <footer>
+          <span data-control-status>本机配置 · 无云同步</span>
+          <div class="footer-actions">
+            <button type="button" data-action="reset">恢复默认</button>
+            ${runtime.control?.pauseBinding
+              ? '<button type="button" class="danger" data-action="pause-skin">立即取消皮肤</button>'
+              : ""}
+          </div>
+        </footer>
       </section>`;
   };
 
@@ -783,7 +815,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       all: initial;
       position: fixed;
       inset: 0;
-      z-index: 2147482000;
+      z-index: 2147483600;
       display: block;
       overflow: visible;
       pointer-events: none;
@@ -857,8 +889,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .usage-detail { display:grid; gap:8px; padding:12px; border-radius:14px; background:rgba(255,255,255,.18); }
     .token-summary { display:grid; grid-template-columns:1fr auto; gap:4px; padding-top:7px; border-top:1px solid rgba(17,17,17,.1); font-size:12px; }
     .token-summary small { grid-column:1/-1; color:rgba(17,17,17,.58); }
-    footer { position:absolute; inset:auto 0 0; height:45px; padding:7px 14px 7px 20px; display:flex; align-items:center; justify-content:space-between; border-top:1px solid rgba(17,17,17,.08); background:rgba(255,255,255,.12); color:rgba(17,17,17,.5); font-size:10px; }
+    footer { position:absolute; inset:auto 0 0; min-height:45px; padding:7px 14px 7px 20px; display:flex; align-items:center; justify-content:space-between; gap:10px; border-top:1px solid rgba(17,17,17,.08); background:rgba(255,255,255,.12); color:rgba(17,17,17,.5); font-size:10px; }
+    footer [data-control-status] { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .footer-actions { display:flex; flex:0 0 auto; gap:7px; }
     footer button { min-height:28px; }
+    footer button.danger { border-color:rgba(183,39,39,.28); background:rgba(255,226,226,.48); color:#7f1717; font-weight:650; }
+    footer button.danger:hover { background:rgba(255,210,210,.68); }
+    footer button:disabled { cursor:wait; opacity:.62; }
     @media (max-width:900px) { .usage-meter { display:none; } .launcher { right:118px; } }
     @media (prefers-reduced-motion:reduce) { .panel { animation:none; } }
   `;
@@ -898,7 +935,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (button.dataset.tab) return showTab(button.dataset.tab);
     const action = button.dataset.action;
     if (action === "close") return setPanelOpen(false);
-    if (action === "wallpaper-default") {
+    if (action === "pause-skin") {
+      const status = shadow.querySelector("[data-control-status]");
+      const bindingName = runtime.control?.pauseBinding;
+      if (!bindingName || typeof globalThis[bindingName] !== "function") {
+        if (status) status.textContent = "控制通道不可用，请使用系统托盘或菜单栏紧急取消";
+        return;
+      }
+      button.disabled = true;
+      if (status) status.textContent = "正在取消皮肤，无需重启…";
+      try {
+        globalThis[bindingName]();
+      } catch {
+        button.disabled = false;
+        if (status) status.textContent = "取消失败，请使用系统托盘或菜单栏紧急取消";
+      }
+    } else if (action === "wallpaper-default") {
       settings.customized = true;
       settings.wallpaper = structuredClone(defaultSettings.wallpaper);
       persist();
@@ -957,7 +1009,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (input.dataset.setting === "wallpaper-engine" && input.value) {
       const item = runtime.wallpaperEngine?.catalog?.find((candidate) => candidate.id === input.value);
-      if (!item) return;
+      if (!item || item.usable === false) {
+        input.value = "";
+        return;
+      }
       settings.customized = true;
       settings.wallpaper = {
         source: "wallpaper-engine", id: item.id, name: item.title,
@@ -1253,6 +1308,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       '[data-dream-native-suggestions="hidden"]',
     ) || []) {
       nativeGroup.removeAttribute("data-dream-native-suggestions");
+      nativeGroup.style?.removeProperty?.("display");
     }
     document.getElementById(LIGHT_ID)?.remove();
     if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);

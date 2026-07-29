@@ -12,6 +12,12 @@ const scriptsRoot = path.dirname(fileURLToPath(import.meta.url));
 
 const MAX_PROJECTS = 400;
 const MAX_PROJECT_JSON_BYTES = 256 * 1024;
+const MAX_IMAGE_HEADER_BYTES = 256 * 1024;
+const MAX_STATIC_CANDIDATE_BYTES = 128 * 1024 * 1024;
+const MAX_STATIC_CANDIDATE_FILES = 256;
+const MAX_STATIC_CANDIDATE_DIRECTORIES = 64;
+const MAX_STATIC_CANDIDATE_DEPTH = 4;
+const MAX_STATIC_DIRECTORY_ENTRIES = 2048;
 const MAX_USAGE_TAIL_BYTES = 1024 * 1024;
 const MAX_USAGE_FILES = 160;
 const usageRecordCache = new Map();
@@ -27,6 +33,9 @@ const MEDIA_TYPES = new Map([
   [".png", "image/png"],
   [".webm", "video/webm"],
   [".webp", "image/webp"],
+]);
+const STATIC_IMAGE_EXTENSIONS = new Set([
+  ".apng", ".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp",
 ]);
 
 const exists = async (candidate, kind = "file") => {
@@ -52,10 +61,29 @@ const readBoundedText = async (filePath, maxBytes) => {
 };
 
 const resolveInside = (root, relativePath) => {
-  if (!relativePath || path.isAbsolute(relativePath)) return null;
+  if (typeof relativePath !== "string" || !relativePath || relativePath.length > 1024 ||
+      relativePath.includes("\0") || path.isAbsolute(relativePath)) return null;
   const resolved = path.resolve(root, relativePath);
   const relative = path.relative(root, resolved);
   return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? resolved : null;
+};
+
+const isInside = (root, candidate) => {
+  const relative = path.relative(root, candidate);
+  return Boolean(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+};
+
+const existingFileInside = async (root, relativePath) => {
+  const resolved = resolveInside(root, relativePath);
+  if (!resolved) return null;
+  try {
+    const [realRoot, realCandidate] = await Promise.all([fs.realpath(root), fs.realpath(resolved)]);
+    if (!isInside(realRoot, realCandidate)) return null;
+    const stat = await fs.stat(realCandidate);
+    return stat.isFile() ? realCandidate : null;
+  } catch {
+    return null;
+  }
 };
 
 const parseLibraryFolders = (source) => {
@@ -119,11 +147,141 @@ const steamRoots = async () => {
 
 const firstExistingInside = async (root, candidates) => {
   for (const relative of candidates.filter(Boolean)) {
-    const resolved = resolveInside(root, relative);
-    if (resolved && await exists(resolved)) return resolved;
+    const resolved = await existingFileInside(root, relative);
+    if (resolved) return resolved;
   }
   return null;
 };
+
+const jpegResolution = (bytes) => {
+  let offset = 2;
+  while (offset + 8 <= bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = bytes[offset + 1];
+    offset += 2;
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > bytes.length) break;
+    const length = bytes.readUInt16BE(offset);
+    if (length < 2 || offset + length > bytes.length) break;
+    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker) &&
+        length >= 7) {
+      return { width: bytes.readUInt16BE(offset + 5), height: bytes.readUInt16BE(offset + 3) };
+    }
+    offset += length;
+  }
+  return null;
+};
+
+const imageResolution = async (filePath) => {
+  const handle = await fs.open(filePath, "r").catch(() => null);
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size < 10 || stat.size > MAX_STATIC_CANDIDATE_BYTES) return null;
+    const bytes = Buffer.alloc(Math.min(stat.size, MAX_IMAGE_HEADER_BYTES));
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    const data = bytes.subarray(0, bytesRead);
+    let resolution = null;
+    if (data.length >= 24 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      resolution = { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+    } else if (data.length >= 10 && /^(?:GIF87a|GIF89a)$/.test(data.subarray(0, 6).toString("ascii"))) {
+      resolution = { width: data.readUInt16LE(6), height: data.readUInt16LE(8) };
+    } else if (data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) {
+      resolution = jpegResolution(data);
+    } else if (data.length >= 30 && data.subarray(0, 4).toString("ascii") === "RIFF" &&
+               data.subarray(8, 12).toString("ascii") === "WEBP") {
+      const kind = data.subarray(12, 16).toString("ascii");
+      if (kind === "VP8X") {
+        resolution = {
+          width: 1 + data.readUIntLE(24, 3),
+          height: 1 + data.readUIntLE(27, 3),
+        };
+      } else if (kind === "VP8L" && data[20] === 0x2f) {
+        const bits = data.readUInt32LE(21);
+        resolution = {
+          width: 1 + (bits & 0x3fff),
+          height: 1 + ((bits >>> 14) & 0x3fff),
+        };
+      } else if (kind === "VP8 " && data.length >= 30 &&
+                 data[23] === 0x9d && data[24] === 0x01 && data[25] === 0x2a) {
+        resolution = {
+          width: data.readUInt16LE(26) & 0x3fff,
+          height: data.readUInt16LE(28) & 0x3fff,
+        };
+      }
+    }
+    return resolution?.width > 0 && resolution?.height > 0 ? resolution : null;
+  } finally {
+    await handle.close();
+  }
+};
+
+const qualityForResolution = (resolution) => {
+  if (!resolution) return "unknown";
+  const pixels = resolution.width * resolution.height;
+  if (Math.min(resolution.width, resolution.height) < 720 || pixels < 900 * 1024) return "low";
+  if (Math.min(resolution.width, resolution.height) >= 1080 && pixels >= 1920 * 1080) return "high";
+  return "standard";
+};
+
+const collectMetadataMedia = (project) => {
+  const values = [];
+  const visit = (value, depth = 0) => {
+    if (values.length >= 64 || depth > 8 || value == null) return;
+    if (typeof value === "string") {
+      if (MEDIA_TYPES.has(path.extname(value).toLowerCase())) values.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+    } else if (typeof value === "object") {
+      for (const item of Object.values(value)) visit(item, depth + 1);
+    }
+  };
+  visit(project);
+  return [...new Set(values)];
+};
+
+const scanStaticCandidates = async (root) => {
+  const candidates = [];
+  const queue = [{ directory: root, depth: 0 }];
+  let directoryCount = 0;
+  let fileCount = 0;
+  while (queue.length && directoryCount < MAX_STATIC_CANDIDATE_DIRECTORIES &&
+         fileCount < MAX_STATIC_CANDIDATE_FILES) {
+    const { directory, depth } = queue.shift();
+    directoryCount += 1;
+    const handle = await fs.opendir(directory).catch(() => null);
+    if (!handle) continue;
+    let entryCount = 0;
+    for await (const entry of handle) {
+      entryCount += 1;
+      if (entryCount > MAX_STATIC_DIRECTORY_ENTRIES) break;
+      if (entry.isDirectory() && depth < MAX_STATIC_CANDIDATE_DEPTH &&
+          directoryCount + queue.length < MAX_STATIC_CANDIDATE_DIRECTORIES) {
+        queue.push({ directory: path.join(directory, entry.name), depth: depth + 1 });
+      } else if (entry.isFile() && STATIC_IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        fileCount += 1;
+        if (fileCount > MAX_STATIC_CANDIDATE_FILES) break;
+        const relative = path.relative(root, path.join(directory, entry.name));
+        const filePath = await existingFileInside(root, relative);
+        if (!filePath) continue;
+        const resolution = await imageResolution(filePath);
+        if (resolution) candidates.push({ filePath, resolution, source: "scan" });
+      }
+    }
+  }
+  return candidates;
+};
+
+const chooseStaticCandidate = (candidates) => candidates
+  .filter((candidate) => qualityForResolution(candidate.resolution) !== "low")
+  .sort((a, b) =>
+    (b.resolution.width * b.resolution.height) - (a.resolution.width * a.resolution.height) ||
+    Number(b.source === "metadata") - Number(a.source === "metadata"))[0] || null;
 
 const toCodexFileUrl = (filePath) => {
   if (!filePath) return null;
@@ -151,10 +309,6 @@ export async function discoverWallpaperEngineCatalog() {
       try { project = JSON.parse(source); } catch { continue; }
       if (!project || typeof project !== "object" || Array.isArray(project)) continue;
       const rawType = String(project.type || "").toLowerCase();
-      const contentPath = await firstExistingInside(projectRoot, [
-        project.file,
-        project.general?.properties?.schemecolor?.value,
-      ]);
       const previewPath = await firstExistingInside(projectRoot, [
         project.preview,
         "preview.jpg",
@@ -162,13 +316,48 @@ export async function discoverWallpaperEngineCatalog() {
         "preview.gif",
         "preview.webp",
       ]);
-      const contentExt = contentPath ? path.extname(contentPath).toLowerCase() : "";
-      const playable = Boolean(contentPath && MEDIA_TYPES.has(contentExt));
+      const directContentPath = await firstExistingInside(projectRoot, [project.file]);
+      const directExt = directContentPath ? path.extname(directContentPath).toLowerCase() : "";
+      const previewResolution = previewPath ? await imageResolution(previewPath) : null;
+      const directResolution = directContentPath && STATIC_IMAGE_EXTENSIONS.has(directExt)
+        ? await imageResolution(directContentPath) : null;
+      const directUsable = Boolean(
+        directContentPath && MEDIA_TYPES.has(directExt) &&
+        (!STATIC_IMAGE_EXTENSIONS.has(directExt) || qualityForResolution(directResolution) !== "low"),
+      );
+      let staticCandidate = null;
+      if (!directUsable) {
+        const staticCandidates = [];
+        for (const relative of collectMetadataMedia(project)) {
+          const filePath = await existingFileInside(projectRoot, relative);
+          if (!filePath || filePath === previewPath ||
+              !STATIC_IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) continue;
+          const resolution = await imageResolution(filePath);
+          if (resolution) staticCandidates.push({ filePath, resolution, source: "metadata" });
+        }
+        for (const candidate of await scanStaticCandidates(projectRoot)) {
+          if (candidate.filePath !== previewPath) staticCandidates.push(candidate);
+        }
+        staticCandidate = chooseStaticCandidate(staticCandidates);
+      }
+      const contentPath = directUsable ? directContentPath : staticCandidate?.filePath || null;
+      const contentResolution = directUsable ? directResolution : staticCandidate?.resolution || null;
+      const playable = Boolean(contentPath);
+      const resolution = contentResolution || previewResolution;
+      const quality = qualityForResolution(resolution);
+      const qualitySource = directUsable ? "project-file"
+        : staticCandidate ? staticCandidate.source
+          : previewPath ? "preview" : "none";
+      const usable = playable || (Boolean(previewPath) && quality !== "low" && quality !== "unknown");
       catalog.push({
         id: entry.name,
         title: String(project.title || project.name || `Wallpaper ${entry.name}`).slice(0, 160),
-        type: rawType || (contentExt ? contentExt.slice(1) : "unknown"),
+        type: rawType || (contentPath ? path.extname(contentPath).slice(1).toLowerCase() : "unknown"),
         playable,
+        usable,
+        resolution,
+        quality,
+        qualitySource,
         contentPath: playable ? contentPath : null,
         previewPath,
         workshopRoot: projectRoot,
@@ -420,6 +609,7 @@ const serveFile = async (request, response, filePath) => {
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
   const token = randomBytes(24).toString("base64url");
+  const pauseBinding = `__CODEX_DREAM_SKIN_PAUSE_${randomBytes(16).toString("hex")}`;
   const byId = new Map(catalog.map((item) => [item.id, item]));
   const server = http.createServer(async (request, response) => {
     try {
@@ -453,6 +643,9 @@ export async function createLocalRuntimeBridge(options = {}) {
       dreamSkinIconUrl: toCodexFileUrl(
         path.resolve(scriptsRoot, "../assets/nahida-dream-skin.png"),
       ),
+      control: {
+        pauseBinding,
+      },
       wallpaperEngine: {
         detected: publicCatalog.length,
         catalog: publicCatalog,
