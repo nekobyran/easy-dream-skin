@@ -1970,6 +1970,109 @@ export async function runAppearanceEditor(options, {
   return !failure;
 }
 
+// The desktop owns its composer and permission mode. Never switch providers,
+// launch headless agents or submit a draft the user has already started.
+async function resumeInDesktop(session, id) {
+  if (!(await probeSession(session))?.codex) return "unavailable";
+  return session.evaluate(`(async () => {
+    const id = ${JSON.stringify(id)};
+    const active = () => globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.();
+    const row = () => [...document.querySelectorAll('[data-app-action-sidebar-thread-row]')]
+      .find(e => e.getAttribute('data-app-action-sidebar-thread-id') === 'local:' + id);
+    const page = () => document.querySelector('[data-app-shell-active-page="true"]');
+    const editor = () => page()?.querySelector('[data-codex-composer-root] .ProseMirror[contenteditable=true]');
+    const blocked = () => document.hidden || document.querySelector('.codex-dialog,[aria-modal=true]') ||
+      page()?.querySelector('[data-composer-request-card],[data-request-input-other-row]') ||
+      row()?.getAttribute('data-sidebar-indicator') === 'working';
+    const current = row();
+    if (!current || blocked() || editor()?.textContent.trim()) return "blocked";
+    if (id !== active()) current.querySelector('[data-interactive-row-button]')?.click();
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    for (let i = 0; i < 30 && (active() !== id || !editor()?.offsetWidth); i++) await wait(100);
+    await wait(400);
+    const field = editor();
+    if (blocked() || active() !== id || !field?.offsetWidth || field.textContent.trim() ||
+        field.closest('[data-codex-composer-root]')?.querySelector('[data-attachment-id],[data-composer-attachment],button[aria-label*="移除"]')) return "blocked";
+    const prompt = "继续上次因桌面退出而中断的任务。先核实已完成的操作，不重复执行，沿用原有授权和限制。";
+    field.focus();
+    if (active() !== id || !document.execCommand("insertText", false, prompt)) return "blocked";
+    await wait(180);
+    if (active() !== id || blocked() || field.textContent !== prompt) return "draft";
+    const send = [...field.closest('[data-codex-composer-root]').querySelectorAll("button")]
+      .find(b => b.offsetWidth && !b.disabled && /^(发送|提交|send|submit)(消息|提示| prompt| message)?$/i.test(b.getAttribute("aria-label") || ""));
+    if (send) send.click();
+    else {
+      const event = new KeyboardEvent("keydown", {key:"Enter", code:"Enter", keyCode:13, which:13, bubbles:true, cancelable:true});
+      field.dispatchEvent(event);
+    }
+    await wait(500);
+    return row()?.getAttribute('data-sidebar-indicator') === 'working' ? "sent" : "unconfirmed";
+  })()`);
+}
+
+function desktopRecovery(file, browserId, bridge) {
+  let loaded = false, pending = [], last = "";
+  const validId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  const save = async (rows, closed = false) => {
+    const next = JSON.stringify({ version: 1, browserId, at: Date.now(), closed, rows });
+    const temp = file + "." + randomUUID() + ".tmp";
+    await fs.writeFile(temp, next, { flag: "wx", mode: 0o600 });
+    await fs.rename(temp, file);
+  };
+  let tracked = [], lastSaved = 0;
+  return {
+    async tick(session, ids) {
+      if (!loaded) {
+        loaded = true;
+        try {
+          const stat = await fs.lstat(file);
+          if (!stat.isFile() || stat.size > 65536 || stat.isSymbolicLink()) throw new Error("Invalid recovery file");
+          const saved = JSON.parse(await fs.readFile(file, "utf8"));
+          if (saved.version === 1 && saved.browserId !== browserId && typeof saved.browserId === "string" &&
+              Number.isFinite(saved.at) && saved.at <= Date.now() && Date.now() - saved.at < 86400000 &&
+              Array.isArray(saved.rows) && saved.rows.length <= 160 && saved.rows.every(r => validId.test(r?.id) && validId.test(r.turn))) {
+            pending = saved.rows;
+          }
+        } catch (error) {
+          if (error.code !== "ENOENT") console.warn("[dream-skin] ignored invalid recovery checkpoint");
+        }
+      }
+      if (pending.length) {
+        const ready = await session.evaluate('!document.hidden && !!document.querySelector("[data-app-action-sidebar-thread-row]")');
+        if (!ready) return;
+        const original = await session.evaluate('globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()');
+        const rows = pending;
+        pending = [];
+        // Claim before sending. A crash must never replay the same request.
+        await save([]);
+        let sent = 0, lastId = null;
+        for (const row of rows) {
+          if (ids.has(row.id) || await bridge.recoveryTurn(row.id) !== row.turn) continue;
+          const status = await resumeInDesktop(session, row.id);
+          if (status === "sent") { sent++; lastId = row.id; }
+          if (status === "draft" || status === "unconfirmed") break;
+        }
+        if (original && lastId && validId.test(original)) {
+          await session.evaluate(`if (globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() === ${JSON.stringify(lastId)})
+            document.querySelector('[data-app-action-sidebar-thread-id="local:${original}"] [data-interactive-row-button]')?.click()`);
+        }
+        console.log("[dream-skin] resumed " + sent + " of " + rows.length + " saved desktop turns");
+      }
+      const rows = [];
+      for (const id of ids) {
+        const turn = await bridge.recoveryTurn(id);
+        if (turn) rows.push({ id, turn });
+      }
+      const signature = JSON.stringify(rows);
+      if (signature !== last || Date.now() - lastSaved > 60000) { await save(rows); last = signature; lastSaved = Date.now(); }
+      tracked = rows;
+    },
+    async close() {
+      if (tracked.length) await save(tracked, true);
+    },
+  };
+}
+
 async function runWatch(options) {
   const identityAnchor = await connectBrowserIdentityAnchor(options.port, options.browserId);
   let localBridge = null;
@@ -1984,6 +2087,37 @@ async function runWatch(options) {
   let lastThemeErrorLogAt = 0;
   let lastStrongThemeAuditAt = 0;
   let lastUsageRefreshAt = 0;
+  let recovery, turnTimer, readingTurn = false, recovering = false;
+  const lastTurns = new WeakMap();
+  const pushSelectedTurn = async () => {
+    if (readingTurn || paused || stopping || identityAnchor.closed || !sessions.size) return;
+    readingTurn = true;
+    try {
+      for (const session of sessions.values()) {
+        const id = await session.evaluate(`location.protocol === 'app:' && !document.hidden &&
+          !document.documentElement.hasAttribute("data-dream-viewing-image") &&
+          !document.documentElement.hasAttribute("data-dream-idle") &&
+          globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()`);
+        if (!id || typeof id !== "string") continue;
+        const turn = await localBridge.turnUsage(id);
+        const label = JSON.stringify([id, turn?.startedAt, turn?.tps?.toFixed(1), turn?.tokens, turn?.usd, turn?.quota, turn?.ended]);
+        if (lastTurns.get(session) === label || paused || stopping) continue;
+        if (!(await probeSession(session))?.codex) continue;
+        const applied = await session.evaluate(`(() => {
+          const control = globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter;
+          if (!control?.updateTurn || control.threadId() !== ${JSON.stringify(id)}) return false;
+          control.updateTurn(${JSON.stringify(id)}, ${JSON.stringify(turn)});
+          return true;
+        })()`);
+        if (applied) lastTurns.set(session, label);
+      }
+    } catch {
+      if (!stopping && Date.now() - lastUsageErrorLogAt > 30000) {
+        lastUsageErrorLogAt = Date.now();
+        console.warn("[dream-skin] selected turn refresh unavailable");
+      }
+    } finally { readingTurn = false; }
+  };
   let lastUsageErrorLogAt = 0;
   let loadedPayload = null;
   let paused = false;
@@ -2028,6 +2162,10 @@ async function runWatch(options) {
 
   try {
     localBridge = await createLocalRuntimeBridge();
+    turnTimer = setInterval(pushSelectedTurn, 500);
+    if (options.pauseFile && process.platform === "win32") {
+      recovery = desktopRecovery(path.join(path.dirname(options.pauseFile), "desktop-turns.json"), options.browserId, localBridge);
+    }
     if (!options.pauseFile) delete localBridge.config.control.pauseBinding;
     loadedPayload = await loadPayload(options.themeDir, null, localBridge.config);
     lastStrongThemeAuditAt = Date.now();
@@ -2103,6 +2241,14 @@ async function runWatch(options) {
             : []));
           const usage = await localBridge.refreshUsage(activeIds);
           localBridge.config.usage = usage;
+          const primary = [...sessions.values()].find((_, i) => visibleIds[i]?.status === "fulfilled" &&
+            Array.isArray(visibleIds[i].value) && visibleIds[i].value.length > 0) || sessions.values().next().value;
+          if (recovery && primary && !recovering && (await probeSession(primary))?.codex) {
+            recovering = true;
+            recovery.tick(primary, activeIds).catch(() => {
+              console.warn("[dream-skin] interruption recovery could not complete");
+            }).finally(() => { recovering = false; });
+          }
           const updates = await Promise.allSettled([...sessions.values()].map((session) =>
             updateUsageInSession(session, usage, localBridge)));
           const failed = updates.find((result) => result.status === "rejected");
@@ -2257,6 +2403,8 @@ async function runWatch(options) {
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   } finally {
+    clearInterval(turnTimer);
+    if (identityAnchor.closed && !paused) await recovery?.close().catch(() => console.warn("[dream-skin] recovery checkpoint unavailable"));
     identityAnchor.close();
     for (const [id, session] of sessions) {
       await removeEarlyPayload(session, earlyScripts.get(id));

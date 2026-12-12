@@ -496,48 +496,48 @@ function requestCost(model, usage) {
     + usage.output_tokens * output * (long ? 1.5 : 1)) / 1e6;
 }
 
-export function summarizeTurn(text) {
-  let turn, model, previous, limits;
+function applyTurnRecords(state, text) {
   for (const line of text.split("\n")) {
     if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
     let record;
-    try { record = JSON.parse(line); } catch { continue; } // Partial boundary lines.
+    try { record = JSON.parse(line); } catch { continue; }
     const data = record.payload;
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
-    if (record.type === "turn_context") {
-      model = data.model;
-      continue;
-    }
+    if (record.type === "turn_context") { state.model = data.model; continue; }
     if (record.type !== "event_msg") continue;
     if (data.type === "task_started") {
-      turn = { start: time, baseline: limits, output: 0, tokens: 0, usd: 0 };
-      model = null;
-    } else if (turn && ["task_complete", "turn_aborted"].includes(data.type)) {
-      turn.end = time;
+      state.turn = { start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
+      state.model = null;
+    } else if (state.turn && ["task_complete", "turn_aborted"].includes(data.type)) {
+      state.turn.end = time;
     } else if (data.type === "token_count") {
       const total = data.info?.total_token_usage?.total_tokens;
       const usage = data.info?.last_token_usage;
-      if (data.rate_limits) limits = data.rate_limits;
-      if (!turn || turn.end) {
-        if (Number.isFinite(total)) previous = total;
+      if (data.rate_limits) state.limits = data.rate_limits;
+      if (!state.turn || state.turn.end) {
+        if (Number.isFinite(total)) state.previous = total;
         continue;
       }
-      if (limits) {
-        turn.baseline ??= limits;
-        turn.limits = limits;
+      if (state.limits) {
+        state.turn.baseline ??= state.limits;
+        state.turn.limits = state.limits;
       }
-      if (!usage || (Number.isFinite(total) && total === previous)) continue;
-      previous = total;
-      const cost = requestCost(model, usage);
-      turn.usd = cost === null || turn.usd === null ? null : turn.usd + cost;
-      turn.output += usage.output_tokens || 0;
-      turn.tokens += usage.total_tokens ?? (usage.input_tokens + usage.output_tokens);
-      turn.sample = time;
+      if (!usage || (Number.isFinite(total) && total === state.previous)) continue;
+      state.previous = total;
+      const cost = requestCost(state.model, usage);
+      state.turn.usd = cost === null || state.turn.usd === null ? null : state.turn.usd + cost;
+      state.turn.output += usage.output_tokens || 0;
+      state.turn.tokens += usage.total_tokens ?? (usage.input_tokens + usage.output_tokens);
+      state.turn.sample = time;
     }
   }
-  if (!turn?.sample) return null;
-  const seconds = ((turn.end ?? turn.sample) - turn.start) / 1000;
+}
+
+function turnResult(state, live = false) {
+  const turn = state.turn;
+  if (!turn || (!turn.sample && !live)) return null;
+  const seconds = ((turn.end ?? (live ? Date.now() : turn.sample)) - turn.start) / 1000;
   const quota = [];
   for (const key of ["primary", "secondary"]) {
     const first = normalizeWindow(turn.baseline?.[key], key);
@@ -546,7 +546,56 @@ export function summarizeTurn(text) {
         turn.baseline.limit_id !== turn.limits.limit_id || last.usedPercent < first.usedPercent) continue;
     quota.push({ label: last.label, percent: +(last.usedPercent - first.usedPercent).toFixed(2) });
   }
-  return { tps: seconds > 0 ? turn.output / seconds : null, tokens: turn.tokens, usd: turn.usd, quota };
+  const result = { tps: turn.sample && seconds > 0 ? turn.output / seconds : null,
+    tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
+  return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end) } : result;
+}
+
+export function summarizeTurn(text) {
+  const state = {};
+  applyTurnRecords(state, text);
+  return turnResult(state);
+}
+
+// Selected sessions are tailed independently of the account-wide scan. Cache only
+// counters and a bounded unfinished line. No conversation text leaves the bridge.
+async function readSelectedTurn(entry, cache) {
+  const stat = await fs.stat(entry.path);
+  if (!stat.isFile()) return null;
+  let item = cache.get(entry.path);
+  if (item && (stat.size < item.size || (stat.size === item.size && stat.mtimeMs !== item.mtimeMs))) item = null;
+  if (!item || stat.size - item.size > MAX_USAGE_TAIL_BYTES) {
+    let length = Math.min(stat.size, 16 * MAX_USAGE_TAIL_BYTES);
+    let text = await readTail({ ...entry, size: stat.size }, length);
+    if (!/"task_started"/.test(text) && length < stat.size) {
+      length = Math.min(stat.size, 64 * MAX_USAGE_TAIL_BYTES);
+      text = await readTail({ ...entry, size: stat.size }, length);
+    }
+    if (length < stat.size) text = text.slice(text.indexOf("\n") + 1);
+    const lastNewline = text.lastIndexOf("\n");
+    const complete = lastNewline < 0 ? "" : text.slice(0, lastNewline + 1);
+    const remainder = text.slice(lastNewline + 1);
+    const state = {};
+    applyTurnRecords(state, complete);
+    item = { state, size: stat.size, mtimeMs: stat.mtimeMs,
+      remainder: remainder.length <= MAX_USAGE_TAIL_BYTES ? remainder : "" };
+  } else if (stat.size > item.size) {
+    const handle = await fs.open(entry.path, "r");
+    try {
+      const bytes = Buffer.alloc(stat.size - item.size);
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, item.size);
+      const text = item.remainder + bytes.subarray(0, bytesRead).toString("utf8");
+      const lastNewline = text.lastIndexOf("\n");
+      if (lastNewline >= 0) applyTurnRecords(item.state, text.slice(0, lastNewline + 1));
+      const remainder = text.slice(lastNewline + 1);
+      item = { ...item, size: item.size + bytesRead, mtimeMs: stat.mtimeMs,
+        remainder: remainder.length <= MAX_USAGE_TAIL_BYTES ? remainder : "" };
+    } finally { await handle.close(); }
+  }
+  cache.delete(entry.path);
+  cache.set(entry.path, item);
+  if (cache.size > 64) cache.delete(cache.keys().next().value);
+  return turnResult(item.state, true);
 }
 
 const readUsageRecords = async (entry) => {
@@ -910,10 +959,74 @@ async function openCodeAllowances() {
   return [];
 }
 
+// Only persist IDs of desktop turns that were running at the last heartbeat.
+// A generic turn_aborted/interrupted event is also used by the Stop button,
+// so it must never authorize an automatic send on its own.
+const recoveryId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+export function unfinishedDesktopTurn(text, id) {
+  let turn = null, waiting = false;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"event_msg"') && !line.includes('"response_item"')) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; }
+    const d = r.payload;
+    if (!d) continue;
+    if (r.type === "response_item") {
+      if (d.type === "function_call" && /request_user_input|request_permission/.test(d.name)) waiting = true;
+      if (d.type === "message" && d.phase === "final_answer") turn = null;
+      continue;
+    }
+    if (r.type !== "event_msg") continue;
+    if (d.type === "task_started") {
+      turn = d.turn_id;
+      waiting = false;
+    } else if (["task_complete", "turn_aborted", "error", "shutdown_complete"].includes(d.type)) {
+      turn = null;
+      waiting = true;
+    } else if (d.type === "item_completed" && d.thread_id === id) {
+      if (d.item?.phase === "final_answer") { turn = null; waiting = true; }
+      else if (!waiting) turn = d.turn_id;
+      if (d.item?.type === "UserMessage") waiting = false;
+    } else if (/request_user_input|approval_request/.test(d.type)) waiting = true;
+  }
+  return !waiting && recoveryId.test(turn) ? turn : null;
+}
+
+async function recoveryTurn(entry, id) {
+  if (!entry || !recoveryId.test(id) || !entry.path.toLowerCase().endsWith(id + ".jsonl")) return null;
+  const stat = await fs.lstat(entry.path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 2) return null;
+  const head = await fs.open(entry.path, "r");
+  let meta;
+  try {
+    const buffer = Buffer.alloc(Math.min(stat.size, 256 * 1024));
+    const { bytesRead } = await head.read(buffer, 0, buffer.length, 0);
+    try { meta = JSON.parse(buffer.subarray(0, bytesRead).toString().split("\n")[0]).payload; }
+    catch { return null; }
+  } finally { await head.close(); }
+  if (meta?.originator !== "Codex Desktop" || meta.source !== "vscode" || meta.id !== id || meta.parent_thread_id) return null;
+  const text = await readTail({ ...entry, size: stat.size }, MAX_USAGE_TAIL_BYTES);
+  if (!text.endsWith("\n")) return null;
+  return unfinishedDesktopTurn(text, id);
+}
+
+export async function captureDesktopTurns(ids, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+  const result = [];
+  for (const entry of await usageFiles(codexHome)) {
+    if (entry.path.includes("archived_sessions")) continue;
+    const id = entry.path.slice(-42, -6).toLowerCase();
+    if (ids ? !ids.has(id) : entry.mtimeMs < Date.now() - 180000) continue;
+    const turn = await recoveryTurn(entry, id);
+    if (turn) result.push({ id, turn });
+  }
+  return result;
+}
+
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
-  const sessions = new Map();
-  const summaries = new WeakMap();
+  let sessions = new Map();
+  const selectedTurns = new Map();
+  const selectedReads = new Map();
   let nextQuotaCheck = 0, openCode = null;
   const refreshUsage = async (activeIds = new Set()) => {
     if (!options.codexHome && Date.now() >= nextQuotaCheck) {
@@ -923,8 +1036,10 @@ export async function createLocalRuntimeBridge(options = {}) {
         console.warn("[dream-skin] Magpie allowance unavailable");
       });
     }
-    sessions.clear();
-    return { ...await readLatestCodexUsage(options.codexHome, sessions, activeIds), openCode };
+    const nextSessions = new Map();
+    const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds);
+    sessions = nextSessions;
+    return { ...snapshot, openCode };
   };
   let usage = null;
   try {
@@ -977,16 +1092,31 @@ export async function createLocalRuntimeBridge(options = {}) {
       usage,
     },
     refreshUsage,
+    async recoveryTurn(id) {
+      return recoveryTurn(sessions.get(id), id);
+    },
     async turnUsage(id) {
-      const entry = sessions.get(id);
-      if (!entry) return null;
-      // Only inspect the selected thread. No conversation text leaves the bridge.
-      const source = usageRecordCache.get(entry.path);
-      if (!source) return null;
-      if (!summaries.has(source)) {
-        summaries.set(source, summarizeTurn(await readTail(entry, 16 * MAX_USAGE_TAIL_BYTES)));
-      }
-      return summaries.get(source);
+      if (typeof id !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return null;
+      const key = id.toLowerCase();
+      if (selectedReads.has(key)) return selectedReads.get(key);
+      const pending = (async () => {
+        let entry = sessions.get(key);
+        if (!entry) {
+          const home = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+          entry = (await usageFiles(home)).find(file => file.path.toLowerCase().endsWith(`${key}.jsonl`));
+          if (!entry) return null;
+          sessions.set(key, entry);
+        }
+        try { return await readSelectedTurn(entry, selectedTurns); }
+        catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+          sessions.delete(key);
+          selectedTurns.delete(entry.path);
+          return null;
+        }
+      })();
+      selectedReads.set(key, pending);
+      try { return await pending; } finally { selectedReads.delete(key); }
     },
     close: () => new Promise((resolve) => server.close(resolve)),
   };

@@ -120,11 +120,24 @@ try {
         (ConvertTo-DreamSkinProcessArgument -Value $trayPath)
       Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $trayArgs -WindowStyle Hidden
     }
-    if (@(Get-DreamSkinCodexProcesses -Codex $currentCodex).Count -gt 0) {
-      if (-not (Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)) {
-        Write-Warning 'The running Codex window could not be brought forward. No new instance was launched.'
+    $running = @(Get-DreamSkinCodexProcesses -Codex $currentCodex)
+    if ($running.Count -gt 0) {
+      $saved = Read-DreamSkinState -Path (Join-Path $StateRoot 'state.json')
+      $verified = if ($saved) { Get-DreamSkinVerifiedCdpIdentity -Port $saved.port -Codex $currentCodex }
+      if ((Test-DreamSkinPaused -StateRoot $StateRoot) -or
+          ($verified -and $verified.BrowserId -ceq $saved.browserId -and
+           (Get-DreamSkinProcessStartedAt -ProcessId $saved.injectorPid) -eq $saved.injectorStartedAt)) {
+        if (-not (Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)) {
+          Write-Warning 'The running Codex window could not be brought forward. No new instance was launched.'
+        }
+        return
       }
-      return
+      if (-not $verified) {
+        [void](Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show('普通版正在运行。请在文件菜单中退出 ChatGPT，再从桌面打开以启用换肤。', 'DreamSkin')
+        return
+      }
     }
     if (Test-DreamSkinPaused -StateRoot $StateRoot) {
       $null = Start-DreamSkinCodex -Codex $currentCodex
@@ -394,7 +407,7 @@ try {
         Write-Warning 'Startup appearance recovery was blocked because the failed Codex process could not be confirmed closed.'
       }
     }
-    if (($closedExistingCodex -or $debugLaunchAttempted) -and $failedLaunchClosed) {
+    if (-not $OpenDesktop -and ($closedExistingCodex -or $debugLaunchAttempted) -and $failedLaunchClosed) {
       if ($debugLaunchAttempted) {
         Write-Warning 'Dream Skin launch failed; reopening Codex without a debugging port.'
       }
@@ -429,7 +442,7 @@ try {
       if ($stateRollbackClosed) {
         $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
           -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
-        try { $null = Start-DreamSkinCodex -Codex $codex } catch {
+        try { if (-not $OpenDesktop) { $null = Start-DreamSkinCodex -Codex $codex } } catch {
           Write-Warning 'State validation rollback could not reopen Codex automatically.'
         }
       } else {
@@ -531,7 +544,7 @@ try {
         if ($foregroundClosed) {
           $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
             -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
-          try { $null = Start-DreamSkinCodex -Codex $codex } catch {
+          try { if (-not $OpenDesktop) { $null = Start-DreamSkinCodex -Codex $codex } } catch {
             Write-Warning 'Foreground startup recovery could not reopen Codex automatically.'
           }
         } else {
@@ -629,6 +642,12 @@ try {
         }
         if ($once.ExitCode -eq 0) { break }
       }
+      if ($OpenDesktop -and $daemon.HasExited -and
+        @(Get-DreamSkinCodexProcesses -Codex $codex).Count -eq 0 -and
+        $null -eq (Get-DreamSkinVerifiedCdpIdentity -Port $Port -Codex $codex)) {
+        # A closed startup window is not permission to launch an unskinned second client.
+        throw 'The managed desktop session closed during startup.'
+      }
       if ($daemon.HasExited) { throw "The injector exited during startup. See $StderrPath" }
       if ((Get-Date) -ge $verifyDeadline) { throw "Dream Skin verification failed. See $VerifyPath" }
       Start-Sleep -Seconds 3
@@ -675,7 +694,13 @@ try {
     if ($launchedWithCdp -and -not $skinLooksRendered) {
       $rendererRollbackClosed = $false
       try {
-        Stop-DreamSkinCodex -Codex $codex -AllowForce
+        if ($OpenDesktop) {
+          if (@(Get-DreamSkinCodexProcesses -Codex $codex).Count -gt 0) {
+            throw 'Desktop startup did not verify. Preserve any running window.'
+          }
+        } else {
+          Stop-DreamSkinCodex -Codex $codex -AllowForce
+        }
         $rendererRollbackClosed = (Get-DreamSkinCodexProcesses -Codex $codex).Count -eq 0
       } catch {
         $rendererRollbackClosed = $false
@@ -683,7 +708,7 @@ try {
       if ($rendererRollbackClosed) {
         $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
           -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
-        try { $null = Start-DreamSkinCodex -Codex $codex } catch {
+        try { if (-not $OpenDesktop) { $null = Start-DreamSkinCodex -Codex $codex } } catch {
           Write-Warning 'Startup rollback could not reopen Codex automatically.'
         }
       } else {
@@ -715,7 +740,7 @@ try {
       if ($renderedRollbackClosed) {
         $appearanceRecovery = Invoke-DreamSkinStartupAppearanceRecovery `
           -Transaction $appearanceTransaction -ConfigPath $ConfigPath -BackupPath $BackupPath
-        try { $null = Start-DreamSkinCodex -Codex $codex } catch {
+        try { if (-not $OpenDesktop) { $null = Start-DreamSkinCodex -Codex $codex } } catch {
           Write-Warning 'Rendered-session rollback could not reopen Codex automatically.'
         }
       } else {
@@ -765,6 +790,10 @@ try {
   }
 } catch {
   $startError = $_
+  if ($OpenDesktop) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show('换肤启动未完成。请通过 DreamSkin 检查运行时，已保留当前主题。', 'DreamSkin')
+  }
   if ($null -ne $themeSelectionTransaction -and $null -ne $operationLock) {
     try {
       if ($appearanceRecovery -in @('blocked', 'conflict-preserved')) {

@@ -989,11 +989,37 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     return "约" + (m >= 1440 ? Math.floor(m / 1440) + "天" + Math.floor(m % 1440 / 60) + "时"
       : m >= 60 ? Math.floor(m / 60) + "时" + m % 60 + "分" : m + "分");
   };
-  const sidebarUsage = count => {
-    for (const pane of document.querySelectorAll('[data-app-shell-focus-area="right-panel"]')) {
-      const split = Boolean(pane.querySelector(".thread-scroll-container, [data-includes-composer]"));
-      if (split !== pane.hasAttribute("data-dream-split")) pane.toggleAttribute("data-dream-split", split);
+  let splitPane, splitObserver;
+  const positionSplitGlass = () => {
+    const rect = splitPane?.getBoundingClientRect();
+    if (!rect?.width || rect.left < 1) {
+      chromeGlassLayer?.removeAttribute("data-dream-split");
+      return;
     }
+    const left = Math.round(rect.left);
+    const width = Math.round(rect.width);
+    if (chromeGlassLayer.style.getPropertyValue("--dream-split-left") !== left + "px") {
+      chromeGlassLayer.style.setProperty("--dream-split-left", left + "px");
+    }
+    if (chromeGlassLayer.style.getPropertyValue("--dream-split-width") !== width + "px") {
+      chromeGlassLayer.style.setProperty("--dream-split-width", width + "px");
+    }
+    if (!chromeGlassLayer.hasAttribute("data-dream-split")) chromeGlassLayer.setAttribute("data-dream-split", "");
+  };
+  const syncSplitGlass = () => {
+    const pane = document.querySelector('[data-app-shell-active-page="true"] aside[data-app-shell-focus-area="right-panel"]');
+    if (pane !== splitPane) {
+      splitObserver?.disconnect();
+      splitPane = pane;
+      if (pane) {
+        splitObserver = new ResizeObserver(positionSplitGlass);
+        splitObserver.observe(pane);
+      }
+      positionSplitGlass();
+    }
+  };
+  const sidebarUsage = count => {
+    syncSplitGlass();
     const profile = document.querySelector("[data-profile-scroll]")?.parentElement;
     if (profile !== profileShell) {
       profileShell?.removeAttribute("data-dream-profile-shell");
@@ -1888,6 +1914,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     reconcileCapabilityCards();
   };
 
+  const updateTurn = (id, turn) => {
+    if (destroyed || id !== threadId()) return;
+    usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
+    else reconcileTurnMeter();
+  };
   const updateUsage = (next) => {
     if (next && typeof next === "object") {
       usageSnapshot = next;
@@ -1920,7 +1952,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     root.removeAttribute("data-dream-viewing-image");
     allowanceButton?.removeAttribute("data-dream-allowance");
     profileShell?.removeAttribute("data-dream-profile-shell");
-    document.querySelectorAll("[data-dream-split]").forEach(e => e.removeAttribute("data-dream-split"));
+    splitObserver?.disconnect();
     clearInk();
     turnResize?.disconnect();
     window.removeEventListener("scroll", positionTurnMeter, true);
@@ -1982,6 +2014,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   return {
     cleanup,
     updateUsage,
+    updateTurn,
     apply: applyRangeSettings,
     threadId,
     reconcile() {
