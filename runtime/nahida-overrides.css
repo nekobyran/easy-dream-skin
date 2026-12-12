@@ -332,35 +332,43 @@ html[data-dream-skin="active"] .thread-scroll-container
 @supports (background-clip: text) {
   @media screen and (forced-colors: none) {
     html[data-dream-skin="active"] {
-      --nahida-start: #123e7e;
+      --nahida-start: #083c88;
       --nahida-halo: rgb(72 107 155 / .19);
-      --nahida-ink: var(--nahida-start), #53358d, #853266, #7b3e31, #4c532a, #0d6451, #0e556f, #284384;
+      --nahida-ink: var(--nahida-start), #502d95, #8c2b68, #823a2a, #4e5726, #056c55, #055978, #20408c;
     }
     html[data-dream-skin="active"][data-dream-shell="dark"] {
       --nahida-start: #a7d8ff;
       --nahida-halo: rgb(164 207 249 / .22);
-      --nahida-ink: var(--nahida-start), #cdbbff, #f7b9d9, #fac5a6, #efdf9f, #a0f2d1, #9be7ee, #b6ccff;
+      --nahida-ink: var(--nahida-start), #cdbbff, #fdb3d9, #ffc4a1, #f6e398, #99f9d2, #94edf5, #b6ccff;
     }
+    /* The first paint must not wait for the visibility observer. */
     html[data-dream-skin="active"] .thread-scroll-container
-      :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
-      :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *) {
+      :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-response-update-host] [data-markdown-animated])
+      :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *),
+    html[data-dream-skin="active"] .thread-scroll-container
+      :is([data-transcript-key][class*="commandRow-"], [data-local-conversation-item-target-ids])
+      :is([class~="group/activity-header"] span.block.truncate.flex-1, [data-activity-text-slot]),
+    html[data-dream-skin="active"] .thread-scroll-container [data-transcript-key][class*="commandRow-"] pre > code {
       background-image: linear-gradient(90deg, var(--nahida-ink), var(--nahida-ink), var(--nahida-ink), var(--nahida-start)) !important;
       background-clip: text !important;
       background-size: 960px 100% !important;
-      background-position: 50% 50%;
-      -webkit-text-fill-color: transparent;
+      background-position: 0px 50%;
+      -webkit-text-fill-color: transparent !important;
       text-shadow: 0 0 2px var(--nahida-halo) !important;
       font-weight: 500;
-    }
-    html[data-dream-skin="active"] .thread-scroll-container [data-dream-ink-visible]
-      :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *) {
-      animation: nahida-flow 3s steps(90) infinite;
+      animation: var(--nahida-motion, none);
     }
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
       :is(pre, code, a, button, svg, [role="img"], .katex) {
       -webkit-text-fill-color: currentColor;
       text-shadow: none;
+    }
+    html[data-dream-skin="active"] .thread-scroll-container
+      [data-response-update-host] [data-markdown-animated] [class*="FadeIn-"]:not(:is(pre, code, a, button) *) {
+      opacity: 1 !important;
+      animation: var(--nahida-entry, none) !important;
+      -webkit-text-fill-color: inherit !important;
     }
     html[data-dream-skin="active"] .thread-scroll-container ::selection {
       -webkit-text-fill-color: HighlightText;
@@ -374,18 +382,50 @@ html[data-dream-skin="active"] .thread-scroll-container
   from { background-position: 0px 50%; }
   to { background-position: -320px 50%; }
 }
-@media (prefers-reduced-motion: reduce) {
-  html[data-dream-skin="active"] .thread-scroll-container
-    :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
-    :is(p, h1, h2, h3, h4, h5, h6, li, th, td) { animation: none !important; }
+@keyframes nahida-arrival {
+  from { text-shadow: 0 0 3px rgb(90 163 220 / .42); }
+  to { text-shadow: 0 0 2px var(--nahida-halo); }
+}
+
+@property --nahida-ring-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes nahida-orbit {
+  to { --nahida-ring-angle: 360deg; }
+}
+@media screen and (forced-colors: none) {
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    [data-app-action-sidebar-thread-row][aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    padding: 1.6px;
+    background: conic-gradient(from var(--nahida-ring-angle), #18b58b, #39c8ef, #8067ff, #f05baf, #ffab45, #83d445, #18b58b);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    animation: var(--nahida-orbit, none);
+  }
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    [data-app-action-sidebar-thread-row][aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: 0 0 6px #499eff66, 0 0 10px #b776ff40, inset 0 0 5px #56e7b650;
+  }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  :root::highlight(nahida-ink-0), :root::highlight(nahida-ink-1),
-  :root::highlight(nahida-ink-2), :root::highlight(nahida-ink-3) {
-    -webkit-text-fill-color: transparent;
+  html[data-dream-skin="active"] {
+    --nahida-orbit: nahida-orbit 4s steps(120) infinite;
+    --nahida-entry: nahida-arrival 240ms ease-out;
   }
-  :root::highlight(nahida-ink-0) { text-shadow: 0 0 1px #629eff45; }
-  :root::highlight(nahida-ink-1) { text-shadow: 0 0 1px #629eff30; }
-  :root::highlight(nahida-ink-2) { text-shadow: 0 0 1px #629eff28; }
-  :root::highlight(nahida-ink-3) { text-shadow: 0 0 1px #629eff10; }
+  html[data-dream-skin="active"] .thread-scroll-container
+    :is([data-dream-ink-visible], [data-response-update-host] [data-markdown-animated]) {
+    --nahida-motion: nahida-flow 3s steps(90) infinite;
+  }
 }

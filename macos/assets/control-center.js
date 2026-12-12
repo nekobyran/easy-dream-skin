@@ -622,10 +622,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
       </div>`).join("");
   };
-  // Highlight only fresh text ranges. React keeps ownership of the Markdown DOM.
-  const inkNames = ["nahida-ink-0", "nahida-ink-1", "nahida-ink-2", "nahida-ink-3"];
-  let inkThread, inkObserver, inkTimer, inkVisibility;
-  const inkSurface = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]';
+  // Only visible reply and command surfaces need a moving gradient.
+  let inkThread, inkObserver, inkVisibility;
+  const inkSurface = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-transcript-key][class*="commandRow-"], [data-local-conversation-item-target-ids]';
   const trackInk = (node, added) => {
     if (node.nodeType !== 1) return;
     const track = element => {
@@ -638,7 +637,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (node.matches(inkSurface)) track(node);
     node.querySelectorAll(inkSurface).forEach(track);
   };
-  const inkBuckets = [];
   // Streaming Markdown can be replaced at completion. Keep its gradient
   // on the document clock even when React mounts a new paragraph.
   const alignInk = (event) => {
@@ -653,22 +651,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     inkThread?.querySelectorAll("[data-dream-ink-visible]").forEach(node =>
       node.removeAttribute("data-dream-ink-visible"));
     inkThread = null;
-    clearTimeout(inkTimer);
-    inkTimer = null;
-    inkBuckets.length = 0;
-    for (const name of inkNames) window.CSS?.highlights?.delete(name);
-  };
-  const advanceInk = () => {
-    inkBuckets.unshift(null);
-    inkBuckets.length = inkNames.length;
-    inkNames.forEach((name, i) => {
-      if (inkBuckets[i]) CSS.highlights.set(name, inkBuckets[i]);
-      else CSS.highlights.delete(name);
-    });
-    inkTimer = inkBuckets.some(Boolean) ? setTimeout(advanceInk, 125) : null;
   };
   const observeInk = () => {
-    if (!window.CSS?.highlights || !window.Highlight) return;
+    if (!window.IntersectionObserver) return;
     const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
       || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
     if (thread === inkThread) return;
@@ -682,46 +667,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
     });
     trackInk(thread, true);
-    const reduced = matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
     inkObserver = new MutationObserver(records => {
       for (const record of records) {
         for (const node of record.removedNodes) trackInk(node, false);
         for (const node of record.addedNodes) trackInk(node, true);
       }
-      if (document.hidden || reduced.matches) return;
-      const turns = thread.querySelectorAll("[data-virtualized-turn]");
-      const latest = turns[turns.length - 1] || thread;
-      const mark = (node, start) => {
-        const parent = node.parentElement;
-        if (!parent || start >= node.length || !latest.contains(node) || !parent.closest(inkSurface) ||
-            parent.closest("pre, code, button, [contenteditable=true], [data-user-message-bubble], [data-local-conversation-user-anchor]")) return;
-        const range = new Range();
-        range.setStart(node, start);
-        range.setEnd(node, node.length);
-        if (!inkBuckets[0]) {
-          inkBuckets[0] = new Highlight();
-          CSS.highlights.set(inkNames[0], inkBuckets[0]);
-        }
-        inkBuckets[0].add(range);
-        if (!inkTimer) inkTimer = setTimeout(advanceInk, 125);
-      };
-      for (const record of records) {
-        if (record.type === "characterData") {
-          const previous = record.oldValue || "";
-          if (record.target.data.startsWith(previous)) mark(record.target, previous.length);
-          continue;
-        }
-        for (const node of record.addedNodes) {
-          if (node.nodeType === 3) mark(node, 0);
-          else if (node.nodeType === 1 && latest.contains(node) &&
-              (node.closest(inkSurface) || node.querySelector(inkSurface))) {
-            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) mark(walker.currentNode, 0);
-          }
-        }
-      }
     });
-    inkObserver.observe(thread, { childList: true, characterData: true, characterDataOldValue: true, subtree: true });
+    inkObserver.observe(thread, { childList: true, subtree: true });
   };
 
   const threadId = () => {
