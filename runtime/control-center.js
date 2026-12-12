@@ -625,7 +625,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const inkNames = ["nahida-ink-0", "nahida-ink-1", "nahida-ink-2", "nahida-ink-3"];
   let inkThread, inkObserver, inkTimer;
   const inkBuckets = [];
+  // Streaming Markdown can be replaced at completion. Keep its gradient
+  // on the document clock even when React mounts a new paragraph.
+  const alignInk = (event) => {
+    if (event.animationName !== "nahida-flow") return;
+    const flow = event.target.getAnimations().find(a => a.animationName === "nahida-flow");
+    if (flow) flow.startTime = 0;
+  };
   const clearInk = () => {
+    inkThread?.removeEventListener("animationstart", alignInk);
     inkObserver?.disconnect();
     inkThread = null;
     clearTimeout(inkTimer);
@@ -650,6 +658,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     clearInk();
     if (!thread) return;
     inkThread = thread;
+    thread.addEventListener("animationstart", alignInk);
     const assistant = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]';
     const reduced = matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
     inkObserver = new MutationObserver(records => {
@@ -1280,6 +1289,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
 
   const glassSelector = [
+    '[data-ds-part="composer"]',
     '[data-dream-capability-card]', '[data-ds-part="tool-card"]',
     '[class*="rounded-xl"][class*="border"]', '[class*="rounded-2xl"][class*="border"]',
   ].join(",");
@@ -1309,9 +1319,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       light.style.transform = `translate3d(${clientX}px,${clientY}px,0) translate(-50%,-50%)`;
       light.hidden = false;
     }
-    const candidate = target?.closest?.(glassSelector);
+    const candidate = target?.closest?.('[data-ds-part="composer"]') || target?.closest?.(glassSelector);
     if (!candidate || host?.contains(candidate) || candidate.closest(
-      '[data-codex-composer-root],[data-ds-part="composer"],[data-user-message-bubble],[data-markdown-text-style],[role="menu"],[data-radix-popper-content-wrapper]'
+      '[data-user-message-bubble],[data-markdown-text-style],[role="menu"],[data-radix-popper-content-wrapper]'
     )) return resetActiveGlass();
     if (candidate.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
       return resetActiveGlass();
@@ -1488,6 +1498,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     chromeGlassLayer = document.createElement("div");
     chromeGlassLayer.id = CHROME_GLASS_ID;
     chromeGlassLayer.setAttribute("aria-hidden", "true");
+    // Blur a copy of the actual moving gradient, then composite crisp glyphs on top.
+    chromeGlassLayer.innerHTML = `<svg width="0" height="0" aria-hidden="true" focusable="false">
+      <defs><filter id="dream-skin-ink-glow" x="-10%" y="-60%" width="120%" height="220%" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="2.2"/>
+        <feComponentTransfer>
+          <feFuncR type="linear" slope="1.65" intercept=".04"/>
+          <feFuncG type="linear" slope="1.65" intercept=".08"/>
+          <feFuncB type="linear" slope="1.65" intercept=".12"/>
+          <feFuncA type="linear" slope=".95"/>
+        </feComponentTransfer>
+        <feGaussianBlur stdDeviation="3.2" result="halo"/>
+        <feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter></defs>
+    </svg>`;
     mediaLayer.after(chromeGlassLayer);
     const light = document.createElement("div");
     light.id = LIGHT_ID;
