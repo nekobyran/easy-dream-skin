@@ -561,6 +561,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     setAttr("data-dream-auto-accent", settings.autoAccent ? "on" : "off");
     setAttr("data-dream-ripples", settings.ripples ? "on" : "off");
     setAttr("data-dream-leaves", settings.leaves ? "on" : "off");
+    if (!settings.glassMotion) clearPointer();
     setAttr("data-dream-glass-motion", settings.glassMotion ? "on" : "off");
     setAttr("data-dream-dom-optimization", settings.performance.domOptimization ? "on" : "off");
     setAttr("data-dream-gpu-hints", settings.performance.gpuHints ? "on" : "off");
@@ -620,6 +621,74 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
       </div>`).join("");
   };
+  // Highlight only fresh text ranges. React keeps ownership of the Markdown DOM.
+  const inkNames = ["nahida-ink-0", "nahida-ink-1", "nahida-ink-2", "nahida-ink-3"];
+  let inkThread, inkObserver, inkTimer;
+  const inkBuckets = [];
+  const clearInk = () => {
+    inkObserver?.disconnect();
+    inkThread = null;
+    clearTimeout(inkTimer);
+    inkTimer = null;
+    inkBuckets.length = 0;
+    for (const name of inkNames) window.CSS?.highlights?.delete(name);
+  };
+  const advanceInk = () => {
+    inkBuckets.unshift(null);
+    inkBuckets.length = inkNames.length;
+    inkNames.forEach((name, i) => {
+      if (inkBuckets[i]) CSS.highlights.set(name, inkBuckets[i]);
+      else CSS.highlights.delete(name);
+    });
+    inkTimer = inkBuckets.some(Boolean) ? setTimeout(advanceInk, 125) : null;
+  };
+  const observeInk = () => {
+    if (!window.CSS?.highlights || !window.Highlight) return;
+    const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
+      || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
+    if (thread === inkThread) return;
+    clearInk();
+    if (!thread) return;
+    inkThread = thread;
+    const assistant = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]';
+    const reduced = matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
+    inkObserver = new MutationObserver(records => {
+      if (document.hidden || reduced.matches) return;
+      const turns = thread.querySelectorAll("[data-virtualized-turn]");
+      const latest = turns[turns.length - 1] || thread;
+      const mark = (node, start) => {
+        const parent = node.parentElement;
+        if (!parent || start >= node.length || !latest.contains(node) || !parent.closest(assistant) ||
+            parent.closest("pre, code, button, [contenteditable=true], [data-user-message-bubble], [data-local-conversation-user-anchor]")) return;
+        const range = new Range();
+        range.setStart(node, start);
+        range.setEnd(node, node.length);
+        if (!inkBuckets[0]) {
+          inkBuckets[0] = new Highlight();
+          CSS.highlights.set(inkNames[0], inkBuckets[0]);
+        }
+        inkBuckets[0].add(range);
+        if (!inkTimer) inkTimer = setTimeout(advanceInk, 125);
+      };
+      for (const record of records) {
+        if (record.type === "characterData") {
+          const previous = record.oldValue || "";
+          if (record.target.data.startsWith(previous)) mark(record.target, previous.length);
+          continue;
+        }
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 3) mark(node, 0);
+          else if (node.nodeType === 1 && latest.contains(node) &&
+              (node.closest(assistant) || node.querySelector(assistant))) {
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) mark(walker.currentNode, 0);
+          }
+        }
+      }
+    });
+    inkObserver.observe(thread, { childList: true, characterData: true, characterDataOldValue: true, subtree: true });
+  };
+
   const threadId = () => {
     const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
     const location = window.location;
@@ -628,6 +697,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const state = window.history?.state?.usr;
     const selected = document.querySelector('[data-ds-part="sidebar"] [aria-current="page"]');
     const values = [
+      document.querySelector('[data-app-shell-active-page="true"] [data-above-composer-conversation-id]')?.getAttribute("data-above-composer-conversation-id"),
       route, state?.threadId, state?.conversationId, state?.thread?.id,
       selected?.getAttribute("data-testid"), selected?.querySelector("a[href]")?.getAttribute("href"),
       active?.getAttribute("data-thread-id"),
@@ -890,7 +960,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <div class="settings-grid">
               ${EFFECT_RANGES.map((range) => `<label><span>${RANGE_LABELS[range]}</span><select data-effect-range="${range}">${effectOptions.map(([value, label]) => `<option value="${value}" ${settings.effects[range] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
             </div>
-            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>玻璃随鼠标微倾斜并显示局部光效</span></label>
+            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>全窗口鼠标光晕与卡片倾斜</span></label>
           </article>
           <article data-page="type" hidden>
             <p class="hint">字体与颜色可以按区域分别应用。导入字体仅保存在本机 IndexedDB。</p>
@@ -1210,29 +1280,44 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
 
   const glassSelector = [
-    '[data-ds-part="composer"]',
-    '[role="menu"]', '[data-radix-popper-content-wrapper]>*',
-    '[data-dream-capability-card]', '[class*="rounded-xl"][class*="border"]',
-    '[class*="rounded-2xl"][class*="border"]',
+    '[data-dream-capability-card]', '[data-ds-part="tool-card"]',
+    '[class*="rounded-xl"][class*="border"]', '[class*="rounded-2xl"][class*="border"]',
   ].join(",");
+  let pointerSample;
   const resetActiveGlass = () => {
     if (!activeGlass) return;
     activeGlass.removeAttribute("data-dream-glass-active");
-    activeGlass.style.removeProperty("--dream-tilt-x");
-    activeGlass.style.removeProperty("--dream-tilt-y");
+    for (const key of ["tilt-x", "tilt-y", "shift-x", "shift-y"]) {
+      activeGlass.style.removeProperty("--dream-" + key);
+    }
     activeGlass = null;
+  };
+  const clearPointer = () => {
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    pointerFrame = 0;
+    pointerSample = null;
+    resetActiveGlass();
     const light = document.getElementById(LIGHT_ID);
     if (light) light.hidden = true;
   };
-  const updateGlassPointer = (event) => {
-    if (!settings.glassMotion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const candidate = event.target?.closest?.(glassSelector);
-    if (!candidate || host?.contains(candidate)) return resetActiveGlass();
+  const paintPointer = () => {
+    pointerFrame = 0;
+    const { target, clientX, clientY } = pointerSample;
+    pointerSample = null;
+    const light = document.getElementById(LIGHT_ID);
+    if (light) {
+      light.style.transform = `translate3d(${clientX}px,${clientY}px,0) translate(-50%,-50%)`;
+      light.hidden = false;
+    }
+    const candidate = target?.closest?.(glassSelector);
+    if (!candidate || host?.contains(candidate) || candidate.closest(
+      '[data-codex-composer-root],[data-ds-part="composer"],[data-user-message-bubble],[data-markdown-text-style],[role="menu"],[data-radix-popper-content-wrapper]'
+    )) return resetActiveGlass();
     if (candidate.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
       return resetActiveGlass();
     }
     const rect = candidate.getBoundingClientRect();
-    if (rect.width < 80 || rect.height < 34 || rect.width > innerWidth * 0.82 || rect.height > innerHeight * 0.72) {
+    if (rect.width < 80 || rect.height < 34 || rect.width > innerWidth * .82 || rect.height > innerHeight * .72) {
       return resetActiveGlass();
     }
     if (candidate !== activeGlass) {
@@ -1240,24 +1325,18 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       activeGlass = candidate;
       activeGlass.setAttribute("data-dream-glass-active", "");
     }
-    if (pointerFrame) return;
-    const clientX = event.clientX;
-    const clientY = event.clientY;
-    pointerFrame = requestAnimationFrame(() => {
-      pointerFrame = 0;
-      if (!activeGlass) return;
-      const current = activeGlass.getBoundingClientRect();
-      const x = clamp((clientX - current.left) / current.width, 0, 1);
-      const y = clamp((clientY - current.top) / current.height, 0, 1);
-      activeGlass.style.setProperty("--dream-tilt-x", `${((0.5 - y) * 2.1).toFixed(2)}deg`);
-      activeGlass.style.setProperty("--dream-tilt-y", `${((x - 0.5) * 2.5).toFixed(2)}deg`);
-      const light = document.getElementById(LIGHT_ID);
-      if (light) {
-        light.hidden = false;
-        light.style.left = `${clientX - 110}px`;
-        light.style.top = `${clientY - 110}px`;
-      }
-    });
+    const x = clamp((clientX - rect.left) / rect.width, 0, 1) * 2 - 1;
+    const y = clamp((clientY - rect.top) / rect.height, 0, 1) * 2 - 1;
+    candidate.style.setProperty("--dream-tilt-x", `${(-4 * y).toFixed(2)}deg`);
+    candidate.style.setProperty("--dream-tilt-y", `${(5 * x).toFixed(2)}deg`);
+    candidate.style.setProperty("--dream-shift-x", `${(8 * x).toFixed(2)}px`);
+    candidate.style.setProperty("--dream-shift-y", `${(5 * y).toFixed(2)}px`);
+  };
+  const updateGlassPointer = (event) => {
+    if (!settings.glassMotion || event.pointerType === "touch" ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches) return clearPointer();
+    pointerSample = event;
+    if (!pointerFrame) pointerFrame = requestAnimationFrame(paintPointer);
   };
 
   const onPointerMove = (event) => {
@@ -1323,15 +1402,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!activeResizeGesture) releaseStaleDragOverlays();
   };
   const onPrimaryPointerRelease = (event) => {
+    if (event?.type === "blur" || event?.type === "pointercancel") clearPointer();
     if (event?.isPrimary === false) return;
     primaryPointerDown = false;
     activeResizeGesture = false;
     scheduleDragOverlayRelease();
   };
   const onPointerOut = (event) => {
-    if (!event.relatedTarget) resetActiveGlass();
+    if (!event.relatedTarget) clearPointer();
   };
   const onVisibility = () => {
+    if (document.hidden) clearPointer();
     if (document.hidden && settings.performance.pauseHidden) {
       if (animationFrame) cancelAnimationFrame(animationFrame);
       animationFrame = 0;
@@ -1423,6 +1504,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.addEventListener("change", onShadowChange);
     resizeObserver = new ResizeObserver(sizeCanvases);
     resizeObserver.observe(document.documentElement);
+    observeInk();
     syncBrowserHosts();
     browserObserver = new MutationObserver((records) => {
       if (records.some(browserMutationRelevant)) syncBrowserHosts();
@@ -1442,8 +1524,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.addEventListener("pointerup", onPrimaryPointerRelease, true);
     document.addEventListener("pointercancel", onPrimaryPointerRelease, true);
     window.addEventListener("blur", onPrimaryPointerRelease);
-    document.addEventListener("pointermove", onPointerMove, { passive: true });
-    document.addEventListener("pointerout", onPointerOut, { passive: true });
+    document.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    document.addEventListener("pointerout", onPointerOut, { passive: true, capture: true });
     document.addEventListener("visibilitychange", onVisibility);
     await installImportedFont().catch(() => false);
     if (destroyed) return;
@@ -1473,13 +1555,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       document.removeEventListener("pointerdown", onPrimaryPointerDown, true);
       document.removeEventListener("pointerup", onPrimaryPointerRelease, true);
       document.removeEventListener("pointercancel", onPrimaryPointerRelease, true);
-      document.removeEventListener("pointermove", onPointerMove);
-      document.removeEventListener("pointerout", onPointerOut);
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerout", onPointerOut, true);
       document.removeEventListener("visibilitychange", onVisibility);
     }
     window.removeEventListener("blur", onPrimaryPointerRelease);
     window.removeEventListener("resize", onBrowserResize);
     if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    clearInk();
     turnResize?.disconnect();
     window.removeEventListener("scroll", positionTurnMeter, true);
     window.removeEventListener("resize", positionTurnMeter);
@@ -1544,6 +1627,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     apply: applyRangeSettings,
     threadId,
     reconcile() {
+      observeInk();
       reconcileCapabilityCards();
       reconcileTurnMeter();
     },

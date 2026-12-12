@@ -318,10 +318,16 @@ try {
         New-Item -ItemType Directory -Force -Path $ProfilePath | Out-Null
       }
       $arguments += "--user-data-dir=$ProfilePath"
-      $debugLaunchAttempted = $true
       $debugLaunchBaselineProcessIds = @(
         Get-DreamSkinCodexProcesses -Codex $codex | ForEach-Object { [int]$_.ProcessId }
       )
+      # A notification or the official shortcut can activate Codex while the
+      # theme is being prepared. Never open another profile over that session.
+      if ($debugLaunchBaselineProcessIds.Count -gt 0) {
+        throw (New-DreamSkinStartException -Category 'restart-required' `
+          -Message (Get-DreamSkinText -Key 'CloseCodexFirst' -Language $language))
+      }
+      $debugLaunchAttempted = $true
       $startFailureCategory = 'cdp-launch-failed'
       $debugLaunch = Start-DreamSkinCodexForDebugging -Codex $codex -Arguments $arguments `
         -Port $Port -PreserveProcessIds $debugLaunchBaselineProcessIds

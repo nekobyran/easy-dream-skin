@@ -59,8 +59,7 @@ html[data-dream-skin="active"] #dream-skin-media-layer [data-dream-wallpaper-med
 html[data-dream-skin="active"] #dream-skin-media-layer [data-dream-wallpaper-media="backdrop"] {
   z-index: 0;
   object-fit: cover !important;
-  transform: scale(1.06);
-  filter: blur(28px) saturate(1.08) !important;
+  filter: none !important;
   opacity: .72;
 }
 html[data-dream-skin="active"] #dream-skin-media-layer canvas { z-index: 2; }
@@ -166,20 +165,21 @@ html[data-dream-skin="active"] .fixed.inset-0.cursor-grabbing[data-dream-skin-st
   pointer-events: none !important;
 }
 html[data-dream-skin="active"][data-dream-glass-motion="on"] [data-dream-glass-active] {
-  transform: perspective(900px) rotateX(var(--dream-tilt-x, 0deg)) rotateY(var(--dream-tilt-y, 0deg)) translateZ(2px);
+  transform: perspective(1100px) translate(var(--dream-shift-x), var(--dream-shift-y)) rotateX(var(--dream-tilt-x, 0deg)) rotateY(var(--dream-tilt-y, 0deg)) translateZ(2px);
   transform-style: preserve-3d;
   transition: transform 80ms linear, border-color 160ms ease, box-shadow 160ms ease;
 }
 html[data-dream-skin="active"] #dream-skin-pointer-light {
   position: fixed;
   z-index: 1500;
-  width: 220px;
-  height: 220px;
+  top: 0;
+  left: 0;
+  width: 310px;
+  height: 310px;
   border-radius: 50%;
   pointer-events: none;
   mix-blend-mode: screen;
-  background: radial-gradient(circle, rgb(255 255 255 / .2), rgb(177 255 190 / .08) 38%, transparent 70%);
-  filter: blur(10px);
+  background: radial-gradient(circle, rgb(255 255 255 / .38), rgb(148 255 206 / .16) 38%, transparent 70%);
   contain: strict;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -253,4 +253,110 @@ html[data-dream-skin="active"] .thread-scroll-container .vertical-scroll-fade-ma
 }
 html[data-dream-skin="active"] [data-thread-scroll-footer="true"] > .pointer-events-none.absolute.inset-x-0.bottom-0 {
   display: none !important;
+}
+
+/* Keep the wallpaper continuous behind both sides of the conversation. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-appearance~="wallpaper"]) {
+  --ds-window-scrim: linear-gradient(90deg,
+    rgb(var(--ds-panel-rgb) / .24), rgb(var(--ds-panel-rgb) / .42) 48%,
+    rgb(var(--ds-panel-rgb) / .36) 72%, rgb(var(--ds-panel-rgb) / .16)) !important;
+}
+
+@layer properties {
+  html[data-dream-skin="active"] .thread-scroll-container
+    :is([data-ds-part="message"], [data-user-message-bubble], .bg-user-message,
+        [data-message-author-role], [data-local-conversation-final-assistant],
+        [data-response-annotation-target],
+        [data-local-conversation-item-target-ids], article) {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-dream-skin="active"] .thread-scroll-container
+    :is([data-response-annotation-target], [data-local-conversation-final-assistant],
+        [data-local-conversation-item-target-ids]) {
+    padding: 0 !important;
+  }
+  html[data-dream-skin="active"] .thread-scroll-container
+    :is([data-markdown-text-style="assistant-message"], [data-user-message-bubble][data-ds-part]) {
+    background: rgb(var(--ds-panel-rgb) / .23) !important;
+    border-radius: 16px !important;
+    padding: 10px 15px !important;
+    backdrop-filter: blur(16px) saturate(1.12) !important;
+  }
+  html[data-dream-skin="active"] [data-ds-part="composer"] {
+    background: rgb(var(--ds-panel-rgb) / .32) !important;
+    backdrop-filter: blur(26px) saturate(1.15) !important;
+  }
+  html[data-dream-skin="active"] :is([data-app-shell-titlebar], [data-app-shell-main-titlebar],
+      [data-ds-part="header"], [class~="group/application-menu-top-bar"], [data-app-shell-application-menu-bar]),
+  html[data-dream-skin="active"] #dream-skin-chrome-glass-layer::before {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+html[data-dream-skin="active"] .thread-scroll-container
+  :is([data-user-message-bubble], [data-message-author-role="user"]),
+html[data-dream-skin="active"] .thread-scroll-container
+  :is([data-user-message-bubble], [data-message-author-role="user"]) :is(p, div, span, strong):not(:is(pre, code, button) *) {
+  font-weight: 700 !important;
+  text-shadow: 0 1px 2px rgb(var(--ds-bg-rgb) / .65);
+}
+
+/* Paint the glyphs only. Native selection, links, code and controls stay independent. */
+@supports (background-clip: text) {
+  @media screen and (forced-colors: none) {
+    html[data-dream-skin="active"] {
+      --nahida-glow: 0 0 4px #ffffffca, 0 0 10px #427bff66;
+      --nahida-ink: #15468b, #6036a0, #93265d, #28528f, #006456;
+    }
+    html[data-dream-skin="active"][data-dream-shell="dark"] {
+      --nahida-glow: 0 0 5px #64ccff85, 0 0 12px #b695ff70;
+      --nahida-ink: #9adeff, #d3b4ff, #ffbede, #92dcff, #94ffda;
+    }
+    html[data-dream-skin="active"] .thread-scroll-container
+      :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
+      :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *) {
+      background-image: linear-gradient(90deg, var(--nahida-ink), var(--nahida-ink), var(--nahida-ink)) !important;
+      background-clip: text !important;
+      background-size: 200% 100% !important;
+      background-position: 50% 50%;
+      -webkit-text-fill-color: transparent;
+      text-shadow: var(--nahida-glow) !important;
+      animation: nahida-flow 9s ease-in-out infinite alternate;
+    }
+    html[data-dream-skin="active"] .thread-scroll-container
+      :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
+      :is(pre, code, a, button, svg, [role="img"], .katex) {
+      -webkit-text-fill-color: currentColor;
+      text-shadow: none;
+    }
+    html[data-dream-skin="active"] .thread-scroll-container ::selection {
+      -webkit-text-fill-color: HighlightText;
+      color: HighlightText;
+      background-color: Highlight;
+    }
+  }
+}
+
+@keyframes nahida-flow {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-dream-skin="active"] .thread-scroll-container
+    :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
+    :is(p, h1, h2, h3, h4, h5, h6, li, th, td) { animation: none !important; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root::highlight(nahida-ink-0) { text-shadow: var(--nahida-glow), 0 0 7px #ed7affec; }
+  :root::highlight(nahida-ink-1) { text-shadow: var(--nahida-glow), 0 0 8px #a09bffac; }
+  :root::highlight(nahida-ink-2) { text-shadow: var(--nahida-glow), 0 0 9px #59dcff73; }
+  :root::highlight(nahida-ink-3) { text-shadow: var(--nahida-glow), 0 0 10px #66ffc538; }
 }
