@@ -7,6 +7,7 @@ $script:DreamSkinStartResultCategories = @(
   'cdp-endpoint-unavailable',
   'port-unavailable',
   'state-reconciliation-failed',
+  'operation-busy',
   'restart-required',
   'injector-start-failed',
   'renderer-verification-failed',
@@ -192,7 +193,7 @@ function Enter-DreamSkinOperationLock {
   if (-not $acquired) {
     $mutex.Dispose()
     if ($TimeoutMilliseconds -eq 0) {
-      throw 'Another Codex Dream Skin install, start, restore, or verify operation is already running.'
+      throw (New-DreamSkinStartException -Category 'operation-busy' -Message 'Another Codex Dream Skin install, start, restore, or verify operation is already running.')
     }
     throw "Another Codex Dream Skin operation did not finish within $TimeoutMilliseconds ms."
   }

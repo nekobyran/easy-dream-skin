@@ -345,8 +345,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       wallpaperBackdropNode = null;
       if (!url || generation !== mediaGeneration) return;
       wallpaperBackdropNode = document.createElement("img");
-      wallpaperBackdropNode.className =
-        "dream-skin-wallpaper-media dream-skin-wallpaper-backdrop";
+      wallpaperBackdropNode.setAttribute("data-dream-wallpaper-media", "backdrop");
       wallpaperBackdropNode.alt = "";
       wallpaperBackdropNode.decoding = "async";
       if (/^https?:/i.test(url)) wallpaperBackdropNode.crossOrigin = "anonymous";
@@ -376,7 +375,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
     };
     const common = (node) => {
-      node.className = "dream-skin-wallpaper-media";
+      node.setAttribute("data-dream-wallpaper-media", "foreground");
       node.style.objectFit = settings.wallpaper.fit === "contain" ? "contain" : "cover";
       const clarity = clamp(Number(settings.wallpaper.clarity) || 100, 80, 130);
       const contrast = 1 + (clarity - 100) * 0.004;
@@ -803,7 +802,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     for (const [label, prompt] of CAPABILITIES) {
       const card = document.createElement("button");
       card.type = "button";
-      card.className = "dream-capability-card";
+      card.setAttribute("data-dream-capability-card", "");
       card.setAttribute("role", "listitem");
       card.setAttribute("aria-label", `${label}：写入优化目标`);
       card.innerHTML = `<strong>${escapeHtml(label)}</strong><small>点击写入优化目标 →</small>`;
@@ -1213,12 +1212,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const glassSelector = [
     '[data-ds-part="composer"]',
     '[role="menu"]', '[data-radix-popper-content-wrapper]>*',
-    '.dream-skin-tilt', '.dream-capability-card', '[class*="rounded-xl"][class*="border"]',
+    '[data-dream-capability-card]', '[class*="rounded-xl"][class*="border"]',
     '[class*="rounded-2xl"][class*="border"]',
   ].join(",");
   const resetActiveGlass = () => {
     if (!activeGlass) return;
-    activeGlass.classList.remove("dream-skin-glass-active");
+    activeGlass.removeAttribute("data-dream-glass-active");
     activeGlass.style.removeProperty("--dream-tilt-x");
     activeGlass.style.removeProperty("--dream-tilt-y");
     activeGlass = null;
@@ -1239,7 +1238,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (candidate !== activeGlass) {
       resetActiveGlass();
       activeGlass = candidate;
-      activeGlass.classList.add("dream-skin-glass-active");
+      activeGlass.setAttribute("data-dream-glass-active", "");
     }
     if (pointerFrame) return;
     const clientX = event.clientX;
@@ -1401,10 +1400,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.getElementById(LIGHT_ID)?.remove();
     mediaLayer = document.createElement("div");
     mediaLayer.id = MEDIA_ID;
-    mediaLayer.innerHTML = '<canvas class="dream-skin-ripples"></canvas><canvas class="dream-skin-leaves"></canvas>';
+    mediaLayer.innerHTML = '<canvas data-dream-particles="ripples"></canvas><canvas data-dream-particles="leaves"></canvas>';
     document.body.prepend(mediaLayer);
-    rippleCanvas = mediaLayer.querySelector(".dream-skin-ripples");
-    leafCanvas = mediaLayer.querySelector(".dream-skin-leaves");
+    rippleCanvas = mediaLayer.querySelector('[data-dream-particles="ripples"]');
+    leafCanvas = mediaLayer.querySelector('[data-dream-particles="leaves"]');
     chromeGlassLayer = document.createElement("div");
     chromeGlassLayer.id = CHROME_GLASS_ID;
     chromeGlassLayer.setAttribute("aria-hidden", "true");

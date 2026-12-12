@@ -59,7 +59,7 @@ const expression = `(async () => {
   const host = document.querySelector("#dream-skin-control-host");
   const mediaLayer = document.querySelector("#dream-skin-media-layer");
   const wallpaperMedia = mediaLayer?.querySelector(
-    ".dream-skin-wallpaper-media:not(.dream-skin-wallpaper-backdrop)",
+    '[data-dream-wallpaper-media="foreground"]',
   );
   const mediaProbeUrl = ${JSON.stringify(probeUrl)} || wallpaperMedia?.src || "";
   const mediaProbe = ${JSON.stringify(probeWallpaper)} && mediaProbeUrl

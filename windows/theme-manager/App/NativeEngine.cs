@@ -114,6 +114,8 @@ internal sealed class NativeEngine(ThemeStore store)
         if (process.ExitCode != 0 && outcome == "failure")
             throw new StoreException(category switch
             {
+                "operation-busy" => "operationBusy",
+                "renderer-verification-failed" => "verificationFailed",
                 "restart-required" => "restartRequired",
                 "cdp-launch-failed" or "cdp-direct-access-denied" => "launchFailed",
                 "cdp-endpoint-unavailable" => "connectionFailed",

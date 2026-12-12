@@ -1389,6 +1389,11 @@ async function runOneShot(options) {
       try {
         if (options.mode === "remove") await removeFromSession(session);
         else if (options.mode === "once") {
+          // Only an explicit apply may foreground the sole verified Codex page.
+          if (connected.length === 1 && await session.evaluate("document.hidden === true")) {
+            try { await session.send("Page.bringToFront"); }
+            catch { console.error("[dream-skin] Could not foreground the Codex page. Checking visibility."); }
+          }
           if (operationToken) {
             await bestEffortOperationUi(
               session, "update", operationToken, "loading",

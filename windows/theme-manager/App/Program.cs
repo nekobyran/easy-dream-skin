@@ -273,6 +273,8 @@ internal sealed class ManagerForm : Form
         if (busy) return;
         busy = true; shell.Enabled = false;
         try { await operation(); status.Text = success; }
+        catch (StoreException ex) when (ex.Message == "operationBusy") { ShowError(T("Dream Skin is still working. Wait for it to finish before applying again.", "Dream Skin 正在处理上一次操作，请等待完成后再应用。")); }
+        catch (StoreException ex) when (ex.Message == "verificationFailed") { ShowError(T("The visible Codex window did not confirm the theme. Keep the window opened by Dream Skin visible during setup.", "当前可见的 Codex 窗口未确认换肤。应用时请保持 Dream Skin 启动的窗口可见。")); }
         catch (StoreException ex) when (ex.Message == "launchFailed") { ShowError(T("Dream Skin could not launch the official Codex client. Repair the engine in Settings and retry.", "未能启动官方 Codex 客户端。请在设置中修复引擎后重试。")); }
         catch (StoreException ex) when (ex.Message == "connectionFailed") { ShowError(T("Codex started without a verified local connection. The theme was not applied.", "Codex 未建立可验证的本机连接，主题未应用。")); }
         catch (StoreException ex) when (ex.Message == "restartRequired") { ShowError(T("Codex is running without a visible verified Dream Skin session. Close Codex, then apply the theme again.", "Codex 正在运行且没有可见的已验证皮肤会话。请先关闭 Codex，再应用主题。")); }

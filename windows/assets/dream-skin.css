@@ -2071,19 +2071,19 @@ html[data-dream-skin="active"] #dream-skin-chrome-glass-layer {
   pointer-events: none;
   contain: strict;
 }
-html[data-dream-skin="active"] #dream-skin-media-layer :is(.dream-skin-wallpaper-media, canvas) {
+html[data-dream-skin="active"] #dream-skin-media-layer :is([data-dream-wallpaper-media], canvas) {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
 }
-html[data-dream-skin="active"] #dream-skin-media-layer .dream-skin-wallpaper-media {
+html[data-dream-skin="active"] #dream-skin-media-layer [data-dream-wallpaper-media] {
   object-position: var(--ds-art-position, center);
   image-rendering: auto;
   z-index: 1;
 }
-html[data-dream-skin="active"] #dream-skin-media-layer .dream-skin-wallpaper-backdrop {
+html[data-dream-skin="active"] #dream-skin-media-layer [data-dream-wallpaper-media="backdrop"] {
   z-index: 0;
   object-fit: cover !important;
   transform: scale(1.06);
@@ -2192,7 +2192,7 @@ html[data-dream-skin="active"] #codex-dream-capability-grid button:focus-visible
 html[data-dream-skin="active"] .fixed.inset-0.cursor-grabbing[data-dream-skin-stale-drag-overlay="true"] {
   pointer-events: none !important;
 }
-html[data-dream-skin="active"][data-dream-glass-motion="on"] .dream-skin-glass-active {
+html[data-dream-skin="active"][data-dream-glass-motion="on"] [data-dream-glass-active] {
   transform: perspective(900px) rotateX(var(--dream-tilt-x, 0deg)) rotateY(var(--dream-tilt-y, 0deg)) translateZ(2px);
   transform-style: preserve-3d;
   transition: transform 80ms linear, border-color 160ms ease, box-shadow 160ms ease;
@@ -2210,7 +2210,7 @@ html[data-dream-skin="active"] #dream-skin-pointer-light {
   contain: strict;
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-dream-skin="active"] .dream-skin-glass-active { transform: none !important; transition: none !important; }
+  html[data-dream-skin="active"] [data-dream-glass-active] { transform: none !important; transition: none !important; }
   html[data-dream-skin="active"] #dream-skin-pointer-light { display: none !important; }
 }
 

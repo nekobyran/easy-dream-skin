@@ -10,6 +10,8 @@ const control = await fs.readFile(path.join(assets, "control-center.js"), "utf8"
 const css = await fs.readFile(path.join(assets, "dream-skin.css"), "utf8");
 const renderer = await fs.readFile(path.join(assets, "renderer-inject.js"), "utf8");
 const injector = await fs.readFile(path.resolve(here, "../scripts/injector.mjs"), "utf8");
+assert.doesNotMatch(control, /(?:class=["']|className\s*=\s*["']|classList\.add\(["'])(?:dream-|codex-dream-skin)/,
+  "Decorations must not trigger the renderer's business-class pollution check.");
 const nahida = css.slice(css.indexOf("/* Nahida control bindings"));
 assert.ok(nahida.startsWith("/* Nahida control bindings"));
 
