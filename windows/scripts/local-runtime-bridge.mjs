@@ -992,9 +992,9 @@ export function unfinishedDesktopTurn(text, id) {
       turn = null;
       waiting = true;
     } else if (d.type === "item_completed" && d.thread_id === id) {
+      if (d.item?.type === "UserMessage") waiting = false;
       if (d.item?.phase === "final_answer") { turn = null; waiting = true; }
       else if (!waiting) turn = d.turn_id;
-      if (d.item?.type === "UserMessage") waiting = false;
     } else if (/request_user_input|approval_request/.test(d.type)) waiting = true;
   }
   return !waiting && recoveryId.test(turn) ? turn : null;
@@ -1018,25 +1018,63 @@ async function recoveryTurn(entry, id) {
   return unfinishedDesktopTurn(text, id);
 }
 
-export async function captureDesktopTurns(ids, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+export async function captureDesktopTurns(ids, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), since = 0, cache = new Map()) {
   const result = [];
   for (const entry of await usageFiles(codexHome)) {
     if (entry.path.includes("archived_sessions")) continue;
     const id = entry.path.slice(-42, -6).toLowerCase();
     if (ids && !ids.has(id)) continue;
-    const turn = await recoveryTurn(entry, id);
-    if (!turn) continue;
-    if (!ids && entry.mtimeMs < Date.now() - 180000) {
-      // Windows can defer the file timestamp while the desktop has a writer open.
-      const tail = await readTail(entry, MAX_USAGE_TAIL_BYTES);
-      const latest = tail.trimEnd().split("\n").at(-1);
+    if (!recoveryId.test(id)) continue;
+    let sample = cache.get(id);
+    if (!sample || sample.size !== entry.size || sample.mtime !== entry.mtimeMs) {
+      // A Windows writer can hold mtime unchanged. Require actual activity
+      // during this desktop's lifetime, not just a recent file timestamp.
+      const tail = await readTail(entry, 65536);
+      const last = tail.trimEnd().split("\n").at(-1);
       let time;
-      try { time = Date.parse(JSON.parse(latest).timestamp); } catch { continue; }
-      if (!Number.isFinite(time) || time < Date.now() - 180000) continue;
+      try { time = Date.parse(JSON.parse(last).timestamp); } catch { continue; }
+      const turn = Number.isFinite(time) && time >= since && time <= Date.now()
+        ? await recoveryTurn(entry, id) : null;
+      sample = { size: entry.size, mtime: entry.mtimeMs, turn };
+      cache.set(id, sample);
     }
-    result.push({ id, turn });
+    if (sample.turn) result.push({ id, turn: sample.turn });
   }
   return result;
+}
+
+// The tray starts this reader only for a verified, non-CDP Store desktop.
+// Never connect to the UI or send a prompt from the ordinary desktop.
+async function observePlainDesktop(pid, startedAt, trayPid) {
+  const state = path.join(process.env.LOCALAPPDATA, "CodexDreamSkin");
+  const file = path.join(state, "desktop-turns.json.plain");
+  const cache = new Map();
+  let signature, savedAt = 0;
+  const alive = () => {
+    try { process.kill(pid, 0); process.kill(trayPid, 0); return true; }
+    catch (error) { if (error.code === "ESRCH") return false; throw error; }
+  };
+  while (alive()) {
+    const rows = await captureDesktopTurns(null, undefined, startedAt, cache);
+    const at = Date.now();
+    const current = JSON.stringify(rows);
+    if (!alive()) break;
+    if (signature !== current || at - savedAt >= 60000) {
+      const temp = file + "." + randomBytes(12).toString("hex") + ".tmp";
+      await fs.writeFile(temp, JSON.stringify({ version: 2, browserId: "plain", at, rows, pending: [] }),
+        { flag: "wx", mode: 0o600 });
+      await fs.rename(temp, file);
+      signature = current;
+      savedAt = at;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "--observe-plain") {
+  const args = process.argv.slice(3).map(Number);
+  if (args.length !== 3 || args.some(v => !Number.isSafeInteger(v) || v <= 0)) throw new Error("Invalid desktop identity");
+  await observePlainDesktop(...args);
 }
 
 export async function createLocalRuntimeBridge(options = {}) {

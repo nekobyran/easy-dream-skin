@@ -45,7 +45,7 @@ const stableTestidLiteral = (testid) => {
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
 const READINESS_EXPRESSION = rendererReadinessExpression(SELECTOR_CONTRACT);
-const SKIN_VERSION = "1.6.0-beta.3";
+const SKIN_VERSION = "1.6.0-beta.4";
 // .github/workflows/ci.yml's version-consistency check greps this file for a
 // literal `const SKIN_VERSION = "...";` line, so the export stays a separate
 // statement rather than an inline `export const`.
@@ -2029,19 +2029,22 @@ export function desktopRecovery(file, browserId, bridge) {
     lastSaved = at;
     last = signature;
   };
-  const load = async () => {
+  let checkpointAt = 0;
+  const load = async (source) => {
     try {
-      const stat = await fs.lstat(file);
+      const stat = await fs.lstat(source);
       if (!stat.isFile() || stat.size > 131072 || stat.isSymbolicLink()) throw new Error("Invalid recovery file");
-      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      const saved = JSON.parse(await fs.readFile(source, "utf8"));
       if (![1, 2].includes(saved.version) || typeof saved.browserId !== "string" ||
           !Number.isFinite(saved.at) || saved.at > Date.now() || !validRows(saved.rows) ||
           (saved.version === 2 && !validRows(saved.pending))) throw new Error("Invalid recovery state");
       if (Date.now() - saved.at > 86400000) return;
+      if (source === file) checkpointAt = saved.at;
+      else if (saved.browserId !== "plain" || saved.at <= checkpointAt) return;
       const candidates = saved.pending || [];
       if (saved.browserId !== browserId) candidates.push(...saved.rows);
       else tracked = saved.rows;
-      const unique = new Map();
+      const unique = new Map(pending.map(item => [item.id, item]));
       for (const item of candidates) {
         const since = Number.isFinite(item.since) ? item.since : saved.at;
         if (since <= Date.now() && Date.now() - since <= 86400000)
@@ -2054,7 +2057,11 @@ export function desktopRecovery(file, browserId, bridge) {
   };
   return {
     async tick(session, ids) {
-      if (!loaded) { await load(); loaded = true; }
+      if (!loaded) {
+        await load(file);
+        await load(file + ".plain");
+        loaded = true;
+      }
       const next = new Map();
       for (const id of new Set([...ids, ...tracked.map(r => r.id)])) {
         const prior = tracked.find(r => r.id === id);

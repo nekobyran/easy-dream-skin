@@ -466,6 +466,45 @@ try {
       Show-DreamSkinTrayError -Message $_.Exception.Message
     }
   })
+  # Inspect a new main window once. The managed desktop already owns a watcher.
+  $script:lastDesktop = ''
+  $script:plainReader = $null
+  function Sync-DreamSkinPlainReader {
+    if ($script:plainReader) {
+      if (-not $script:plainReader.HasExited) { return }
+      if ($script:plainReader.ExitCode -ne 0) {
+        Write-Warning 'Plain desktop recovery reader stopped unexpectedly.'
+        $script:lastDesktop = ''
+      }
+      $script:plainReader.Dispose()
+      $script:plainReader = $null
+    }
+    $main = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($main.Count -ne 1) { return }
+    $desktop = $main[0]
+    $born = ([DateTimeOffset]$desktop.StartTime).ToUnixTimeMilliseconds()
+    $identity = "$($desktop.Id)-$born"
+    if ($identity -eq $script:lastDesktop) { return }
+    $codex = Get-DreamSkinCodexInstall
+    if (-not (Test-DreamSkinPathEqual -Left $desktop.Path -Right $codex.Executable)) { return }
+    $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($desktop.Id)"
+    if (-not $info.CommandLine -or $desktop.HasExited) { return }
+    if ($info.CommandLine -notmatch '--remote-debugging-port|--type=') {
+      $reader = Join-Path $PSScriptRoot 'local-runtime-bridge.mjs'
+      Assert-DreamSkinNoReparseComponents -Path $reader
+      $node = Get-DreamSkinNodeRuntime
+      $arguments = (ConvertTo-DreamSkinProcessArgument -Value $reader) + " --observe-plain $($desktop.Id) $born $PID"
+      $script:plainReader = Start-Process -FilePath $node.Path -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    }
+    $script:lastDesktop = $identity
+  }
+  $desktopTimer = [System.Windows.Forms.Timer]::new()
+  $desktopTimer.Interval = 5000
+  $desktopTimer.add_Tick({
+    try { Sync-DreamSkinPlainReader }
+    catch { Write-Warning 'DreamSkin could not check the desktop for conversation maintenance.' }
+  })
+  $desktopTimer.Start()
   $showTimer = [System.Windows.Forms.Timer]::new()
   $showTimer.Interval = 400
   $showTimer.add_Tick({
@@ -477,6 +516,7 @@ try {
   if ($ShowWindow) { Start-DreamSkinThemeManager }
   [System.Windows.Forms.Application]::Run()
 } finally {
+  if ($null -ne $desktopTimer) { $desktopTimer.Dispose() }
   if ($null -ne $showTimer) { $showTimer.Dispose() }
   if ($null -ne $script:trayApplyOperation) {
     $script:trayApplyOperation.Timer.Dispose()

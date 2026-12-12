@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn } from "../scripts/local-runtime-bridge.mjs";
+import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
@@ -225,6 +225,21 @@ try {
   await reloaded.tick(readySession, new Set([id]));
   assert.equal(clicks, 1);
   assert.equal(JSON.parse(await fs.readFile(checkpoint, "utf8")).pending.length, 0);
+
+  const ordinaryFile = path.join(sessionRoot, "rollout-" + id + ".jsonl");
+  const meta = JSON.stringify({ type: "session_meta", payload: { id, source: "vscode", originator: "Codex Desktop" } });
+  await fs.writeFile(ordinaryFile, meta + "\n" + started + "\n");
+  assert.deepEqual(await captureDesktopTurns(null, codexHome, 2000), []);
+  const rows = await captureDesktopTurns(null, codexHome, 500);
+  assert.deepEqual(rows, [{ id, turn }]);
+  const plain = path.join(root, "plain-test.json");
+  await fs.writeFile(plain + ".plain", JSON.stringify({ version: 2, browserId: "plain", at: Date.now(), rows, pending: [] }));
+  bridgeState.recoveryTurn = async () => turn;
+  await desktopRecovery(plain, "managed", bridgeState).tick(readySession, new Set());
+  await desktopRecovery(plain, "managed", bridgeState).tick(readySession, new Set());
+  assert.equal(clicks, 2, "A plain desktop snapshot is handed off exactly once");
+  await fs.appendFile(ordinaryFile, turnEvent(2, "turn_aborted") + "\n");
+  assert.deepEqual(await captureDesktopTurns(null, codexHome, 500), []);
 
   const usage = await readLatestCodexUsage(codexHome);
   assert.equal(usage.windows.length, 2);
