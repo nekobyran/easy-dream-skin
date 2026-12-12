@@ -216,7 +216,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
 
-  const sourceForWallpaper = async () => {
+  const sourceForWallpaper = async (generation) => {
     if (settings.wallpaper.source === "wallpaper-engine") {
       const item = runtime.wallpaperEngine?.catalog?.find((candidate) =>
         candidate.id === settings.wallpaper.id);
@@ -243,6 +243,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (settings.wallpaper.source === "imported") {
       const record = await dbGet("wallpaper").catch(() => null);
+      if (destroyed || generation !== mediaGeneration) return null;
       if (record?.blob instanceof Blob) {
         if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
         importedWallpaperUrl = URL.createObjectURL(record.blob);
@@ -337,7 +338,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     setAttr("data-dream-wallpaper-source", "custom");
     refreshTheme();
-    const source = await sourceForWallpaper();
+    const source = await sourceForWallpaper(generation);
     if (destroyed || generation !== mediaGeneration) return;
     const mountWallpaperBackdrop = (url) => {
       wallpaperBackdropNode?.remove();
@@ -392,9 +393,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       imageNode?.remove();
       imageNode = common(document.createElement("img"));
       imageNode.decoding = "async";
-      imageNode.addEventListener("load", () => {
-        applyMediaFit(imageNode);
-        updateAccentFromMedia(imageNode);
+      const image = imageNode;
+      image.addEventListener("load", () => {
+        if (destroyed || generation !== mediaGeneration) return;
+        applyMediaFit(image);
+        updateAccentFromMedia(image);
       }, { once: true });
       imageNode.src = url;
       mediaLayer.prepend(imageNode);
@@ -406,9 +409,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       videoNode.muted = true;
       videoNode.playsInline = true;
       videoNode.preload = "auto";
-      videoNode.addEventListener("loadeddata", () => {
-        applyMediaFit(videoNode);
-        updateAccentFromMedia(videoNode);
+      const video = videoNode;
+      video.addEventListener("loadeddata", () => {
+        if (destroyed || generation !== mediaGeneration) return;
+        applyMediaFit(video);
+        updateAccentFromMedia(video);
       }, { once: true });
       videoNode.addEventListener("error", () => mountImage(source.fallbackUrl), { once: true });
       videoNode.src = source.url;

@@ -56,6 +56,7 @@ assert.doesNotMatch(control, /webview\.style\.(?:setProperty|removeProperty)|web
 assert.match(renderer, /data-dream-wallpaper-source[\s\S]*?"custom"\s*\?\s*"none"/);
 assert.match(nahida, /data-dream-wallpaper-source="custom"\] body\s*\{\s*background-color:\s*transparent\s*!important;/);
 assert.match(control, /data-action="wallpaper-default">恢复默认壁纸</);
+assert.match(control, /image\.addEventListener\("load"[\s\S]*?generation !== mediaGeneration[\s\S]*?video\.addEventListener\("loadeddata"[\s\S]*?generation !== mediaGeneration/);
 assert.match(control, /data-wallpaper-setting="fit"[\s\S]*?智能适配（推荐）/);
 assert.match(control, /mismatch > 1\.18 \? "contain" : "cover"/);
 assert.match(control, /fallbackUrl:\s*item\.appPreviewUrl\s*\|\|\s*item\.previewUrl[\s\S]*?addEventListener\("error",\s*\(\)\s*=>\s*mountImage\(source\.fallbackUrl\)/);

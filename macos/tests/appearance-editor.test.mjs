@@ -14,7 +14,9 @@ import { runRendererRuntimeTest } from "../../tools/renderer-runtime.test.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-editor-"));
 const read = (relative) => fs.readFile(path.join(root, relative), "utf8");
-const template = await read("runtime/renderer-inject.js");
+const [template, appearanceEditor] = await Promise.all([
+  read("runtime/renderer-inject.js"), read("runtime/appearance-editor.js"),
+]);
 const selectors = JSON.parse(await read("tools/selectors.json"));
 const presets = JSON.parse(await read("runtime/appearance-presets.json"));
 const preferencesPath = path.join(temporary, "preferences.json");
@@ -29,6 +31,7 @@ const marker = "((cssText, artDataUrl, themeConfig) => {";
 const captured = vm.runInNewContext(loaded.payload.replace(marker,
   `${marker}\nreturn { cssText, artDataUrl, themeConfig };`));
 const compiled = template
+  .replace("/* __DREAM_SKIN_APPEARANCE_EDITOR_SOURCE__ */", () => appearanceEditor)
   .replace("__DREAM_SKIN_SELECTORS_JSON__", () => JSON.stringify({
     schema: selectors.schema, selectors: selectors.selectors.map(({ key, selector, tier, scope, required }) =>
       ({ key, selector, tier, scope, required: Boolean(required) })), stableTestids: selectors.stableTestids,
