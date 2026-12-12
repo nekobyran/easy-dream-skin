@@ -2625,6 +2625,27 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
   }
 }
 
+/* Embedded messaging uses nested opaque panes outside the Codex transcript. */
+@layer properties {
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded,
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded .thread-pane,
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded article[data-dot-message] {
+    background: transparent !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+    border-color: transparent !important;
+  }
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded [data-dot-message] .message-bubble {
+    background: rgb(var(--ds-panel-rgb) / .28) !important;
+    color: var(--ds-text) !important;
+    backdrop-filter: var(--dream-filter-sidebar) !important;
+  }
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded [data-dot-message] .attachment-list .message-surface {
+    border-radius: 16px;
+    backdrop-filter: var(--dream-filter-sidebar) !important;
+  }
+}
+
 /* Windows 26.930 application-menu chrome already overlays the painted main.
    The macOS titlebar extension instead paints at y=0, doubling the Windows
    menu scrim and ending mid-header. Keep only the existing native surfaces.
