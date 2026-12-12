@@ -25,13 +25,13 @@
 
 本版仅支持 **Windows 10 / 11 x64**。先从 Microsoft Store 安装官方 Codex，启动一次后完全退出。
 
-1. 从 [Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases) 下载并运行 `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。
+1. 从 [Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases/latest) 下载并运行 `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。
 2. 打开 **Nahida Codex Dream Skin**，选择主题并点击应用。它会启动带皮肤的官方客户端。
 3. 已有可见的换肤会话时可直接切换主题。普通启动的 Codex 没有换肤连接，需要先退出。
 
 安装包包含运行时。首次运行、更新和卸载见 [Windows 安装说明](./docs/install-windows.md)。
 
-本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。使用 Magpie 的用户可在周额度面板查看 OpenCode Go 余额。详见[版本说明](docs/releases/v1.6.0-beta.6.md)。
+本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。在 DreamSkin 的「设置与维护」中手动添加 OpenCode Go 密钥，周额度面板可显示最多 8 个账户的余额。密钥按当前 Windows 用户加密保存在本机，仅发送给 OpenCode 查询额度。详见[版本说明](docs/releases/v1.6.0.md)。
 
 ## 主题库和外观编辑
 
@@ -52,7 +52,7 @@
 - 顶栏本地额度视图读取 Codex 会话中的 `token_count` 快照，显示 5 小时/7 天剩余额度、重置时间和 Token 用量。
 
 > 当前源码基于 [Fei-Away/Codex-Dream-Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258)。
-> 这是预发布版本。稳定版用户可继续使用 [最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。上游许可与素材使用范围见
+> 本版的更新源为 nekobyran/easy-dream-skin 的 [最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。上游许可与素材使用范围见
 > [LICENSE](./LICENSE) 和 [NOTICE.md](./NOTICE.md)。
 
 ## 赞助商

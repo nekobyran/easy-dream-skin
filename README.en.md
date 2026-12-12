@@ -25,17 +25,17 @@
 
 This edition supports **Windows 10 and 11 x64 only**. Install the official Codex client from the Microsoft Store, launch it once, then quit it completely.
 
-1. Download and run `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe` from [Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases).
+1. Download and run `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe` from [Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases/latest).
 2. Open **Nahida Codex Dream Skin**, select a theme and click Apply. This launches the official client with the skin.
 3. Switch themes directly in a visible, connected session. If you started Codex normally, quit it before applying the skin.
 
 The installer includes the runtime. See the [Windows guide](./docs/install-windows.md) for first-run approval, updates and removal.
 
-This build attempts to continue interrupted desktop conversations by default. Resumed tasks can run tools and consume quota. The weekly panel also supports OpenCode Go allowances via Magpie. See the [release notes](docs/releases/v1.6.0-beta.6-en.md).
+This build attempts to continue interrupted desktop conversations by default. Resumed tasks can run tools and consume quota. Add up to eight OpenCode Go keys in DreamSkin Settings & Maintenance to see their allowances in the weekly panel. Keys are encrypted for the current Windows user and sent only to OpenCode for quota checks. See the [release notes](docs/releases/v1.6.0-en.md).
 
 ## Theme library and appearance editor
 
-This source tree tracks [Codex Dream Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258), a prerelease. For regular use, choose the [latest stable build](https://github.com/nekobyran/easy-dream-skin/releases/latest). Browse saved themes in the native library and apply a selection explicitly. Customize 19 parts, including the sidebar, messages and composer, without rewriting the original ZIP.
+This build is based on [Codex Dream Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258). Updates come from the [latest stable release of nekobyran/easy-dream-skin](https://github.com/nekobyran/easy-dream-skin/releases/latest). Browse saved themes in the native library and apply a selection explicitly. Customize 19 parts, including the sidebar, messages and composer, without rewriting the original ZIP.
 
 ## Sponsors
 
