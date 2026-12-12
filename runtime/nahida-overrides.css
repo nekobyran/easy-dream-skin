@@ -327,6 +327,16 @@ html[data-dream-skin="active"] .thread-scroll-container
       --nahida-halo: rgb(164 207 249 / .22);
       --nahida-ink: var(--nahida-start), #ffbe80, #ffeb78, #71fca3, #70ebff, #8fbaff, #d3a4ff;
     }
+    html[data-dream-skin="active"]:not([data-dream-color-sidebar="custom"]) [data-ds-part="sidebar"]
+      [data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content] {
+      background-image: linear-gradient(90deg, var(--nahida-ink), var(--nahida-start));
+      background-size: 160px 100%;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      text-shadow: 0 0 3px var(--nahida-halo), 0 0 5px var(--nahida-halo);
+      font-weight: 600;
+      animation: var(--nahida-title-flow, none);
+    }
     /* The first paint must not wait for the visibility observer. */
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-response-update-host] [data-markdown-animated])
@@ -404,6 +414,7 @@ html[data-dream-skin="active"] .thread-scroll-container
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   html[data-dream-skin="active"] {
     --nahida-orbit: nahida-orbit 4s steps(120) infinite;
+    --nahida-title-flow: nahida-flow 4s steps(120) infinite;
   }
   html[data-dream-skin="active"] .thread-scroll-container
     :is([data-dream-ink-visible], [data-response-update-host] [data-markdown-animated]) {
@@ -593,6 +604,8 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
     [data-loading-indicator],
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
     [data-app-action-sidebar-thread-row][aria-current="page"]::after,
+  html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
+    [data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content],
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image]) [data-dream-split]::before {
     animation-name: none !important;
   }

@@ -1,6 +1,10 @@
-# Easy Dream Skin · Nahida Edition v1.6.0-beta.2
+# Easy Dream Skin · Nahida Edition v1.6.0-beta.3
 
 Windows 10 / 11 x64 预发布版。
+
+## 1.6.0-beta.3 · 侧边栏
+
+选中的对话标题新增流动七彩渐变和字形柔光，保留动态描边。自定义侧栏文字颜色优先，减少动态效果时保留静态渐变。
 
 ## 对话与本地统计
 
