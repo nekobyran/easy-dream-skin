@@ -465,6 +465,25 @@ function Get-DreamSkinActiveThemeAppearance {
   return 'auto'
 }
 
+function Initialize-DreamSkinPresetCss {
+  param([Parameter(Mandatory = $true)][string]$Directory)
+  $destination = Join-Path $Directory 'theme.css'
+  Assert-DreamSkinNoReparseComponents -Path $destination
+  if (Test-Path -LiteralPath $destination -PathType Leaf) { return }
+
+  # Match SafeCSSDocument.FallbackCSS. Only built-in presets are seeded here.
+  $css = '[data-ds-part="root"] {' + "`n" +
+    '  background-color: var(--ds-theme-color-background);' + "`n}`n"
+  $temporary = Join-Path $Directory ('.preset-' + [guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    Write-DreamSkinUtf8FileAtomically -Path $temporary -Content $css
+    Assert-DreamSkinSafeCssFile -Path $temporary
+    [System.IO.File]::Move($temporary, $destination)
+  } finally {
+    Remove-DreamSkinAtomicArtifact -Path $temporary
+  }
+}
+
 function Initialize-DreamSkinThemeStore {
   param(
     [Parameter(Mandatory = $true)][string]$SkillRoot,
@@ -519,6 +538,7 @@ function Initialize-DreamSkinThemeStore {
   Assert-DreamSkinImageFile -Path $presetImage
   Assert-DreamSkinNoReparseComponents -Path $presetTheme
   Copy-Item -LiteralPath (Join-Path $assetRoot 'theme.json') -Destination $presetTheme -Force
+  Initialize-DreamSkinPresetCss -Directory $presetDirectory
   # Bundled Gothic Void Crusade (same pack as macOS presets/).
   $gothicSource = Join-Path $SkillRoot 'presets\preset-gothic-void-crusade'
   $gothicDirectory = Join-Path $paths.Saved 'preset-gothic-void-crusade'
@@ -538,6 +558,7 @@ function Initialize-DreamSkinThemeStore {
     Assert-DreamSkinImageFile -Path $gothicImage
     Assert-DreamSkinNoReparseComponents -Path $gothicTheme
     Copy-Item -LiteralPath $gothicSourceTheme -Destination $gothicTheme -Force
+    Initialize-DreamSkinPresetCss -Directory $gothicDirectory
   }
   # Refresh the staged active copy of official presets too; otherwise metadata
   # staged by an older engine (e.g. pre-#183 appearance "auto") keeps steering
@@ -552,6 +573,7 @@ function Initialize-DreamSkinThemeStore {
     elseif ($activeId -ceq 'preset-gothic-void-crusade' -and
       (Test-Path -LiteralPath $gothicSourceTheme -PathType Leaf)) { $refreshSource = $gothicSource }
     if ($null -ne $refreshSource) {
+      Initialize-DreamSkinPresetCss -Directory $paths.Active
       $sourcePack = Read-DreamSkinTheme -ThemeDirectory $refreshSource
       $sourceJson = Read-DreamSkinUtf8File -Path $sourcePack.ThemePath
       $activeJson = Read-DreamSkinUtf8File -Path $activeTheme

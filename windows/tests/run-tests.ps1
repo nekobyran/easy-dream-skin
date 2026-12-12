@@ -1089,6 +1089,9 @@ try {
     [System.IO.Path]::GetExtension($initialTheme.ImagePath) -cne '.jpg') {
     throw 'Default Windows theme did not seed the Nahida Forest Bloom wallpaper contract.'
   }
+  foreach ($folder in @($themePaths.Active, (Join-Path $themePaths.Saved $initialTheme.Theme.id))) {
+    Assert-DreamSkinSafeCssFile -Path (Join-Path $folder 'theme.css')
+  }
   $preseededThemes = @(Get-DreamSkinSavedThemes -StateRoot $themeStateRoot)
   $preseededIds = @($preseededThemes | ForEach-Object { $_.Id })
   if ($preseededThemes.Count -lt 2 -or
