@@ -18,8 +18,8 @@ if (result.status !== 0) process.exit(result.status ?? 1);
 const compiler = path.join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
 const launcher = spawnSync(compiler, [
   "/nologo", "/target:library", "/optimize+",
-  "/out:windows/assets/theme-manager/DreamSkin.PackageLauncher.dll",
-  "windows/theme-manager/PackageLauncher.cs",
+  "/out:" + path.join(root, "windows/assets/theme-manager/DreamSkin.PackageLauncher.dll"),
+  path.join(root, "windows/theme-manager/PackageLauncher.cs"),
 ], { cwd: root, stdio: "inherit", shell: false });
 if (launcher.error) console.error(launcher.error.message);
 process.exit(launcher.status ?? 1);
