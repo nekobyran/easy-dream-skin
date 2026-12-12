@@ -11,4 +11,15 @@ const result = spawnSync(process.env.DOTNET || "dotnet", [
   "-o", path.join(root, "windows/assets/theme-manager"),
 ], { cwd: root, stdio: "inherit", shell: false });
 if (result.error) console.error(`Unable to run .NET SDK: ${result.error.message}`);
-process.exit(result.status ?? 1);
+if (result.status !== 0) process.exit(result.status ?? 1);
+
+// The Store activation helper is loaded by Windows PowerShell 5.1 (.NET Framework).
+// Build it here so applying a theme never needs to spawn the C# compiler.
+const compiler = path.join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
+const launcher = spawnSync(compiler, [
+  "/nologo", "/target:library", "/optimize+",
+  "/out:windows/assets/theme-manager/DreamSkin.PackageLauncher.dll",
+  "windows/theme-manager/PackageLauncher.cs",
+], { cwd: root, stdio: "inherit", shell: false });
+if (launcher.error) console.error(launcher.error.message);
+process.exit(launcher.status ?? 1);

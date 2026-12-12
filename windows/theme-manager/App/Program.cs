@@ -273,6 +273,8 @@ internal sealed class ManagerForm : Form
         if (busy) return;
         busy = true; shell.Enabled = false;
         try { await operation(); status.Text = success; }
+        catch (StoreException ex) when (ex.Message == "launchFailed") { ShowError(T("Dream Skin could not launch the official Codex client. Repair the engine in Settings and retry.", "未能启动官方 Codex 客户端。请在设置中修复引擎后重试。")); }
+        catch (StoreException ex) when (ex.Message == "connectionFailed") { ShowError(T("Codex started without a verified local connection. The theme was not applied.", "Codex 未建立可验证的本机连接，主题未应用。")); }
         catch (StoreException ex) when (ex.Message == "restartRequired") { ShowError(T("Codex is running without a visible verified Dream Skin session. Close Codex, then apply the theme again.", "Codex 正在运行且没有可见的已验证皮肤会话。请先关闭 Codex，再应用主题。")); }
         catch { ShowError(T("The operation did not complete. Your saved themes are preserved; retry or check the runtime from Settings.", "操作未完成，已保存主题仍保留。请重试或从设置中检查运行时。")); }
         finally { busy = false; if (!IsDisposed) { shell.Enabled = true; RefreshStore(true); } }
@@ -344,7 +346,7 @@ internal sealed class ManagerForm : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { lifetime.Cancel(); refreshTimer.Dispose(); updatesTimer.Dispose(); updater.Dispose(); lifetime.Dispose(); library.Dispose(); utilityFont.Dispose(); updateStatus.Dispose(); updateProgress.Dispose(); installUpdate.Dispose(); ownedIcon?.Dispose(); }
+        if (disposing && !IsDisposed) { lifetime.Cancel(); refreshTimer.Dispose(); updatesTimer.Dispose(); updater.Dispose(); lifetime.Dispose(); library.Dispose(); utilityFont.Dispose(); updateStatus.Dispose(); updateProgress.Dispose(); installUpdate.Dispose(); ownedIcon?.Dispose(); }
         base.Dispose(disposing);
     }
     private Panel Page(out TableLayoutPanel body)

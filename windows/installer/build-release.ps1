@@ -300,6 +300,7 @@ try {
     'scripts\theme-windows.ps1',
     'scripts\tray-dream-skin.ps1',
     'assets\theme-manager\DreamSkin.ThemeManager.exe',
+    'assets\theme-manager\DreamSkin.PackageLauncher.dll',
     'scripts\validate-native-css.mjs',
     'scripts\validate-safe-css-file.mjs',
     'scripts\verify-dream-skin.ps1',

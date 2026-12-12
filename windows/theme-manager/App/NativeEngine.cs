@@ -111,8 +111,14 @@ internal sealed class NativeEngine(ThemeStore store)
         var outcome = result["outcome"]?.GetValue<string>();
         var category = result["category"]?.GetValue<string>();
         SafeFiles.CheckPath(resultPath); File.Delete(resultPath);
-        if (process.ExitCode != 0 && outcome == "failure" && category == "restart-required")
-            throw new StoreException("restartRequired");
+        if (process.ExitCode != 0 && outcome == "failure")
+            throw new StoreException(category switch
+            {
+                "restart-required" => "restartRequired",
+                "cdp-launch-failed" or "cdp-direct-access-denied" => "launchFailed",
+                "cdp-endpoint-unavailable" => "connectionFailed",
+                _ => "renderUnconfirmed"
+            });
         if (process.ExitCode != 0 || outcome != "success" || category != "none")
             throw new StoreException("renderUnconfirmed");
     }

@@ -821,8 +821,9 @@ try {
     throw 'Packaged-app argument line quoting failed.'
   }
   Initialize-DreamSkinPackageLauncher
-  if (-not ('CodexDreamSkin.PackageLauncher' -as [type])) {
-    throw 'Packaged-app activation helper did not compile.'
+  $launcher = 'CodexDreamSkin.PackageLauncher' -as [type]
+  if (-not $launcher -or [IO.Path]::GetFileName($launcher.Assembly.Location) -cne 'DreamSkin.PackageLauncher.dll') {
+    throw 'Packaged-app activation must use the precompiled helper.'
   }
   $invalidActivationRejected = $false
   try { $null = Start-DreamSkinCodex -Codex ([pscustomobject]@{ AppUserModelId = 'invalid app' }) } catch {

@@ -181,6 +181,7 @@ try {
     'scripts\start-dream-skin.ps1',
     'scripts\theme-windows.ps1',
     'assets\theme-manager\DreamSkin.ThemeManager.exe',
+    'assets\theme-manager\DreamSkin.PackageLauncher.dll',
     'scripts\tray-dream-skin.ps1',
     'scripts\validate-native-css.mjs',
     'scripts\validate-safe-css-file.mjs',
