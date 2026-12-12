@@ -4,6 +4,7 @@
 
 | 版本 | 中文 | English |
 | --- | --- | --- |
+| v1.6.0-beta.5 | [更新说明](v1.6.0-beta.5.md) | [Release notes](v1.6.0-beta.5-en.md) |
 | v1.6.0-beta.4 | [更新说明](v1.6.0-beta.4.md) | [Release notes](v1.6.0-beta.4-en.md) |
 | v1.6.0-beta.3 | [更新说明](v1.6.0-beta.3.md) | [Release notes](v1.6.0-beta.3-en.md) |
 | v1.6.0-beta.2 | [更新说明](v1.6.0-beta.2.md) | [Release notes](v1.6.0-beta.2-en.md) |
