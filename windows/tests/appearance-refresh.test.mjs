@@ -28,7 +28,7 @@ const candidate = () => ({
   fingerprint: revision, sourceStamp: "same", theme: { id: "fixture" }, preferences,
 });
 const context = {
-  Map, Set, Math, JSON, Promise,
+  Map, Set, Math, JSON, Promise, setInterval, clearInterval,
   Date: { now: () => tick },
   process: {
     on: (name, callback) => handlers.set(name, callback),

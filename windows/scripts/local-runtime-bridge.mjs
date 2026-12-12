@@ -1015,9 +1015,18 @@ export async function captureDesktopTurns(ids, codexHome = process.env.CODEX_HOM
   for (const entry of await usageFiles(codexHome)) {
     if (entry.path.includes("archived_sessions")) continue;
     const id = entry.path.slice(-42, -6).toLowerCase();
-    if (ids ? !ids.has(id) : entry.mtimeMs < Date.now() - 180000) continue;
+    if (ids && !ids.has(id)) continue;
     const turn = await recoveryTurn(entry, id);
-    if (turn) result.push({ id, turn });
+    if (!turn) continue;
+    if (!ids && entry.mtimeMs < Date.now() - 180000) {
+      // Windows can defer the file timestamp while the desktop has a writer open.
+      const tail = await readTail(entry, MAX_USAGE_TAIL_BYTES);
+      const latest = tail.trimEnd().split("\n").at(-1);
+      let time;
+      try { time = Date.parse(JSON.parse(latest).timestamp); } catch { continue; }
+      if (!Number.isFinite(time) || time < Date.now() - 180000) continue;
+    }
+    result.push({ id, turn });
   }
   return result;
 }
@@ -1092,6 +1101,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       usage,
     },
     refreshUsage,
+    hasSession: id => sessions.has(id),
     async recoveryTurn(id) {
       return recoveryTurn(sessions.get(id), id);
     },

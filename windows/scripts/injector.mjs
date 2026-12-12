@@ -1970,106 +1970,141 @@ export async function runAppearanceEditor(options, {
   return !failure;
 }
 
-// The desktop owns its composer and permission mode. Never switch providers,
-// launch headless agents or submit a draft the user has already started.
-async function resumeInDesktop(session, id) {
+// Resume only through the desktop's own Continue button. Never type into a
+// draft or simulate Enter. Navigation and loading are not proof of delivery.
+async function resumeInDesktop(session, id, checkTurn) {
   if (!(await probeSession(session))?.codex) return "unavailable";
-  return session.evaluate(`(async () => {
+  const prepare = await session.evaluate(`(async () => {
     const id = ${JSON.stringify(id)};
-    const active = () => globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.();
-    const row = () => [...document.querySelectorAll('[data-app-action-sidebar-thread-row]')]
-      .find(e => e.getAttribute('data-app-action-sidebar-thread-id') === 'local:' + id);
-    const page = () => document.querySelector('[data-app-shell-active-page="true"]');
-    const editor = () => page()?.querySelector('[data-codex-composer-root] .ProseMirror[contenteditable=true]');
-    const blocked = () => document.hidden || document.querySelector('.codex-dialog,[aria-modal=true]') ||
-      page()?.querySelector('[data-composer-request-card],[data-request-input-other-row]') ||
-      row()?.getAttribute('data-sidebar-indicator') === 'working';
-    const current = row();
-    if (!current || blocked() || editor()?.textContent.trim()) return "blocked";
-    if (id !== active()) current.querySelector('[data-interactive-row-button]')?.click();
-    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-    for (let i = 0; i < 30 && (active() !== id || !editor()?.offsetWidth); i++) await wait(100);
-    await wait(400);
-    const field = editor();
-    if (blocked() || active() !== id || !field?.offsetWidth || field.textContent.trim() ||
-        field.closest('[data-codex-composer-root]')?.querySelector('[data-attachment-id],[data-composer-attachment],button[aria-label*="移除"]')) return "blocked";
-    const prompt = "继续上次因桌面退出而中断的任务。先核实已完成的操作，不重复执行，沿用原有授权和限制。";
-    field.focus();
-    if (active() !== id || !document.execCommand("insertText", false, prompt)) return "blocked";
-    await wait(180);
-    if (active() !== id || blocked() || field.textContent !== prompt) return "draft";
-    const send = [...field.closest('[data-codex-composer-root]').querySelectorAll("button")]
-      .find(b => b.offsetWidth && !b.disabled && /^(发送|提交|send|submit)(消息|提示| prompt| message)?$/i.test(b.getAttribute("aria-label") || ""));
-    if (send) send.click();
-    else {
-      const event = new KeyboardEvent("keydown", {key:"Enter", code:"Enter", keyCode:13, which:13, bubbles:true, cancelable:true});
-      field.dispatchEvent(event);
+    const row = () => document.querySelector('[data-app-action-sidebar-thread-id="local:' + id + '"]');
+    const current = () => globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.();
+    const page = () => document.querySelector('[data-app-shell-active-page=true]');
+    const busy = () => document.hidden || !!document.querySelector('.codex-dialog,[aria-modal=true]') ||
+      !!page()?.querySelector('[data-composer-request-card],[data-request-input-other-row]') ||
+      !!page()?.querySelector('[data-codex-composer-root] .ProseMirror')?.textContent.trim();
+    if (!row() || busy() || row().getAttribute("data-sidebar-indicator") === "working") return false;
+    if (current() !== id) row().querySelector("[data-interactive-row-button]")?.click();
+    for (let i = 0; i < 30; i++) {
+      await new Promise(resolve => setTimeout(resolve, 125));
+      if (document.hidden) return false;
+      if (current() !== id || !row()?.matches('[aria-current=page]')) continue;
+      if (busy()) return false;
+      if ([...page().querySelectorAll("[data-codex-composer-root] button")].some(b =>
+        b.offsetWidth && !b.disabled && /^(继续|Continue|Resume)$/i.test(b.getAttribute("aria-label")))) return true;
     }
-    await wait(500);
-    return row()?.getAttribute('data-sidebar-indicator') === 'working' ? "sent" : "unconfirmed";
+    return false;
+  })()`);
+  if (!prepare) return "pending";
+  if (!await checkTurn()) return "changed";
+  return session.evaluate(`(() => {
+    const id = ${JSON.stringify(id)};
+    const row = document.querySelector('[data-app-action-sidebar-thread-id="local:' + id + '"][aria-current=page]');
+    const page = document.querySelector('[data-app-shell-active-page=true]');
+    const field = page?.querySelector('[data-codex-composer-root] .ProseMirror[contenteditable=true]');
+    if (!row || document.hidden || document.querySelector(".codex-dialog,[aria-modal=true]") ||
+        globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() !== id ||
+        row.getAttribute("data-sidebar-indicator") === "working" || !field?.offsetWidth ||
+        field.textContent.trim() || page.querySelector('[data-composer-request-card],[data-request-input-other-row]')) return "pending";
+    const button = [...field.closest("[data-codex-composer-root]").querySelectorAll("button")].find(b =>
+      b.offsetWidth && !b.disabled && /^(继续|Continue|Resume)$/i.test(b.getAttribute("aria-label")));
+    if (!button) return "pending";
+    button.click();
+    return "clicked";
   })()`);
 }
 
-function desktopRecovery(file, browserId, bridge) {
-  let loaded = false, pending = [], last = "";
+export function desktopRecovery(file, browserId, bridge) {
+  let loaded = false, pending = [], tracked = [], last = "", lastSaved = 0;
   const validId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-  const save = async (rows, closed = false) => {
-    const next = JSON.stringify({ version: 1, browserId, at: Date.now(), closed, rows });
+  const validRows = rows => Array.isArray(rows) && rows.length <= 160 &&
+    rows.every(r => validId.test(r?.id) && validId.test(r.turn));
+  const save = async (closed = false) => {
+    const at = Date.now();
+    const signature = JSON.stringify({ rows: tracked, pending, closed });
+    if (signature === last && at - lastSaved < 60000) return;
     const temp = file + "." + randomUUID() + ".tmp";
-    await fs.writeFile(temp, next, { flag: "wx", mode: 0o600 });
+    await fs.writeFile(temp, JSON.stringify({ version: 2, browserId, at, closed, rows: tracked, pending }),
+      { flag: "wx", mode: 0o600 });
     await fs.rename(temp, file);
+    lastSaved = at;
+    last = signature;
   };
-  let tracked = [], lastSaved = 0;
+  const load = async () => {
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.size > 131072 || stat.isSymbolicLink()) throw new Error("Invalid recovery file");
+      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      if (![1, 2].includes(saved.version) || typeof saved.browserId !== "string" ||
+          !Number.isFinite(saved.at) || saved.at > Date.now() || !validRows(saved.rows) ||
+          (saved.version === 2 && !validRows(saved.pending))) throw new Error("Invalid recovery state");
+      if (Date.now() - saved.at > 86400000) return;
+      const candidates = saved.pending || [];
+      if (saved.browserId !== browserId) candidates.push(...saved.rows);
+      else tracked = saved.rows;
+      const unique = new Map();
+      for (const item of candidates) {
+        const since = Number.isFinite(item.since) ? item.since : saved.at;
+        if (since <= Date.now() && Date.now() - since <= 86400000)
+          unique.set(item.id, { id: item.id, turn: item.turn, since, retry: Number(item.retry) || 0 });
+      }
+      pending = [...unique.values()].slice(0, 160);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  };
   return {
     async tick(session, ids) {
-      if (!loaded) {
-        loaded = true;
-        try {
-          const stat = await fs.lstat(file);
-          if (!stat.isFile() || stat.size > 65536 || stat.isSymbolicLink()) throw new Error("Invalid recovery file");
-          const saved = JSON.parse(await fs.readFile(file, "utf8"));
-          if (saved.version === 1 && saved.browserId !== browserId && typeof saved.browserId === "string" &&
-              Number.isFinite(saved.at) && saved.at <= Date.now() && Date.now() - saved.at < 86400000 &&
-              Array.isArray(saved.rows) && saved.rows.length <= 160 && saved.rows.every(r => validId.test(r?.id) && validId.test(r.turn))) {
-            pending = saved.rows;
-          }
-        } catch (error) {
-          if (error.code !== "ENOENT") console.warn("[dream-skin] ignored invalid recovery checkpoint");
-        }
-      }
-      if (pending.length) {
-        const ready = await session.evaluate('!document.hidden && !!document.querySelector("[data-app-action-sidebar-thread-row]")');
-        if (!ready) return;
-        const original = await session.evaluate('globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()');
-        const rows = pending;
-        pending = [];
-        // Claim before sending. A crash must never replay the same request.
-        await save([]);
-        let sent = 0, lastId = null;
-        for (const row of rows) {
-          if (ids.has(row.id) || await bridge.recoveryTurn(row.id) !== row.turn) continue;
-          const status = await resumeInDesktop(session, row.id);
-          if (status === "sent") { sent++; lastId = row.id; }
-          if (status === "draft" || status === "unconfirmed") break;
-        }
-        if (original && lastId && validId.test(original)) {
-          await session.evaluate(`if (globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() === ${JSON.stringify(lastId)})
-            document.querySelector('[data-app-action-sidebar-thread-id="local:${original}"] [data-interactive-row-button]')?.click()`);
-        }
-        console.log("[dream-skin] resumed " + sent + " of " + rows.length + " saved desktop turns");
-      }
-      const rows = [];
-      for (const id of ids) {
+      if (!loaded) { await load(); loaded = true; }
+      const next = new Map();
+      for (const id of new Set([...ids, ...tracked.map(r => r.id)])) {
+        const prior = tracked.find(r => r.id === id);
         const turn = await bridge.recoveryTurn(id);
-        if (turn) rows.push({ id, turn });
+        if (turn && (ids.has(id) || prior?.turn === turn)) next.set(id, { id, turn });
+        else if (prior && ids.has(id)) next.set(id, prior);
       }
-      const signature = JSON.stringify(rows);
-      if (signature !== last || Date.now() - lastSaved > 60000) { await save(rows); last = signature; lastSaved = Date.now(); }
-      tracked = rows;
+      tracked = [...next.values()].slice(0, 160);
+      await save();
+      if (!pending.length) return;
+      const ready = await session.evaluate('!document.hidden && !!document.querySelector("[data-app-action-sidebar-thread-row]")');
+      if (!ready) return;
+      const original = await session.evaluate('globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()');
+      let lastId, resumed = 0;
+      for (const row of [...pending]) {
+        if (Date.now() < row.retry) continue;
+        const current = await bridge.recoveryTurn(row.id);
+        if (!current && (!bridge.hasSession(row.id) || ids.has(row.id)) && Date.now() - row.since <= 86400000) continue;
+        if (current !== row.turn || Date.now() - row.since > 86400000) {
+          pending = pending.filter(p => p !== row);
+          await save();
+          continue;
+        }
+        if (ids.has(row.id)) continue;
+        row.retry = Date.now() + 30000;
+        await save();
+        lastId = row.id;
+        const result = await resumeInDesktop(session, row.id, async () => await bridge.recoveryTurn(row.id) === row.turn);
+        if (result !== "clicked") continue;
+        for (let i = 0; i < 16; i++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const started = await bridge.recoveryTurn(row.id);
+          if (started && started !== row.turn) {
+            pending = pending.filter(p => p !== row);
+            tracked = tracked.filter(r => r.id !== row.id);
+            tracked.push({ id: row.id, turn: started });
+            await save();
+            resumed++;
+            break;
+          }
+        }
+      }
+      if (lastId && validId.test(original) && original !== lastId) {
+        await session.evaluate(`if (globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() === ${JSON.stringify(lastId)} &&
+            !document.querySelector('[data-app-shell-active-page=true] .ProseMirror')?.textContent.trim())
+          document.querySelector('[data-app-action-sidebar-thread-id="local:${original}"] [data-interactive-row-button]')?.click()`);
+      }
+      if (lastId) console.log("[dream-skin] confirmed " + resumed + " new turns, " + pending.length + " pending");
     },
-    async close() {
-      if (tracked.length) await save(tracked, true);
-    },
+    async close() { if (loaded) await save(true); },
   };
 }
 
@@ -2235,14 +2270,14 @@ async function runWatch(options) {
         lastUsageRefreshAt = Date.now();
         try {
           const visibleIds = await Promise.allSettled([...sessions.values()].map((session) =>
-            session.evaluate(`Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="working"]'), row => row.getAttribute('data-app-action-sidebar-thread-id'))`)));
+            session.evaluate(`document.querySelector('[data-app-action-sidebar-thread-row]') && Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="working"]'), row => row.getAttribute('data-app-action-sidebar-thread-id'))`)));
           const activeIds = new Set(visibleIds.flatMap(result => result.status === "fulfilled" && Array.isArray(result.value)
             ? result.value.map(value => /^local:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(value)?.[1]?.toLowerCase()).filter(Boolean)
             : []));
           const usage = await localBridge.refreshUsage(activeIds);
           localBridge.config.usage = usage;
           const primary = [...sessions.values()].find((_, i) => visibleIds[i]?.status === "fulfilled" &&
-            Array.isArray(visibleIds[i].value) && visibleIds[i].value.length > 0) || sessions.values().next().value;
+            Array.isArray(visibleIds[i].value));
           if (recovery && primary && !recovering && (await probeSession(primary))?.codex) {
             recovering = true;
             recovery.tick(primary, activeIds).catch(() => {

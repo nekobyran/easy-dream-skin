@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn } from "../scripts/local-runtime-bridge.mjs";
-import { attachEmergencyPauseBinding, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
+import { createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn } from "../scripts/local-runtime-bridge.mjs";
+import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
   type: type === "turn_context" ? type : "event_msg", timestamp: new Date(second * 1000).toISOString(),
@@ -188,6 +188,44 @@ const previousSteamPath = process.env.STEAM_PATH;
 process.env.STEAM_PATH = steamRoot;
 let bridge;
 try {
+  const checkpoint = path.join(root, "desktop-turns.json");
+  const id = "019abcde-1234-4567-8abc-0123456789ab";
+  const turn = "019abcde-1234-4567-8abc-0123456789ac";
+  const started = turnEvent(1, "task_started", { turn_id: turn });
+  assert.equal(unfinishedDesktopTurn(started, id), turn);
+  for (const type of ["task_complete", "turn_aborted", "request_user_input", "error"]) {
+    assert.equal(unfinishedDesktopTurn(started + "\n" + turnEvent(2, type), id), null);
+  }
+  const bridgeState = { recoveryTurn: async () => turn, hasSession: () => true };
+  const pendingSession = { evaluate: async code => {
+    if (code.includes("URLSearchParams")) return { codex: true };
+    if (code.includes("const busy")) return false;
+    return true;
+  } };
+  const first = desktopRecovery(checkpoint, "before", bridgeState);
+  await first.tick(pendingSession, new Set([id]));
+  const next = desktopRecovery(checkpoint, "after", bridgeState);
+  await next.tick(pendingSession, new Set());
+  const state = JSON.parse(await fs.readFile(checkpoint, "utf8"));
+  assert.equal(state.pending[0].turn, turn, "A missing Continue button must leave the turn pending");
+  state.pending[0].retry = 0;
+  await fs.writeFile(checkpoint, JSON.stringify(state));
+  let clicks = 0;
+  const readySession = { evaluate: async code => {
+    if (code.includes("URLSearchParams")) return { codex: true };
+    if (code.includes("button.click()")) {
+      clicks++;
+      bridgeState.recoveryTurn = async () => id;
+      return "clicked";
+    }
+    return true;
+  } };
+  const reloaded = desktopRecovery(checkpoint, "after", bridgeState);
+  await reloaded.tick(readySession, new Set());
+  await reloaded.tick(readySession, new Set([id]));
+  assert.equal(clicks, 1);
+  assert.equal(JSON.parse(await fs.readFile(checkpoint, "utf8")).pending.length, 0);
+
   const usage = await readLatestCodexUsage(codexHome);
   assert.equal(usage.windows.length, 2);
   assert.deepEqual(usage.windows.map((entry) => entry.label), ["5h", "7d"]);
