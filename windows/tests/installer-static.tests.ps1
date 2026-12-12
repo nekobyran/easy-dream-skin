@@ -154,6 +154,8 @@ if ($fileSources.Count -ne 6 -or
 
 foreach ($requiredBuilderContract in @(
   'Release versions differ:',
+  "Join-Path `$repositoryRoot 'LICENSE'",
+  "Join-Path `$repositoryRoot 'NOTICE.md'",
   'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256',
   'Copy-ZipEntry -Archive $zip -EntryName "$($manifest.nodeEntry)"',
   'Copy-ZipEntry -Archive $zip -EntryName "$($manifest.licenseEntry)"',

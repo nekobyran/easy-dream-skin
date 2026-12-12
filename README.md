@@ -18,19 +18,18 @@
 </p>
 
 <p align="center">
-  非 OpenAI 官方产品。不修改 <code>.app</code> / <code>app.asar</code> / WindowsApps。
+  非 OpenAI 官方产品。不修改 <code>app.asar</code> / WindowsApps。
 </p>
 
 ## 直接安装
 
-普通用户只需先安装并退出一次官方 Codex / ChatGPT，然后从
-[Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases) 下载：
+本版仅支持 **Windows 10 / 11 x64**。先从 Microsoft Store 安装官方 Codex，启动一次后完全退出。
 
-- macOS：打开 `CodexDreamSkin-vX.Y.Z.dmg`，把 App 拖进 Applications。
-- Windows：双击 `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`，按安装向导完成。
+1. 从 [Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases) 下载并运行 `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。
+2. 打开 **Nahida Codex Dream Skin**，选择主题并点击应用。它会启动带皮肤的官方客户端。
+3. 已有可见的换肤会话时可直接切换主题。普通启动的 Codex 没有换肤连接，需要先退出。
 
-不需要 clone 源码、安装 Node.js 或手动运行 `.sh` / `.ps1`。首次未签名放行、更新和卸载步骤见
-[macOS 安装说明](./docs/install-macos.md) / [Windows 安装说明](./docs/install-windows.md)。
+安装包包含运行时。首次运行、更新和卸载见 [Windows 安装说明](./docs/install-windows.md)。
 
 ## 主题库和外观编辑
 
@@ -46,7 +45,7 @@
 
 > 当前源码基于 [Fei-Away/Codex-Dream-Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258)。
 > 这是预发布版本。稳定版用户可继续使用 [最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。上游许可与素材使用范围见
-> [`macos/LICENSE`](./macos/LICENSE) 和 [`macos/NOTICE.md`](./macos/NOTICE.md)。
+> [LICENSE](./LICENSE) 和 [NOTICE.md](./NOTICE.md)。
 
 ## 赞助商
 
@@ -76,14 +75,14 @@
 
 ### Gothic Void Crusade / 哥特虚空远征
 
-**特别感谢 [@seansong-ideogram](https://github.com/seansong-ideogram) 为社区设计并贡献这套精美、极具氛围感的原创哥特科幻作品。** 它是当前实测精选的第一套预设，也是 macOS 全新安装时默认启用的主题。
+**特别感谢 [@seansong-ideogram](https://github.com/seansong-ideogram) 为社区设计并贡献这套精美、极具氛围感的原创哥特科幻作品。** 此预设可在 Windows 源码的 `windows/presets/` 目录中找到。
 
 <p align="center">
   <img src="docs/images/presets/gothic-void-crusade-preview.jpg" alt="哥特虚空远征主题实机效果" width="900"><br>
   <sub>真实 Codex 首页注入效果（仅预览）</sub>
 </p>
 
-安装后可直接从 macOS 菜单栏的「已保存主题」切换。
+Windows 安装包默认使用纳西妲·森之绽放。
 
 ### 桥本有菜 / Arina Hashimoto
 
@@ -99,39 +98,28 @@
   <sub>暗色 · 真实注入截图（未发送输入已在截图时遮蔽，仅预览）</sub>
 </p>
 
-这组人物素材只在源码仓库中供参考和权利核验，未包含在安装包中。macOS 默认使用 Gothic Void Crusade，Windows 默认使用纳西妲·森之绽放。素材许可见 [NOTICE.md](./NOTICE.md)。普通用户仍可从菜单里的「更换背景图」导入自己有权使用的纯背景，
+这组人物素材只在源码仓库中供参考和权利核验，未包含在安装包中。素材许可见 [NOTICE.md](./NOTICE.md)。普通用户仍可从菜单里的「更换背景图」导入自己有权使用的纯背景，
 保存后继续一键切换。
 
-> 可下载的用户源图是 [`docs/images/presets/arina-hashimoto-source.png`](./docs/images/presets/arina-hashimoto-source.png)（`1672 × 941`）；源码参考预设使用 [`macos/presets/preset-arina-hashimoto/background.jpg`](./macos/presets/preset-arina-hashimoto/background.jpg)（规范化派生 `2560 × 1440`）。上面两个效果图包含真实 UI，**只作预览，绝不能当背景导入**。背景为用户提供的 AI 生成示例，不代表 OpenAI/Codex 官方视觉或背书；未确认人物与素材权利前不得把它打进公开安装包。
+> 可下载的用户源图是 [`docs/images/presets/arina-hashimoto-source.png`](./docs/images/presets/arina-hashimoto-source.png)（`1672 × 941`）。上面两个效果图包含真实 UI，**只作预览，绝不能当背景导入**。背景为用户提供的 AI 生成示例，不代表 OpenAI/Codex 官方视觉或背书；未确认人物与素材权利前不得把它打进公开安装包。
 
 ## 它能做什么
 
 - **真·可交互**：侧栏、建议卡、项目选择、输入框都是原生控件，不是整窗假截图贴上去
 - **真背景层**：一张 16:9 纯壁纸连续铺满整窗，首页突出氛围，任务页自动降低干扰
 - **可换图**：换一张喜欢的纯背景，自适应焦点、安全区和配色后变成你的主题
-- **可存主题**：macOS 菜单栏与 Windows 系统托盘都能保存/切换本地主题
-- **可导入主题包**：两端都可直接选择普通 `.zip`，安全校验后加入本地主题库
+- **可存主题**：在主题库或系统托盘保存和切换本地主题
+- **可导入主题包**：可直接选择普通 `.zip`，安全校验后加入本地主题库
 - **可恢复**：一键还原官方外观
 - **相对安全**：本机回环 CDP 注入，不改官方二进制与签名
 
 ## 快速开始
 
-### 普通用户：下载安装包
-
-不需要 clone 仓库，也不需要安装 Node.js 或运行 `.sh` / `.ps1`。从
-[Easy Dream Skin Releases](https://github.com/nekobyran/easy-dream-skin/releases) 下载对应平台的最新安装包，
-按平台文档完成一次图形界面安装：
-
-| 平台 | 下载 | 安装说明 |
-|------|------|----------|
-| macOS | `CodexDreamSkin-vX.Y.Z.dmg` | [`docs/install-macos.md`](./docs/install-macos.md) |
-| Windows | `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe` | [`docs/install-windows.md`](./docs/install-windows.md) |
-
-安装后可从菜单栏（macOS）或系统托盘（Windows）打开主题库。客户端默认在后台下载并校验新版，安装前需要确认。也可手动覆盖安装，主题和图片会保留。
+从系统托盘打开主题库。客户端默认在后台下载并校验较新的正式版，安装前需要确认。也可手动覆盖安装，主题和图片会保留。
 
 ### 导入下载的主题
 
-在 macOS 菜单栏选择“导入主题 ZIP…”，或在 Windows 托盘选择同名菜单。只支持普通 `.zip`，
+在主题库选择“导入 ZIP…”或使用托盘菜单。只支持普通 `.zip`，
 不支持 `.dreamskin` 后缀，也不要仅改后缀伪装。正式 Studio 主题包包含 `manifest.json`、
 `theme.json`、非空 `theme.css` 和恰好一张 `background.webp|jpg|png`；还可包含 `LICENSE.txt` 和预留的
 `manifest.sig`。这些文件可以位于 ZIP 根目录或唯一一层主题目录。导入器会核对适用平台、最低客户端
@@ -144,28 +132,17 @@
 
 也可以先手动解压，再把包含 `theme.json`、`theme.css` 和背景图的完整主题目录移动到本机主题库：
 
-- macOS：`~/Library/Application Support/CodexDreamSkinStudio/themes/`
 - Windows：`%LOCALAPPDATA%\CodexDreamSkin\themes\`
 
 菜单里有“打开主题文件夹”快捷入口。移动后重新打开菜单/托盘即可；不要再套一层目录，也不要放链接、
 嵌套压缩包或缺少三件套的文件夹。手动目录不会经过 ZIP 导入器的归档校验，请只使用可信内容。升级前
-已经保存且没有 CSS 的 legacy 主题仍可切换，但不会注入额外 CSS。两端菜单也可直接打开 DreamSkin.cc
+已经保存且没有 CSS 的 legacy 主题仍可切换，但不会注入额外 CSS。托盘菜单也可直接打开 DreamSkin.cc
 的“主题库 Gallery”和“在线 Studio”。
 
 ### 开发者：从源码运行
 
-仓库内按平台放了现成脚本（实现细节不同，效果都是「主题化 Codex」）：
+先按 [Windows 源码安装说明](./windows/README.md) 构建原生主题管理器，再运行 `windows/scripts/install-dream-skin.ps1`。本版只构建和发布 Windows 安装包，仓库保留上游共享代码及对应的兼容性检查。
 
-| 平台 | 目录 | 入口 |
-|------|------|------|
-| Apple Silicon / Intel Mac | [`macos/`](./macos/) | 双击 `Install Codex Dream Skin.command` |
-| Windows | [`windows/`](./windows/) | `scripts/install-dream-skin.ps1` → `start-dream-skin.ps1` |
-
-更细的说明：
-
-- Mac：[`macos/README.md`](./macos/README.md)
-- Windows：[`windows/README.md`](./windows/README.md)
-- 路径对照：[`docs/platforms.md`](./docs/platforms.md)
 - 可直接复制的参考生图模板：[`docs/reference-background-prompt-guide.md`](./docs/reference-background-prompt-guide.md)
 - 八种概念方向详细提示词：[`docs/background-generation-prompts.md`](./docs/background-generation-prompts.md)
 - 项目记录：[`docs/PROJECT.md`](./docs/PROJECT.md)
@@ -173,7 +150,7 @@
 ## 反馈与贡献
 
 - **Issue：** 请用 [Issue 模板](./.github/ISSUE_TEMPLATE/)（Bug / 功能）；已关闭空白 Issue。提交前建议先跑 Verify / Restore 自检。
-- **PR：** 请按 [PR 模板](./.github/pull_request_template.md) 写清改动，并勾选对应自测（如 `macos/tests/run-tests.sh`、verify / restore）。
+- **PR：** 请按 [PR 模板](./.github/pull_request_template.md) 写清改动，并勾选对应自测（如 `windows/tests/run-tests.ps1`、verify / restore）。
 
 ## 安全边界
 

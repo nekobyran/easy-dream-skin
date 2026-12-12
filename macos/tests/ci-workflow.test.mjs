@@ -73,21 +73,15 @@ test('ordinary runtime, selector, documentation and test edits retain regression
   assert.equal(classify({ event: 'push', changes }).build, false);
 });
 
-test('every version declaration, packaging input and native app change builds both installers', () => {
-  for (const file of [
-    'macos/VERSION', 'windows/VERSION', 'macos/package.json',
-    'macos/scripts/common-macos.sh', 'macos/scripts/injector.mjs', 'windows/scripts/injector.mjs',
-  ]) {
-    assert.equal(classify({ changes: [['M', 'macos/VERSION'], ['M', file]] }).build, true, file);
+test('every version declaration, packaging input and native app change builds the Windows installer', () => {
+  for (const file of ['macos/VERSION', 'macos/scripts/build-dmg.sh', 'macos/menubar-app/Resources/Info.plist.template']) {
+    assert.equal(classify({ changes: [['M', file]] }).build, false, file);
   }
   for (const file of [
-    'windows/VERSION', 'macos/package.json', 'macos/scripts/common-macos.sh',
-    'windows/scripts/common-windows.ps1', 'macos/scripts/build-dmg.sh',
-    'macos/scripts/build-client-release.sh', 'macos/scripts/generate-app-icon.sh',
-    'macos/scripts/prepare-standalone-docs.sh', 'macos/scripts/install-menubar-macos.sh',
+    'windows/VERSION', 'windows/scripts/common-windows.ps1',
     'windows/installer/node-runtime.json', 'windows/installer/setup-bootstrap.ps1',
     'tools/build-theme-manager.mjs', 'windows/theme-manager/App/Program.cs',
-    'macos/menubar-app/Resources/Info.plist.template', 'macos/presets/preset-gothic-void-crusade/theme.json',
+    'windows/presets/preset-nahida-forest-bloom/theme.json',
     '.github/workflows/ci.yml', 'future-shared-config.json',
   ]) {
     assert.equal(classify({ changes: [['M', file]] }).build, true, file);
@@ -103,7 +97,7 @@ test('unknown paths and runtime file-set changes build conservatively, including
   assert.equal(classify({ changes: [['M', 'unknown\nmacos/tests/hidden.test.mjs']] }).build, true);
 });
 
-test('manual requests build both installers and a regression-only dispatch does not build them', () => {
+test('manual requests build the Windows installer and a regression-only dispatch does not build it', () => {
   assert.equal(classify({ event: 'workflow_dispatch', requested: 'true' }).build, true);
   assert.equal(classify({ event: 'workflow_dispatch', requested: 'false' }).build, false);
   assert.equal(classify({ event: 'workflow_dispatch' }).build, false);
@@ -164,7 +158,7 @@ test('classifier executes against real git history, including a deleted runtime 
 });
 
 const windowsJob = job('windows-tests');
-const macosJob = job('macos-tests');
+assert.doesNotMatch(workflow, /runs-on: macos-|\.dmg\b|Upload DMG/);
 const condition = source => source.match(/^        if: (.+)$/m)?.[1];
 const evaluate = (expression, build, executable) => vm.runInNewContext(expression.replaceAll('needs.static-checks', 'needs.static_checks'), {
   needs: { static_checks: { outputs: { build_installers: build } } },
@@ -174,40 +168,31 @@ const evaluate = (expression, build, executable) => vm.runInNewContext(expressio
 test('build and artifact conditions agree for both shells and fail closed when outputs are absent', () => {
   const windowsConditions = ['Install pinned Inno Setup', 'Compile Windows Setup.exe', 'Upload Setup.exe artifact']
     .map(name => condition(step(windowsJob, name)));
-  const macosConditions = ['Compile and verify the universal DMG', 'Upload DMG artifact']
-    .map(name => condition(step(macosJob, name)));
   assert.equal(new Set(windowsConditions).size, 1);
-  assert.equal(new Set(macosConditions).size, 1);
   assert.equal(windowsConditions[0], "needs.static-checks.outputs.build_installers == 'true' && matrix.executable == 'powershell.exe'");
-  assert.equal(macosConditions[0], "needs.static-checks.outputs.build_installers == 'true'");
   for (const build of ['true', 'false', '']) {
     for (const executable of ['powershell.exe', 'pwsh.exe']) {
       for (const expression of windowsConditions) assert.equal(evaluate(expression, build, executable), build === 'true' && executable === 'powershell.exe');
-      for (const expression of macosConditions) assert.equal(evaluate(expression, build, executable), build === 'true');
     }
   }
-  for (const [source, name] of [[windowsJob, 'Upload Setup.exe artifact'], [macosJob, 'Upload DMG artifact']]) {
-    assert.match(step(source, name), /if-no-files-found: error/);
-    assert.match(step(source, name), /retention-days: 7/);
-  }
+  const upload = step(windowsJob, 'Upload Setup.exe artifact');
+  assert.match(upload, /if-no-files-found: error/);
+  assert.match(upload, /retention-days: 7/);
 });
 
-test('all PR bases retain Linux, macOS and full PowerShell 5.1/7 regressions', () => {
+test('all PR bases retain portable checks and full PowerShell 5.1/7 regressions', () => {
   assert.match(workflow, /^  pull_request:\s*\n  workflow_dispatch:/m);
   assert.match(workflow, /build_installers:\n        description: [^\n]+\n        type: boolean\n        default: false/);
   assert.match(classifierStep, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
   assert.match(staticJob, /build_installers: \$\{\{ steps\.packages\.outputs\.build_installers \}\}/);
   assert.match(workflow, /^  cancel-in-progress: true$/m);
   assert.match(windowsJob, /needs: static-checks/);
-  assert.match(macosJob, /needs: static-checks/);
   assert.deepEqual([...windowsJob.matchAll(/^            executable: (.+)$/gm)].map(match => match[1]), ['powershell.exe', 'pwsh.exe']);
-  for (const source of [staticJob, windowsJob, macosJob]) assert.doesNotMatch(source, /^    if:/m);
+  for (const source of [staticJob, windowsJob]) assert.doesNotMatch(source, /^    if:/m);
   for (const [source, name] of [
     [staticJob, 'Run portable Node.js regressions'],
     [windowsJob, 'Run Windows regression suite'],
     [windowsJob, 'Run Windows installer static checks'],
-    [macosJob, 'Run macOS regressions without installed-app checks'],
-    [macosJob, 'Build and test the native menu bar app'],
   ]) assert.equal(condition(step(source, name)), undefined, `${name} must not depend on packaging.`);
   assert.match(step(windowsJob, 'Run Windows regression suite'), /run: \$\{\{ matrix\.executable \}\} -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File \.\\windows\\tests\\run-tests\.ps1/);
 });

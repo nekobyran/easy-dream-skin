@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workflowPath = path.resolve(here, "../../.github/workflows/release.yml");
 const workflow = await fs.readFile(workflowPath, "utf8");
+assert.doesNotMatch(workflow, /build-macos|release-macos|runs-on: macos-|\.dmg\b/);
 
 assert.match(
   workflow,
@@ -50,9 +51,8 @@ try {
   await fs.mkdir(path.join(notesFixture, "dist"));
   await fs.writeFile(chinesePath, chineseNotes);
   await fs.writeFile(englishPath, englishNotes);
-  for (const name of [`CodexDreamSkin-v${version}.dmg`, `NahidaCodexDreamSkin-Setup-v${version}.exe`]) {
-    await fs.writeFile(path.join(notesFixture, "dist", name), "Fixture artifact.\n");
-  }
+  const setup = `NahidaCodexDreamSkin-Setup-v${version}.exe`;
+  await fs.writeFile(path.join(notesFixture, "dist", setup), "Fixture artifact.\n");
   const runGenerateNotes = () => spawnSync("bash", ["-c", generateNotes], {
     cwd: notesFixture,
     encoding: "utf8",
@@ -65,16 +65,17 @@ try {
   assert.ok(!notes.includes("中文更新与贡献者致谢。"), "The Chinese document must remain separately linked.");
   assert.ok(notes.includes("## Downloads and installation"));
   assert.ok(notes.includes("| Platform | Package | Guide |"));
-  assert.ok(notes.includes("Packages are currently unsigned."),
+  assert.ok(notes.includes("The Windows installer is unsigned."),
     "The installation warning must use English.");
   assert.ok(!notes.includes("安装包目前未签名"),
     "Chinese installation text belongs in the linked translation.");
-  for (const name of [`CodexDreamSkin-v${version}.dmg`, `NahidaCodexDreamSkin-Setup-v${version}.exe`, "SHA256SUMS.txt"]) {
+  for (const name of [setup, "SHA256SUMS.txt"]) {
     assert.ok(notes.includes(`${baseUrl}/releases/download/v${version}/${name}`), `${name} must link to the release version.`);
   }
-  for (const platform of ["macos", "windows"]) {
-    assert.ok(notes.includes(`${baseUrl}/blob/v${version}/docs/install-${platform}.md`));
-  }
+  assert.ok(notes.includes(`${baseUrl}/blob/v${version}/docs/install-windows.md`));
+  const sums = await fs.readFile(path.join(notesFixture, "dist", "SHA256SUMS.txt"), "utf8");
+  assert.match(sums, /^[a-f0-9]{64}  /);
+  assert.equal(sums.slice(66), setup + "\n");
   assert.ok(notes.includes(`${baseUrl}/commit/${releaseSha}`));
   for (const filename of [chinesePath, englishPath]) {
     const content = await fs.readFile(filename);

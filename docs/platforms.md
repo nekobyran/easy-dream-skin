@@ -1,4 +1,6 @@
-# 平台对照
+# 上游平台对照
+
+Easy Dream Skin 仅发布 Windows x64 版。以下对照用于维护上游共享代码。安装和更新请参阅 [Windows 安装说明](./install-windows.md)。
 
 ## 运行模型（两边相同）
 

@@ -25,9 +25,12 @@ Codex Dream Skin 通过本机回环 CDP 给官方 Codex Windows 桌面应用加�
 
 ## 高级：从源码安装
 
-普通用户无需阅读本节。在 PowerShell 中进入仓库的 `windows` 目录，然后运行：
+源码安装需要 Node.js 22 或更新版本，以及 .NET SDK 8 或更新版本。在仓库根目录构建主题管理器，成功后进入 `windows` 目录安装。
 
 ```powershell
+node tools/build-theme-manager.mjs
+if ($LASTEXITCODE -ne 0) { throw "Theme manager build failed" }
+Set-Location windows
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-dream-skin.ps1
 ```
 

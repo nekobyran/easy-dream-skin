@@ -61,8 +61,7 @@ SOFTWARE.
 `macos/presets/preset-gothic-void-crusade/background.jpg` was created and contributed
 by [seansong-ideogram](https://github.com/seansong-ideogram) through pull request
 [#134](https://github.com/Fei-Away/Codex-Dream-Skin/pull/134) for inclusion in
-this MIT-licensed project. It is the redistributable default artwork included in
-the macOS installer. Its name and artwork do not imply
+this MIT-licensed project. It is distributed in the source tree. The Windows installer uses Nahida Forest Bloom. Its name and artwork do not imply
 OpenAI/Codex affiliation or endorsement.
 
 ## Arina Hashimoto reference material
@@ -76,7 +75,7 @@ The following user/maintainer-supplied files are excluded from the MIT software 
 
 They are included in the source repository at the maintainer's direction as a
 local reference preset, source archive, and real runtime previews. They are
-excluded from the public v1.3+ DMG and Setup.exe assets. They are not official
+excluded from the Windows installer. They are not official
 OpenAI/Codex artwork. The preset name is a maintainer label and does not imply
 the named person's participation, approval, or endorsement. Their repository
 inclusion does not certify or grant third-party likeness, model-output, or
@@ -86,9 +85,6 @@ previews and must never be imported as wallpapers.
 
 ## Runtime
 
-- The macOS package does not redistribute Node.js. It validates and uses the
-  Node.js executable already signed and bundled inside the user's official
-  Codex desktop application.
 - The Windows Setup.exe redistributes only `node.exe` and `LICENSE` from the
   pinned official Node.js v22.23.1 win-x64 archive after verifying its published
   SHA-256. Node.js is distributed under its own license; that license is kept

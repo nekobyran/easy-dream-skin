@@ -31,10 +31,12 @@ Run the installer after Codex has fully exited. Normal use does not require admi
 
 ## Advanced: install from source
 
-Ordinary users can skip this section. Open PowerShell in the repository's
-`windows` directory and run:
+Source installs require Node.js 22 or newer and .NET SDK 8 or newer. Build the manager from the repository root before installing.
 
 ```powershell
+node tools/build-theme-manager.mjs
+if ($LASTEXITCODE -ne 0) { throw "Theme manager build failed" }
+Set-Location windows
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-dream-skin.ps1
 ```
 

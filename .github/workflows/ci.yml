@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       build_installers:
-        description: Build DMG and Setup.exe artifacts for native smoke testing
+        description: Build the Windows Setup.exe for native smoke testing
         type: boolean
         default: false
 
@@ -43,14 +43,12 @@ jobs:
           const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
           function needsInstaller(status, file) {
-            if (/^(?:macos|windows)\/VERSION$/.test(file) ||
-                /^(?:macos\/package\.json|macos\/scripts\/common-macos\.sh|windows\/scripts\/common-windows\.ps1)$/.test(file) ||
-                /^macos\/scripts\/(?:build-|generate-app-icon|prepare-standalone-docs|install-menubar)/.test(file) ||
+            if (/^windows\/(?:VERSION|scripts\/common-windows\.ps1)$/.test(file) ||
                 /^tools\/build-/.test(file)) return true;
-            if (/^(?:docs\/|(?:macos|windows)\/(?:tests|references)\/)/.test(file) ||
-                /^(?:(?:macos|windows)\/CHANGELOG\.md|README(?:\.[^/]+)?\.md|AGENTS\.md)$/.test(file)) return false;
+            if (/^(?:macos\/|docs\/|windows\/(?:tests|references)\/)/.test(file) ||
+                /^(?:windows\/CHANGELOG\.md|README(?:\.[^/]+)?\.md|AGENTS\.md)$/.test(file)) return false;
             if (status !== 'M') return true;
-            return !/^(?:runtime\/|tools\/|(?:macos|windows)\/(?:scripts|assets)\/)/.test(file);
+            return !/^(?:runtime\/|tools\/|windows\/(?:scripts|assets)\/)/.test(file);
           }
 
           let build = true;
@@ -70,22 +68,12 @@ jobs:
                 if (needsInstaller(fields[changeIndex], fields[changeIndex + 1])) build = true;
               }
             } catch {
-              console.log('Change comparison unavailable; building both installers.');
+              console.log('Change comparison unavailable; building the Windows installer.');
             }
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `build_installers=${build}\n`);
           console.log(`Build installers: ${build}`);
           NODE
-
-      - name: Check shell syntax
-        shell: bash
-        run: |
-          while IFS= read -r file; do
-            bash -n "$file"
-          done < <(
-            find macos -type f \( -name '*.sh' -o -name '*.command' \) \
-              ! -path '*/release/*' -print
-          )
 
       - name: Check Node.js syntax
         shell: bash
@@ -93,7 +81,7 @@ jobs:
           while IFS= read -r file; do
             node --check "$file" >/dev/null
           done < <(
-            find runtime tools macos windows -type f \( -name '*.mjs' -o -name '*.js' \) -print
+            find runtime tools windows -type f \( -name '*.mjs' -o -name '*.js' \) -print
           )
 
       - name: Check Windows PowerShell source encoding
@@ -124,23 +112,18 @@ jobs:
         shell: bash
         run: |
           if grep -R -n -E 'dream-skin-skin|DREAM_SKIN_SKIN|1\.0\.0-rc2' \
-            macos/scripts macos/assets >/dev/null; then
+            windows/scripts windows/assets >/dev/null; then
             printf 'Legacy release-candidate identifiers remain in runtime files.\n' >&2
             exit 1
           fi
           if grep -R -n -E '(writeFile|rename|copyFile|rm).*app\.asar' \
-            macos/scripts >/dev/null; then
+            windows/scripts >/dev/null; then
             printf 'A runtime script appears to mutate app.asar.\n' >&2
             exit 1
           fi
           if grep -R -n --include='*.ps1' --include='*.iss' \
             -F -- '-ExecutionPolicy Bypass' windows/scripts windows/installer >/dev/null; then
             printf 'Windows runtime or installer code bypasses the PowerShell execution policy.\n' >&2
-            exit 1
-          fi
-          if grep -n -E '/usr/bin/python3|(^|[[:space:]])eval([[:space:]]|$)' \
-            macos/scripts/common-macos.sh >/dev/null; then
-            printf 'The macOS runtime must parse state without python3 or eval.\n' >&2
             exit 1
           fi
           if grep -n -E 'target\.(title|url)' \
@@ -165,14 +148,14 @@ jobs:
       - name: Check version consistency
         shell: bash
         run: |
-          expected="$(tr -d '\r\n' < macos/VERSION)"
-          windows_version="$(tr -d '\r\n' < windows/VERSION)"
+          expected="$(tr -d '\r\n' < windows/VERSION)"
+          macos_version="$(tr -d '\r\n' < macos/VERSION)"
           package_version="$(node -p "JSON.parse(require('fs').readFileSync('macos/package.json','utf8')).version")"
           common="$(sed -n 's/^SKIN_VERSION="\([^"]*\)"$/\1/p' macos/scripts/common-macos.sh)"
           macos_injector="$(sed -n 's/^const SKIN_VERSION = "\([^"]*\)";$/\1/p' macos/scripts/injector.mjs)"
           windows_injector="$(sed -n 's/^const SKIN_VERSION = "\([^"]*\)";$/\1/p' windows/scripts/injector.mjs)"
           test -n "$expected"
-          test "$windows_version" = "$expected"
+          test "$macos_version" = "$expected"
           test "$package_version" = "$expected"
           test "$common" = "$expected"
           test "$macos_injector" = "$expected"
@@ -202,7 +185,8 @@ jobs:
       - name: Run portable Node.js regressions
         shell: bash
         run: |
-          node --test macos/tests/*.test.mjs
+          # Shared renderer, Safe CSS and release checks live alongside upstream fixtures.
+          node --test macos/tests/{appearance-editor,ci-workflow,release-workflow,runtime-css-nested-has,safe-css-validator,theme-package-validator}.test.mjs
           node --test windows/tests/*.test.mjs
           node --test tools/*.test.mjs
           node macos/scripts/injector.mjs --check-payload >/dev/null
@@ -287,44 +271,5 @@ jobs:
         with:
           name: CodexDreamSkin-setup
           path: ${{ env.INSTALLER_PATH }}
-          retention-days: 7
-          if-no-files-found: error
-
-  macos-tests:
-    name: macOS repository regressions
-    needs: static-checks
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-
-      - name: Locate runner Node.js
-        id: node
-        shell: bash
-        run: echo "path=$(command -v node)" >> "$GITHUB_OUTPUT"
-
-      - name: Run macOS regressions without installed-app checks
-        shell: bash
-        env:
-          NODE: ${{ steps.node.outputs.path }}
-          CODEX_DREAM_SKIN_SKIP_SIGNED_RUNTIME_TESTS: "1"
-          CODEX_DREAM_SKIN_SKIP_DOCTOR: "1"
-        run: ./macos/tests/run-tests.sh
-
-      - name: Build and test the native menu bar app
-        run: swift test --package-path macos/menubar-app
-
-      - name: Compile and verify the universal DMG
-        if: needs.static-checks.outputs.build_installers == 'true'
-        run: ./macos/scripts/build-dmg.sh --skip-tests
-
-      - name: Upload DMG artifact
-        if: needs.static-checks.outputs.build_installers == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: CodexDreamSkin-dmg
-          path: macos/release/*.dmg
           retention-days: 7
           if-no-files-found: error

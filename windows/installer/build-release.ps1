@@ -18,10 +18,8 @@ $manifestPath = Join-Path $installerRoot 'node-runtime.json'
 $definitionPath = Join-Path $installerRoot 'codex-dream-skin.iss'
 $bootstrapPath = Join-Path $installerRoot 'setup-bootstrap.ps1'
 $versionPath = Join-Path $windowsRoot 'VERSION'
-$macosVersionPath = Join-Path (Join-Path $repositoryRoot 'macos') 'VERSION'
-$macosPackagePath = Join-Path (Join-Path $repositoryRoot 'macos') 'package.json'
-$licensePath = Join-Path (Join-Path $repositoryRoot 'macos') 'LICENSE'
-$noticePath = Join-Path (Join-Path $repositoryRoot 'macos') 'NOTICE.md'
+$licensePath = Join-Path $repositoryRoot 'LICENSE'
+$noticePath = Join-Path $repositoryRoot 'NOTICE.md'
 $innoLanguageRoot = Join-Path $installerRoot 'languages'
 $innoChineseLanguagePath = Join-Path $innoLanguageRoot 'ChineseSimplified.isl'
 $innoSetupLicensePath = Join-Path $innoLanguageRoot 'Inno-Setup-License.txt'
@@ -143,10 +141,9 @@ if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(
   throw "windows/VERSION must contain a semantic version: $version"
 }
 $numericVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-$macosVersion = (Read-ReleaseTextFile -Path $macosVersionPath).Trim()
-$macosPackage = (Read-ReleaseTextFile -Path $macosPackagePath) | ConvertFrom-Json
-if ($macosVersion -cne $version -or "$($macosPackage.version)" -cne $version) {
-  throw "Release versions differ: windows=$version macOS=$macosVersion package=$($macosPackage.version)"
+$injector = Read-ReleaseTextFile -Path (Join-Path $windowsRoot 'scripts\injector.mjs')
+if ($injector -cnotmatch '(?m)^const SKIN_VERSION = "([^"]+)";\r?$' -or $Matches[1] -cne $version) {
+  throw "Release versions differ: windows/VERSION and the packaged injector must both declare $version."
 }
 
 $manifest = (Read-ReleaseTextFile -Path $manifestPath) | ConvertFrom-Json
