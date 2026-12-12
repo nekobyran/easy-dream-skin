@@ -8,10 +8,11 @@ $definitionPath = Join-Path $installerRoot 'codex-dream-skin.iss'
 $builderPath = Join-Path $installerRoot 'build-release.ps1'
 $bootstrapPath = Join-Path $installerRoot 'setup-bootstrap.ps1'
 $communityApplyPath = Join-Path $windowsRoot 'scripts\apply-community-theme.ps1'
+$commonPath = Join-Path $windowsRoot 'scripts\common-windows.ps1'
 $manifestPath = Join-Path $installerRoot 'node-runtime.json'
-$builderAst = $null
+$bootstrapAst = $null
 
-foreach ($scriptPath in @($builderPath, $bootstrapPath, $communityApplyPath)) {
+foreach ($scriptPath in @($builderPath, $bootstrapPath, $communityApplyPath, $commonPath)) {
   if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
     throw "Required installer PowerShell does not exist: $scriptPath"
   }
@@ -25,7 +26,7 @@ foreach ($scriptPath in @($builderPath, $bootstrapPath, $communityApplyPath)) {
   if ($parseErrors.Count -gt 0) {
     throw "Installer PowerShell failed to parse: $scriptPath"
   }
-  if ($scriptPath -ceq $builderPath) { $builderAst = $scriptAst }
+  if ($scriptPath -ceq $bootstrapPath) { $bootstrapAst = $scriptAst }
 }
 
 $manifest = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
@@ -42,9 +43,11 @@ if ("$($manifest.version)" -cne '22.23.1' -or
 $definition = [System.IO.File]::ReadAllText($definitionPath)
 $builder = [System.IO.File]::ReadAllText($builderPath)
 $bootstrap = [System.IO.File]::ReadAllText($bootstrapPath)
+$common = [System.IO.File]::ReadAllText($commonPath)
 if ($definition.Contains('-ExecutionPolicy Bypass') -or
   $builder.Contains('-ExecutionPolicy Bypass') -or
-  $bootstrap.Contains('-ExecutionPolicy Bypass')) {
+  $bootstrap.Contains('-ExecutionPolicy Bypass') -or
+  $common.Contains('-ExecutionPolicy Bypass')) {
   throw 'The installer layer must never bypass the PowerShell execution policy.'
 }
 if ($definition.Contains('ssPostInstall')) {
@@ -54,6 +57,9 @@ foreach ($requiredDefinition in @(
   'PrivilegesRequired=lowest',
   'ArchitecturesAllowed=x64compatible',
   'ChangesAssociations=yes',
+  'AppId={{A585D603-403A-49AD-ACCF-C63037721E8C}',
+  'AppUpdatesURL=https://github.com/nekobyran/easy-dream-skin/releases',
+  'DefaultDirName={localappdata}\Programs\NahidaCodexDreamSkin',
   'OutputBaseFilename=NahidaCodexDreamSkin-Setup-v{#AppVersion}',
   'Source: "{#StageRoot}\payload\*"',
   'DestDir: "{app}\payload"',
@@ -89,6 +95,26 @@ if ($definition.Contains('Root: HKLM') -or
   $definition.Contains('dreamskin://apply?url=') -or
   [regex]::Matches($definition, '(?m)^Root: HKCU; Subkey: "Software\\Classes\\dreamskin').Count -ne 4) {
   throw 'The dreamskin protocol must be a four-entry current-user registration with no arbitrary URL contract.'
+}
+if (-not $definition.Contains('#define PersistentPowerShellPath "{win}\System32\WindowsPowerShell\v1.0\powershell.exe"')) {
+  throw 'Persistent shortcuts and URL handlers must use a System32 PowerShell path that 64-bit launchers can access.'
+}
+$persistentCommandEntries = @(
+  'Name: "{group}\Nahida Codex Dream Skin"',
+  'Name: "{userstartup}\Nahida Codex Dream Skin"',
+  'Subkey: "Software\Classes\dreamskin\shell\open\command"'
+)
+foreach ($entry in $persistentCommandEntries) {
+  $line = ([regex]::Match(
+      $definition,
+      '(?m)^.*' + [regex]::Escape($entry) + '.*$'
+    )).Value
+  if (-not $line.Contains('{#PersistentPowerShellPath}')) {
+    throw "Persistent command does not use the browser-accessible PowerShell path: $entry"
+  }
+  if ($line.Contains('{#PowerShellPath}') -or $line.Contains('{sysnative}')) {
+    throw "Persistent command still references sysnative, which 64-bit launchers cannot access: $entry"
+  }
 }
 
 $uninstallStepIndex = $definition.IndexOf(
@@ -128,6 +154,8 @@ if ($fileSources.Count -ne 6 -or
 
 foreach ($requiredBuilderContract in @(
   'Release versions differ:',
+  "Join-Path `$repositoryRoot 'LICENSE'",
+  "Join-Path `$repositoryRoot 'NOTICE.md'",
   'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256',
   'Copy-ZipEntry -Archive $zip -EntryName "$($manifest.nodeEntry)"',
   'Copy-ZipEntry -Archive $zip -EntryName "$($manifest.licenseEntry)"',
@@ -142,6 +170,12 @@ foreach ($requiredBuilderContract in @(
   '$stagedPublicImageHash',
   'Staged installer payload did not retain the reviewed public release theme.',
   "'assets\theme-package-validator.mjs'",
+  "'assets\theme-preferences.mjs'",
+  "'assets\appearance-presets.json'",
+  "'assets\control-center.js'",
+  "'assets\cdp-json.mjs'",
+  "'assets\renderer-readiness.mjs'",
+  "'scripts\local-runtime-bridge.mjs'",
   "'assets\safe-css-policy.json'",
   "'assets\safe-css-validator.mjs'",
   "'scripts\validate-safe-css-file.mjs'",
@@ -163,13 +197,18 @@ foreach ($requiredRepairContract in @(
   'assets\codex-dream-skin.ico',
   'assets\control-center.js',
   'assets\nahida-dream-skin.png',
+  'assets\cdp-json.mjs',
+  'assets\renderer-readiness.mjs',
   'assets\theme-package-validator.mjs',
+  'assets\theme-preferences.mjs',
+  'assets\appearance-presets.json',
   'assets\safe-css-policy.json',
   'assets\safe-css-validator.mjs',
   'scripts\validate-safe-css-file.mjs',
   'scripts\apply-community-theme.ps1',
-  'presets\preset-nahida-forest-bloom\theme.json',
+  'scripts\localization-windows.ps1',
   'scripts\local-runtime-bridge.mjs',
+  'presets\preset-nahida-forest-bloom\theme.json',
   'scripts\start-dream-skin.ps1',
   'scripts\check-update.ps1',
   'runtime\node\node.exe',
@@ -199,53 +238,53 @@ if ($bootstrap.Contains('@restoreArguments')) {
   throw 'Installer restore switches must not use positional array splatting.'
 }
 
-$iconGenerator = $builderAst.Find({
-  param($node)
-  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -ceq 'Write-DreamSkinIcon'
-}, $true)
-if ($null -eq $iconGenerator) { throw 'Windows release builder has no deterministic icon generator.' }
-. ([scriptblock]::Create($iconGenerator.Extent.Text))
-$iconTestRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
-  'codex-dream-skin-icon-test-' + [guid]::NewGuid().ToString('N')
+foreach ($requiredSecurityBootstrap in @(
+  'function Import-DreamSkinPowerShellSecurityModule',
+  'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop',
+  "Join-Path `$PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'",
+  'Get-Command Get-AuthenticodeSignature -CommandType Cmdlet',
+  'Import-DreamSkinPowerShellSecurityModule',
+  'Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop'
+)) {
+  if (-not $common.Contains($requiredSecurityBootstrap)) {
+    throw "Node signature validation no longer explicitly loads the PowerShell security module: $requiredSecurityBootstrap"
+  }
+}
+$securityImportIndex = $common.IndexOf('Import-DreamSkinPowerShellSecurityModule', [System.StringComparison]::Ordinal)
+$authenticodeIndex = $common.IndexOf('Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop', [System.StringComparison]::Ordinal)
+if ($securityImportIndex -lt 0 -or $authenticodeIndex -le $securityImportIndex) {
+  throw 'Node signature validation can call Get-AuthenticodeSignature before the security module is loaded.'
+}
+$unicodeProbeContracts = @(
+  'ConvertFrom-DreamSkinUtf8Base64',
+  'Buffer.from(process.execPath, ''utf8'').toString(''base64'')',
+  'invalid-output', 'path-not-found', 'empty-output', 'probe-exit'
 )
-New-Item -ItemType Directory -Path $iconTestRoot | Out-Null
-try {
-  $firstIcon = Join-Path $iconTestRoot 'first.ico'
-  $secondIcon = Join-Path $iconTestRoot 'second.ico'
-  Write-DreamSkinIcon -Path $firstIcon
-  Write-DreamSkinIcon -Path $secondIcon
-  if ((Get-FileHash -LiteralPath $firstIcon -Algorithm SHA256).Hash -cne
-    (Get-FileHash -LiteralPath $secondIcon -Algorithm SHA256).Hash) {
-    throw 'Generated Windows icon is not deterministic.'
+foreach ($contract in $unicodeProbeContracts) {
+  if (-not $common.Contains($contract)) {
+    throw "Unicode-safe bundled Node path validation contract is missing: $contract"
   }
+}
 
-  $icon = [System.IO.File]::ReadAllBytes($firstIcon)
-  $sizes = @(16, 24, 32, 48, 64, 256)
-  if ($icon.Length -le 6 + (16 * $sizes.Count) -or
-    [System.BitConverter]::ToUInt16($icon, 0) -ne 0 -or
-    [System.BitConverter]::ToUInt16($icon, 2) -ne 1 -or
-    [System.BitConverter]::ToUInt16($icon, 4) -ne $sizes.Count) {
-    throw 'Generated Windows icon has an invalid ICO directory.'
-  }
-  for ($index = 0; $index -lt $sizes.Count; $index++) {
-    $entryOffset = 6 + (16 * $index)
-    $expectedDimensionByte = if ($sizes[$index] -eq 256) { 0 } else { $sizes[$index] }
-    $imageLength = [System.BitConverter]::ToUInt32($icon, $entryOffset + 8)
-    $imageOffset = [System.BitConverter]::ToUInt32($icon, $entryOffset + 12)
-    if ($icon[$entryOffset] -ne $expectedDimensionByte -or
-      $icon[$entryOffset + 1] -ne $expectedDimensionByte -or
-      [System.BitConverter]::ToUInt16($icon, $entryOffset + 4) -ne 1 -or
-      [System.BitConverter]::ToUInt16($icon, $entryOffset + 6) -ne 32 -or
-      $imageLength -le 40 -or $imageOffset + $imageLength -gt $icon.Length -or
-      [System.BitConverter]::ToUInt32($icon, $imageOffset) -ne 40 -or
-      [System.BitConverter]::ToInt32($icon, $imageOffset + 4) -ne $sizes[$index] -or
-      [System.BitConverter]::ToInt32($icon, $imageOffset + 8) -ne (2 * $sizes[$index])) {
-      throw "Generated Windows icon contains an invalid $($sizes[$index])px image."
-    }
-  }
-} finally {
-  Remove-Item -LiteralPath $iconTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($name in @('ConvertTo-DreamSkinBootstrapSemVer', 'Compare-DreamSkinBootstrapSemVer')) {
+  $functionAst = $bootstrapAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
+  }, $true)
+  if ($null -eq $functionAst) { throw "Installer version function is missing: $name" }
+  . ([scriptblock]::Create($functionAst.Extent.Text))
+}
+$installedBeta = ConvertTo-DreamSkinBootstrapSemVer -Value '1.6.0-beta.2'
+$olderStable = ConvertTo-DreamSkinBootstrapSemVer -Value '1.5.6'
+if ((Compare-DreamSkinBootstrapSemVer -Left $installedBeta -Right $olderStable) -le 0) {
+  throw 'The installer could downgrade 1.6.0-beta.2 to 1.5.6.'
+}
+
+$brandIconPath = Join-Path $windowsRoot 'assets\codex-dream-skin.ico'
+$brandIconHash = (Get-FileHash -LiteralPath $brandIconPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($brandIconHash -cne 'cee55b3ba3338f6cc3d299a274a773b9db3b90a50dd194216da04a64f013abef' -or
+  $builder.Contains('Write-DreamSkinIcon -Path')) {
+  throw 'The release builder must retain the reviewed Nahida icon without replacing it.'
 }
 
 Write-Host 'PASS: Windows installer manifest, policy, bootstrap, uninstall, startup, and build contracts.'

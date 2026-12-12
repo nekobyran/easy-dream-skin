@@ -1,16 +1,20 @@
 import fs from "node:fs/promises";
+import { fetchCdpJson } from "../assets/cdp-json.mjs";
+import { assessRendererReadiness, rendererReadinessExpression } from "../assets/renderer-readiness.mjs";
+import { readThemePreferences, validateAppearancePresets, validateThemePreferences, themePreferencesPath } from "../assets/theme-preferences.mjs";
 import { constants as fsConstants, watch as watchFs } from "node:fs";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 import { readImageMetadata } from "./image-metadata.mjs";
 import {
   normalizeThemeColor,
   normalizeThemeText,
 } from "../assets/theme-package-validator.mjs";
-import { decodeAndValidateSafeCss } from "../assets/safe-css-validator.mjs";
+import { compileSafeCss, decodeAndValidateSafeCss, SAFE_CSS_PARTS } from "../assets/safe-css-validator.mjs";
 
 const execFileAsync = promisify(execFile);
 const scriptPath = fileURLToPath(import.meta.url);
@@ -42,11 +46,38 @@ const stableTestidLiteral = (testid) => {
   }
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
-const SKIN_VERSION = "1.5.6";
+const READINESS_EXPRESSION = rendererReadinessExpression(SELECTOR_CONTRACT);
+const SKIN_VERSION = "1.6.0-beta.2";
+// .github/workflows/ci.yml's version-consistency check greps this file for a
+// literal `const SKIN_VERSION = "...";` line, so the export stays a separate
+// statement rather than an inline `export const`.
+export { SKIN_VERSION };
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const CDP_ID_PATTERN = /^[A-Za-z0-9._-]{1,200}$/;
 const MAX_ART_BYTES = 10 * 1024 * 1024;
 const MAX_SAFE_CSS_BYTES = 256 * 1024;
+export async function loadAppearancePresets(catalogPath = path.join(root, "assets", "appearance-presets.json")) {
+  const maximum = 64 * 1024;
+  let handle;
+  try {
+    handle = await fs.open(catalogPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size < 1 || stat.size > maximum) throw new Error("Invalid appearance preset catalog");
+    const bytes = Buffer.alloc(maximum + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const result = await handle.read(bytes, length, bytes.length - length, null);
+      if (!result.bytesRead) break;
+      length += result.bytesRead;
+    }
+    if (length > maximum) throw new Error("Invalid appearance preset catalog");
+    return validateAppearancePresets(JSON.parse(bytes.subarray(0, length).toString("utf8")));
+  } catch {
+    throw new Error("Appearance preset catalog unavailable or invalid");
+  } finally {
+    await handle?.close();
+  }
+}
 const OPERATION_UI_HOST_ID = "chatgpt-dream-skin-operation";
 const OPERATION_UI_REGISTRY_KEY = "__CHATGPT_DREAM_SKIN_OPERATION_UI__";
 const OPERATION_KINDS = new Set(["apply", "pause", "switch"]);
@@ -224,32 +255,12 @@ export function classifyNativeWindowError(error) {
 
 export function assessRendererVerification(renderer, nativeWindow, expected) {
   const result = renderer && typeof renderer === "object" ? { ...renderer } : {};
-  const viewportWidth = Number(result.viewport?.width);
-  const viewportHeight = Number(result.viewport?.height);
-  const viewportPass = hasReasonableDimensions(viewportWidth, viewportHeight);
-  const documentVisible = result.documentVisibility === "visible";
-  const settingsRoute = result.scope?.baseState === "settings";
-  const structurePass = settingsRoute
-    ? Boolean(result.settings?.visible)
-    : Boolean(result.shell?.visible) && Boolean(result.sidebar?.visible);
-  const nativeWindowPass = nativeWindow?.status === "ready";
-  const fallbackWindowPass = nativeWindow?.status === "unsupported";
-  const windowPass = documentVisible && viewportPass
-    && (nativeWindowPass || fallbackWindowPass);
-  const basePass = result.installed && result.version === expected.skinVersion
-    && result.stylePresent && (result.legacyVisual || result.businessClassPollution === 0)
-    && structurePass && windowPass && !result.documentOverflow?.x;
-  const payloadPass = (!expected.expectedThemeId || result.themeId === expected.expectedThemeId)
-    && (!expected.expectedRevision || result.revision === expected.expectedRevision);
-  const visibleSuggestionLabels = Array.isArray(result.suggestionLabels)
-    ? result.suggestionLabels.filter((item) => item?.visible) : [];
-  const homePass = !result.homeRoute || (
-    result.homePresent && result.hero?.visible && result.hero.width >= 280
-    && result.hero.height >= 120 && (result.visibleCardCount === 0 || (
-      visibleSuggestionLabels.length >= result.visibleCardCount
-      && result.suggestionLabelColorsMatch
-    ))
-  );
+  const readiness = assessRendererReadiness(result, nativeWindow, expected);
+  const {
+    pass, documentPass: documentVisible, fallbackWindowPass, nativeWindowPass,
+    payloadPass, structurePass, viewportPass, windowPass, homeRoute,
+  } = readiness;
+  result.readiness = readiness;
 
   result.nativeWindow = nativeWindow;
   result.checks = {
@@ -261,13 +272,13 @@ export function assessRendererVerification(renderer, nativeWindow, expected) {
     viewportPass,
     windowPass,
   };
-  result.pass = Boolean(basePass && homePass && payloadPass);
+  result.pass = pass;
   result.expectedThemeId = expected.expectedThemeId;
   result.expectedRevision = expected.expectedRevision;
   result.softNotes = {
     projectButtonOptional: !result.projectButton?.visible,
     composerOptionalOnNonTaskRoutes: !result.composer?.visible,
-    suggestionCardsOptional: result.homeRoute && result.visibleCardCount === 0,
+    suggestionCardsOptional: homeRoute && result.visibleCardCount === 0,
   };
   return result;
 }
@@ -293,6 +304,7 @@ function parseArgs(argv) {
     else if (arg === "--once") options.mode = "once";
     else if (arg === "--watch") options.mode = "watch";
     else if (arg === "--verify") options.mode = "verify";
+    else if (arg === "--edit-appearance") options.mode = "edit-appearance";
     else if (arg === "--remove") options.mode = "remove";
     else if (arg === "--begin-operation") options.mode = "begin-operation";
     else if (arg === "--finish-operation") options.mode = "finish-operation";
@@ -314,6 +326,11 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 250 || options.timeoutMs > 120000) {
     throw new Error(`Invalid timeout: ${options.timeoutMs}`);
+  }
+  if (options.mode === "edit-appearance" && (!options.themeDir || options.reload || options.screenshot
+    || options.operationState || options.operationAck || options.operationKind || options.operationUiState
+    || options.operationMessage || options.operationToken)) {
+    throw new Error("Invalid appearance editor options");
   }
   if (options.operationToken !== null && !/^\d{1,12}:\d{13}:\d{1,8}$/.test(options.operationToken)) {
     throw new Error("Invalid operation token");
@@ -478,40 +495,43 @@ class CdpSession {
 }
 
 async function listAppTargets(port) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2000);
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const targets = await response.json();
-    if (!Array.isArray(targets)) throw new Error("CDP target list was not an array");
-    return targets.filter((item) => isValidCdpPageTarget(item, port));
-  } finally {
-    clearTimeout(timeout);
-  }
+  const targets = await fetchCdpJson(port, "/json/list");
+  return targets.filter((item) => isValidCdpPageTarget(item, port));
 }
 
 async function probeSession(session) {
   return session.evaluate(`(() => {
+    const initialRoute = new URLSearchParams(String(location.search || ''))
+      .get('initialRoute') || '';
+    const pathname = String(location.pathname || '');
+    const excludedPetSurface = location.protocol === 'app:' && (
+      pathname.endsWith('/avatar-overlay-composition-surface.html') ||
+      initialRoute === '/avatar-overlay' || initialRoute.startsWith('/avatar-overlay/')
+    );
+    const genericCodexSurface = () => {
+      if (location.protocol !== 'app:') return false;
+      const main = document.querySelector('main, [role="main"]');
+      const input = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+      const branded = Boolean(document.querySelector(
+        ${stableTestidLiteral("app-shell-header-context-menu-surface")},
+      ));
+      return Boolean(main && input && branded);
+    };
     const markers = {
       shell: Boolean(document.querySelector(${selectorLiteral("shell-main")})),
       sidebar: Boolean(document.querySelector(${selectorLiteral("left-panel")})),
       composer: Boolean(document.querySelector(${selectorLiteral("composer-chrome")})),
       main: Boolean(document.querySelector(${selectorLiteral("home-route")})),
+      generic: genericCodexSurface(),
     };
-    const settings = Boolean(document.querySelector(${selectorLiteral("appearance-radio")})) ||
+    const settings = Boolean(document.querySelector(${selectorLiteral("settings-panel")})) ||
+      Boolean(document.querySelector(${selectorLiteral("appearance-radio")})) ||
       Boolean(document.querySelector(${stableTestidLiteral("theme-preview")}));
-    const mainWindow = globalThis.location?.href === "app://-/index.html" &&
-      document.title === "Codex" && Boolean(document.querySelector("#root"));
     return {
-      title: document.title,
-      href: location.href,
       markers,
-      codex: location.protocol === 'app:' &&
-        ((markers.shell && markers.sidebar) || settings || markers.main || mainWindow),
+      excludedPetSurface,
+      codex: !excludedPetSurface && location.protocol === 'app:' &&
+        ((markers.shell && markers.sidebar) || settings || markers.main || markers.generic),
     };
   })()`);
 }
@@ -528,7 +548,13 @@ async function waitForCodexProbe(session, timeoutMs = 1800) {
 }
 
 async function connectTarget(target, port) {
-  return new CdpSession(target, port).open();
+  const session = new CdpSession(target, port);
+  try {
+    return await session.open();
+  } catch (error) {
+    session.close();
+    throw error;
+  }
 }
 
 async function connectCodexTargets(port, timeoutMs) {
@@ -544,7 +570,12 @@ async function connectCodexTargets(port, timeoutMs) {
           session = await connectTarget(target, port);
           const probe = await probeSession(session);
           if (probe?.codex) connected.push({ target, session, probe });
-          else session.close();
+          else {
+            if (probe?.excludedPetSurface && !await cleanupExcludedSurface(session)) {
+              throw new Error("Excluded Pet surface cleanup did not verify");
+            }
+            session.close();
+          }
         } catch (error) {
           session?.close();
           lastError = error;
@@ -598,14 +629,14 @@ async function loadSafeCss(assetsRoot) {
     if (!sameFileStat(before, after) || bytes.length !== after.size) {
       throw new Error("Theme Safe CSS changed while being loaded");
     }
-    const { source, validation } = decodeAndValidateSafeCss(bytes);
-    return { path: cssPath, source, stat: after, validation };
+    const { source, runtimeSource, validation } = decodeAndValidateSafeCss(bytes);
+    return { path: cssPath, runtimeSource, source, stat: after, validation };
   } finally {
     await handle.close();
   }
 }
 
-export async function loadTheme(themeDir) {
+export async function loadTheme(themeDir, preferenceOptions = {}) {
   const requestedRoot = themeDir ?? path.join(root, "assets");
   const configPath = path.join(requestedRoot, "theme.json");
   let assetsRoot;
@@ -646,9 +677,9 @@ export async function loadTheme(themeDir) {
     }
     return value;
   };
-  const unit = (value, name) => {
+  const unit = (value, name, minimum = 0, maximum = 1) => {
     if (value === undefined) return undefined;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > maximum) {
       throw new Error(`${configPath} has an invalid ${name} field`);
     }
     return value;
@@ -667,6 +698,7 @@ export async function loadTheme(themeDir) {
   const art = {
     focusX: unit(rawArt.focusX, "art.focusX"),
     focusY: unit(rawArt.focusY, "art.focusY"),
+    zoom: unit(rawArt.zoom, "art.zoom", 1, 2),
     safeArea: choice(rawArt.safeArea, "art.safeArea", ["auto", "left", "right", "center", "none"]),
     taskMode: choice(rawArt.taskMode, "art.taskMode", ["auto", "ambient", "banner", "full", "off"]),
   };
@@ -696,6 +728,15 @@ export async function loadTheme(themeDir) {
       line: normalizeThemeColor(rawColors?.line, "rgba(124, 255, 70, .28)"),
     },
   };
+  const preferences = await readThemePreferences(theme.id, { preferencesPath: themePreferencesPath("darwin"), ...preferenceOptions });
+  for (const [key, target] of Object.entries({
+    transparency: "userTransparency", surfaceTransparency: "userSurfaceTransparency",
+    appearanceOverrides: "userAppearanceOverrides", appearancePreset: "userAppearancePreset",
+    appearancePresetEditable: "userAppearancePresetEditable", transparencyEnabled: "transparencyEnabled",
+    followTheme: "followTheme",
+  })) {
+    if (Object.hasOwn(preferences, key)) theme[target] = preferences[key];
+  }
   if (appearance !== undefined) theme.appearance = appearance;
   if (Object.values(art).some((value) => value !== undefined)) {
     theme.art = Object.fromEntries(Object.entries(art).filter(([, value]) => value !== undefined));
@@ -744,8 +785,10 @@ export async function loadTheme(themeDir) {
       extension,
       imagePath,
       safeCss: safeCss?.source ?? "",
+      safeCssRuntime: safeCss?.runtimeSource ?? "",
       safeCssPath: safeCss?.path ?? null,
       safeCssStatus: safeCss ? "validated" : "none",
+      preferences,
       theme,
     };
   } finally {
@@ -760,28 +803,30 @@ async function loadStaticPayloadAssets() {
       fs.readFile(path.join(root, "assets", "dream-skin.css"), "utf8"),
       fs.readFile(path.join(root, "assets", "control-center.js"), "utf8"),
       fs.readFile(path.join(root, "assets", "renderer-inject.js"), "utf8"),
+      loadAppearancePresets(),
     ]).catch((error) => {
       staticPayloadAssets = null;
       throw error;
     });
   }
-  const [css, controlCenter, template] = await staticPayloadAssets;
-  return { css, controlCenter, template, cacheHit };
+  const [css, controlCenter, template, appearancePresets] = await staticPayloadAssets;
+  return { css, controlCenter, template, appearancePresets, cacheHit };
 }
 
 function invalidateStaticPayloadAssets() {
   staticPayloadAssets = null;
 }
 
-async function loadPayload(themeDir) {
+export async function loadPayload(themeDir, preferenceOptions = {}) {
   const startedAt = performance.now();
   const [staticAssets, loaded] = await Promise.all([
     loadStaticPayloadAssets(),
-    loadTheme(themeDir),
+    loadTheme(themeDir, preferenceOptions),
   ]);
-  const { css, controlCenter, template } = staticAssets;
-  const { art, extension, safeCss, safeCssStatus, theme } = loaded;
-  const combinedCss = safeCss ? `${css}\n${safeCss}\n` : css;
+  const { css, controlCenter, template, appearancePresets } = staticAssets;
+  const { art, extension, safeCssRuntime, safeCssStatus, theme } = loaded;
+  const combinedCss = safeCssRuntime ? `${css}\n${safeCssRuntime}\n` : css;
+  if (safeCssRuntime) theme.communityCssOffset = css.length + 1;
   const styleRevision = createHash("sha256").update(combinedCss).digest("hex").slice(0, 20);
   const artMetadata = readImageMetadata(art, extension);
   if (!artMetadata) {
@@ -798,27 +843,56 @@ async function loadPayload(themeDir) {
     .update(SKIN_VERSION)
     .update(combinedCss)
     .update(rendererSource)
+    .update(JSON.stringify(appearancePresets))
     .update(JSON.stringify(theme))
     .digest("hex")
     .slice(0, 20);
+  // Every replacement value must be supplied as a function. A plain string
+  // replacement would still interpret `$$`, `$&`, `` $` `` and `$'` inside the
+  // JSON, so a theme name that legitimately contains `$` could silently corrupt
+  // or truncate the payload. Function replacements are inserted verbatim.
   const payload = rendererSource
-    .replace("__DREAM_SKIN_CSS_JSON__", JSON.stringify(combinedCss))
-    .replace("__DREAM_SKIN_ART_JSON__", JSON.stringify(artDataUrl))
-    .replace("__DREAM_SKIN_THEME_JSON__", JSON.stringify(theme))
-    .replace("__DREAM_SKIN_VERSION_JSON__", JSON.stringify(SKIN_VERSION))
-    .replace("__DREAM_SKIN_STYLE_REVISION_JSON__", JSON.stringify(styleRevision))
-    .replace("__DREAM_SKIN_PAYLOAD_REVISION_JSON__", JSON.stringify(revision));
+    .replace("__DREAM_SKIN_CSS_JSON__", () => JSON.stringify(combinedCss))
+    .replace("__DREAM_SKIN_ART_JSON__", () => JSON.stringify(artDataUrl))
+    .replace("__DREAM_SKIN_THEME_JSON__", () => JSON.stringify(theme))
+    .replace("__DREAM_SKIN_VERSION_JSON__", () => JSON.stringify(SKIN_VERSION))
+    .replace("__DREAM_SKIN_APPEARANCE_PRESETS_JSON__", () => JSON.stringify(appearancePresets))
+    .replace("__DREAM_SKIN_STYLE_REVISION_JSON__", () => JSON.stringify(styleRevision))
+    .replace("__DREAM_SKIN_PAYLOAD_REVISION_JSON__", () => JSON.stringify(revision));
+  assertPayloadIntegrity(payload);
   return {
     imageBytes: art.length,
     payload,
     revision,
     safeCssStatus,
+    preferences: loaded.preferences,
     theme,
     timings: {
       buildMs: Number((performance.now() - startedAt).toFixed(3)),
       staticCacheHit: staticAssets.cacheHit,
     },
   };
+}
+
+// Fail closed before a payload can reach the renderer. Theme display fields are
+// attacker-influenced text, so template substitution is verified structurally
+// instead of trusting any single sanitiser:
+//   1. no placeholder token may survive substitution;
+//   2. the payload must still parse as the standalone expression that
+//      Runtime.evaluate would receive.
+// The second assertion is deliberately generic: it catches any corruption of
+// the template, not only the `$` replacement patterns that motivated it.
+// `new Script` compiles without running the payload, so nothing executes here.
+export function assertPayloadIntegrity(payload) {
+  if (/__DREAM_SKIN_[A-Z0-9_]+_JSON__/.test(payload)) {
+    throw new Error("Payload placeholders were not fully replaced");
+  }
+  try {
+    new Script(payload, { filename: "dream-skin-payload.js" });
+  } catch (error) {
+    throw new Error(`Payload is not a parsable renderer script: ${error.message}`);
+  }
+  return true;
 }
 
 async function applyToSession(session, payload) {
@@ -836,12 +910,17 @@ function operationUiExpression(action, token, state = "loading", message = "") {
     const config = ${JSON.stringify(config)};
     const hostId = ${JSON.stringify(OPERATION_UI_HOST_ID)};
     const registryKey = ${JSON.stringify(OPERATION_UI_REGISTRY_KEY)};
+    const closedKey = registryKey + "_closed";
     const css = ${JSON.stringify(OPERATION_UI_CSS)};
     const revealDelayMs = 16;
     const minimumLoadingMs = 700;
     const stateTtl = (value) => value === "loading" ? 180000
       : value === "success" ? 1800 : value === "cancelled" ? 2400 : 6000;
     const issuedAt = (value) => Number(String(value).split(":")[1]) || 0;
+    const closeToken = () => {
+      const closed = window[closedKey] || [];
+      window[closedKey] = [...closed.filter((token) => token !== config.token), config.token].slice(-8);
+    };
     const positionInMainArea = (host) => {
       const main = document.querySelector(${selectorLiteral("shell-main")}) ||
         document.querySelector('[role="main"]') || document.documentElement;
@@ -859,7 +938,7 @@ function operationUiExpression(action, token, state = "loading", message = "") {
     const removeHost = (expectedToken, force = false) => {
       const host = document.getElementById(hostId);
       const registry = window[registryKey];
-      if (!force && host?.dataset.operationToken !== expectedToken) return false;
+      if (!force && host && host.dataset.operationToken !== expectedToken) return false;
       if (!force && registry?.token && registry.token !== expectedToken) return false;
       clearTimer(registry?.showTimer);
       clearTimer(registry?.expiryTimer);
@@ -870,17 +949,23 @@ function operationUiExpression(action, token, state = "loading", message = "") {
     };
     if (config.action === "clear") {
       removeHost("", true);
+      delete window[closedKey];
       return { visible: false, cleared: true };
     }
     if (config.action === "hide") {
+      closeToken();
       return { visible: false, removed: removeHost(config.token) };
     }
     let host = document.getElementById(hostId);
+    if (config.state === "loading" && window[closedKey]?.includes(config.token)) {
+      return { visible: host?.dataset.operationToken === config.token, stale: true };
+    }
     if (config.action === "show") {
       const currentIssuedAt = Number(host?.dataset.operationIssuedAt || 0);
       if (host?.dataset.operationToken !== config.token && currentIssuedAt > issuedAt(config.token)) {
         return { visible: false, stale: true };
       }
+      if (config.state !== "loading") closeToken();
       removeHost("", true);
       host = document.createElement("div");
       host.id = hostId;
@@ -928,6 +1013,7 @@ function operationUiExpression(action, token, state = "loading", message = "") {
     if (!host || host.dataset.operationToken !== config.token) {
       return { visible: false, stale: true };
     }
+    if (config.state !== "loading") closeToken();
     const registry = window[registryKey];
     clearTimer(registry?.terminalTimer);
     clearTimer(registry?.expiryTimer);
@@ -1036,6 +1122,11 @@ async function verifyRemovedSession(session) {
   })()`);
 }
 
+export async function cleanupExcludedSurface(session) {
+  if (!await removeFromSession(session)) return false;
+  return verifyRemovedSession(session);
+}
+
 export async function inspectNativeWindow(session) {
   try {
     const response = await session.send(
@@ -1049,110 +1140,8 @@ export async function inspectNativeWindow(session) {
   }
 }
 
-async function verifySession(session, expectedThemeId = null, expectedRevision = null) {
-  const renderer = await session.evaluate(`(() => {
-    const box = (node) => {
-      if (!node) return null;
-      const r = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      return {
-        x: Math.round(r.x), y: Math.round(r.y),
-        width: Math.round(r.width), height: Math.round(r.height),
-        visible: r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden',
-      };
-    };
-    const homeIndicator = document.querySelector(${selectorLiteral("home-icon")});
-    const homeSignal = homeIndicator ?? document.querySelector(${selectorLiteral("game-source")}) ??
-      document.querySelector(${selectorLiteral("home-suggestions")});
-    const homeRoute = homeSignal?.closest('[role="main"]') ?? null;
-    const home = document.querySelector(${selectorLiteral("home-route")});
-    const suggestions = home?.querySelector(${selectorLiteral("home-suggestions")}) ?? null;
-    const cardButtons = suggestions ? [...suggestions.querySelectorAll('button')] : [];
-    const cardBoxes = cardButtons.map(box);
-    const visibleCards = cardBoxes.filter((item) => item?.visible);
-    const suggestionLabels = cardButtons.flatMap((button) => {
-      const expectedColor = getComputedStyle(button).color;
-      return [...button.querySelectorAll('*')]
-        .filter((node) => [...node.childNodes].some((child) =>
-          child.nodeType === 3 && child.textContent.trim()))
-        .map((node) => ({
-          ...box(node),
-          text: node.textContent.trim().slice(0, 80),
-          color: getComputedStyle(node).color,
-          expectedColor,
-        }));
-    });
-    const visibleSuggestionLabels = suggestionLabels.filter((item) => item?.visible);
-    const suggestionLabelColorsMatch = visibleSuggestionLabels.every((item) =>
-      item.color === item.expectedColor);
-    // Codex 26.721+ moved the real home content out of home.firstElementChild's
-    // descendant chain: that wrapper now only holds the (usually empty) native
-    // .home-banners slot, and the actual content became its sibling instead
-    // (see #244). Prefer a sibling of the banner-holding wrapper when present;
-    // fall back to the pre-26.721 first-child chain (deepest visible node)
-    // otherwise, so older Codex builds keep working unchanged.
-    const homeChildren = home?.children ? Array.from(home.children) : [];
-    const bannerHolder = homeChildren.find((el) => el.querySelector(${selectorLiteral("home-banners")}));
-    const siblingCandidates = homeChildren.filter((el) => el !== bannerHolder).map(box);
-    const heroChain = [];
-    for (let node = home?.firstElementChild ?? null; node && heroChain.length < 3;
-      node = node.firstElementChild) heroChain.push(node);
-    const boxableChain = heroChain.filter((node) => typeof node?.getBoundingClientRect === "function");
-    const chainCandidates = boxableChain.map(box);
-    const hero = siblingCandidates.find((item) => item?.visible && item.width >= 280 && item.height >= 120)
-      ?? chainCandidates.findLast((item) => item?.visible)
-      ?? siblingCandidates.find((item) => item?.visible)
-      ?? box(boxableChain[boxableChain.length - 1]);
-    const projectButton = box(home?.querySelector(${selectorLiteral("project-selector")} + " > button"));
-    const shell = box(document.querySelector(${selectorLiteral("shell-main")}));
-    const composer = box(document.querySelector(${selectorLiteral("composer-chrome")}));
-    const sidebar = box(document.querySelector(${selectorLiteral("left-panel")}));
-    const settingsBoxes = [
-      box(document.querySelector(${selectorLiteral("appearance-radio")})),
-      box(document.querySelector(${stableTestidLiteral("theme-preview")})),
-    ];
-    const settings = settingsBoxes.find((item) => item?.visible) ??
-      settingsBoxes.find(Boolean) ?? null;
-    const runtime = window.__CODEX_DREAM_SKIN_STATE__;
-    const adopted = runtime?.styleMode === 'adopted' &&
-      [...document.adoptedStyleSheets].includes(runtime.styleSheet);
-    const fallback = runtime?.styleMode === 'style' &&
-      document.getElementById('codex-dream-skin-style') === runtime.styleNode;
-    const result = {
-      installed: document.documentElement.getAttribute('data-dream-skin') === 'active' ||
-        (runtime?.legacyVisual === true &&
-          document.documentElement.classList.contains('codex-dream-skin')),
-      documentVisibility: document.visibilityState,
-      version: runtime?.version ?? null,
-      themeId: runtime?.themeId ?? null,
-      revision: runtime?.revision ?? null,
-      styleMode: runtime?.styleMode ?? null,
-      stylePresent: Boolean(adopted || fallback),
-      scope: runtime?.scope ?? null,
-      legacyVisual: runtime?.legacyVisual === true,
-      businessClassPollution: [...document.querySelectorAll('[class]')].filter((node) =>
-        [...node.classList].some((name) => /^(?:dream-|codex-dream-skin(?:-|$))/.test(name))
-      ).length,
-      homeRoute: Boolean(homeRoute),
-      homePresent: Boolean(home),
-      hero,
-      cards: cardBoxes,
-      visibleCardCount: visibleCards.length,
-      suggestionLabels,
-      suggestionLabelColorsMatch,
-      projectButton,
-      shell,
-      composer,
-      sidebar,
-      settings,
-      viewport: { width: innerWidth, height: innerHeight },
-      documentOverflow: {
-        x: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        y: document.documentElement.scrollHeight > document.documentElement.clientHeight,
-      },
-    };
-    return result;
-  })()`);
+export async function verifySession(session, expectedThemeId = null, expectedRevision = null) {
+  const renderer = await session.evaluate(READINESS_EXPRESSION);
   const nativeWindow = await inspectNativeWindow(session);
   return assessRendererVerification(renderer, nativeWindow, {
     skinVersion: SKIN_VERSION,
@@ -1161,14 +1150,31 @@ async function verifySession(session, expectedThemeId = null, expectedRevision =
   });
 }
 
-async function waitForVerifiedSession(session, timeoutMs, expectedThemeId = null, expectedRevision = null) {
+export async function waitForVerifiedSession(
+  session,
+  timeoutMs,
+  expectedThemeId = null,
+  expectedRevision = null,
+  retryDelayMs = 500,
+) {
   const deadline = Date.now() + timeoutMs;
+  const retryDelay = Number.isFinite(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : 500;
   let lastResult;
+  let lastError;
   while (Date.now() < deadline) {
-    lastResult = await verifySession(session, expectedThemeId, expectedRevision);
-    if (lastResult.pass) return lastResult;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      lastResult = await verifySession(session, expectedThemeId, expectedRevision);
+      lastError = null;
+      if (lastResult.pass) return lastResult;
+    } catch (error) {
+      // Renderer navigations can invalidate Runtime.evaluate while Codex is
+      // swapping documents. Treat that as a transient sample until the same
+      // bounded verification deadline expires, matching the Windows injector.
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelay));
   }
+  if (!lastResult && lastError) throw lastError;
   return lastResult;
 }
 
@@ -1212,13 +1218,13 @@ async function runFinishOperation(options) {
   const connected = await connectCodexTargets(options.port, options.timeoutMs);
   let shown = false;
   try {
-    const results = await Promise.all(connected.map(({ session }) => presentOperationUi(
-      session,
-      options.operationToken,
-      options.operationUiState,
-      options.operationMessage,
-      Math.max(250, Math.floor(options.timeoutMs / 2)),
-    )));
+    const results = await Promise.all(connected.map(({ session }) =>
+      options.operationUiState === "success"
+        ? bestEffortOperationUi(session, "hide", options.operationToken, "loading", "",
+          Math.max(250, Math.floor(options.timeoutMs / 2)))
+        : presentOperationUi(session, options.operationToken, options.operationUiState,
+          options.operationMessage, Math.max(250, Math.floor(options.timeoutMs / 2))),
+    ));
     shown = results.some(Boolean);
   } finally {
     for (const { session } of connected) session.close();
@@ -1296,16 +1302,13 @@ async function runOneShot(options) {
           loaded?.theme.id ?? null,
           loaded?.revision ?? null,
         );
-      results.push({ targetId: target.id, title: target.title, url: target.url, probe, result });
+      results.push({ targetId: target.id, markers: probe?.markers, result });
       if (operationToken) {
         const passed = options.mode === "remove" ? result === true : result?.pass;
-        await presentOperationUi(
-          session,
-          operationToken,
-          passed ? "success" : "error",
-          passed
-            ? options.mode === "remove" ? "皮肤已暂停" : `已应用「${loaded.theme.name}」`
-            : options.mode === "remove" ? "暂停校验失败" : "显示校验失败",
+        if (passed) await bestEffortOperationUi(session, "hide", operationToken, "loading", "");
+        else await presentOperationUi(
+          session, operationToken, "error",
+          options.mode === "remove" ? "暂停校验失败" : "显示校验失败",
         );
       }
 
@@ -1327,9 +1330,7 @@ async function runOneShot(options) {
       }
       results.push({
         targetId: target.id,
-        title: target.title,
-        url: target.url,
-        probe,
+        markers: probe?.markers,
         error: error.message,
         result: null,
       });
@@ -1342,6 +1343,54 @@ async function runOneShot(options) {
   const failed = results.length === 0 || results.some((item) =>
     item.error || (options.mode === "remove" ? item.result !== true : !item.result?.pass));
   if (failed) process.exitCode = 2;
+}
+
+/**
+ * Backoff for the watcher's CDP target-discovery loop.
+ *
+ * The ceiling used to be a flat 500ms, so once Codex exited the watcher kept
+ * polling a dead endpoint about twice a second for as long as it stayed
+ * loaded, writing `fetch failed` to the error log every 2s. Users reported the
+ * machine becoming noticeably sluggish with no Codex running at all (#218).
+ *
+ * Simply stopping the watcher would be worse: a brief navigation, reload, or
+ * renderer restart also fails discovery, and the watcher is what repaints the
+ * skin afterwards — killing it is how live theme switching breaks (#200). So
+ * the fast ramp is preserved for short outages and the ceiling escalates only
+ * once the endpoint has been continuously unreachable, which is the shape of a
+ * closed Codex rather than a reloading one.
+ */
+export const DISCOVERY_BACKOFF = {
+  initialMs: 100,
+  factor: 1.6,
+  /** Ceiling while an outage still looks like a reload. */
+  ceilingMs: 500,
+  /** After this much continuous failure, treat Codex as gone. */
+  idleAfterMs: 10_000,
+  idleCeilingMs: 5_000,
+  /** And after this much, stop paying for polling almost entirely. */
+  dormantAfterMs: 60_000,
+  dormantCeilingMs: 30_000,
+};
+
+export function nextDiscoveryDelayMs(currentDelayMs, outageMs, config = DISCOVERY_BACKOFF) {
+  const ceiling = outageMs >= config.dormantAfterMs
+    ? config.dormantCeilingMs
+    : outageMs >= config.idleAfterMs
+      ? config.idleCeilingMs
+      : config.ceilingMs;
+  const base = Number.isFinite(currentDelayMs) && currentDelayMs > 0
+    ? currentDelayMs
+    : config.initialMs;
+  return Math.min(ceiling, Math.round(base * config.factor));
+}
+
+/**
+ * Log cadence follows the backoff instead of a fixed 2s, so a watcher left
+ * running overnight against a closed Codex cannot fill `injector-error.log`.
+ */
+export function discoveryLogIntervalMs(delayMs, config = DISCOVERY_BACKOFF) {
+  return Math.max(2000, Math.min(delayMs * 4, config.dormantCeilingMs * 2));
 }
 
 export function earlyPayloadFor(payload, revision) {
@@ -1363,11 +1412,16 @@ export function earlyPayloadFor(payload, revision) {
       const shell = document.querySelector(${selectorLiteral("shell-main")});
       const sidebar = document.querySelector(${selectorLiteral("left-panel")});
       const main = document.querySelector(${selectorLiteral("home-route")});
-      const settings = document.querySelector(${selectorLiteral("appearance-radio")}) ||
+      const settings = document.querySelector(${selectorLiteral("settings-panel")}) ||
+        document.querySelector(${selectorLiteral("appearance-radio")}) ||
         document.querySelector(${stableTestidLiteral("theme-preview")});
-      const mainWindow = globalThis.location?.href === "app://-/index.html" &&
-        document.title === "Codex" && Boolean(document.querySelector("#root"));
-      return Boolean((shell && sidebar) || settings || main || mainWindow);
+      const genericMain = document.querySelector('main, [role="main"]');
+      const genericInput = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+      const branded = Boolean(document.querySelector(
+        ${stableTestidLiteral("app-shell-header-context-menu-surface")},
+      ));
+      return Boolean((shell && sidebar) || settings || main ||
+        (genericMain && genericInput && branded));
     };
     const install = () => {
       if (window[generationKey] !== generation) { stop(); return true; }
@@ -1395,8 +1449,9 @@ function watchPayloadSources(themeDir, onDirty) {
         const name = filename ? String(filename) : "";
         const staticChanged = directory === assetsRoot &&
           (!name || name === "dream-skin.css" || name === "control-center.js" ||
-            name === "renderer-inject.js");
+            name === "renderer-inject.js" || name === "appearance-presets.json");
         if (kind === "static" && !staticChanged) return;
+        if (kind === "preferences" && name && name !== "theme-preferences.json") return;
         onDirty({ staticChanged });
       });
       watcher.on("error", (error) => {
@@ -1408,6 +1463,7 @@ function watchPayloadSources(themeDir, onDirty) {
     }
   };
   add(themeRoot, "theme");
+  add(path.dirname(themePreferencesPath("darwin")), "preferences");
   if (themeRoot !== assetsRoot) add(assetsRoot, "static");
   return () => watchers.forEach((watcher) => watcher.close());
 }
@@ -1458,13 +1514,16 @@ async function watchOperationState(statePath, onState) {
   const basename = path.basename(statePath);
   let watcher = null;
   let readTimer = null;
+  let auditTimer = null;
   let readChain = Promise.resolve();
   let closed = false;
   let lastSnapshotKey = "";
 
   const readLatest = async () => {
+    if (closed) return;
     try {
       const operation = await readOperationState(statePath);
+      if (closed) return;
       if (!/^\d{1,12}:\d{13}:\d{1,8}$/.test(operation.token)) return;
       const snapshotKey = `${operation.token}:${operation.status}:${operation.updatedAt}`;
       if (snapshotKey === lastSnapshotKey) return;
@@ -1500,10 +1559,13 @@ async function watchOperationState(statePath, onState) {
 
   readChain = readChain.then(readLatest);
   await readChain;
+  auditTimer = setInterval(scheduleRead, 1000);
+  auditTimer.unref?.();
 
   return () => {
     closed = true;
     if (readTimer) clearTimeout(readTimer);
+    if (auditTimer) clearInterval(auditTimer);
     watcher?.close();
   };
 }
@@ -1515,16 +1577,31 @@ async function runWatch(options) {
   let stopping = false;
   let reloadTimer = null;
   let reloadChain = Promise.resolve();
-  let discoveryDelayMs = 100;
+  let refreshGeneration = 0;
+  let lastPreferenceAuditAt = 0;
+  let lastPayloadAuditAt = 0;
+  let discoveryDelayMs = DISCOVERY_BACKOFF.initialMs;
   let lastListErrorAt = 0;
+  let discoveryOutageSince = 0;
   let operationSignalChain = Promise.resolve();
   let activeOperation = null;
+  let latestOperation = null;
   let pauseRecovery = null;
   let controlOnly = false;
   let mutationEpoch = 0;
   let activeTargetSetups = 0;
   const targetSetupWaiters = new Set();
   let wakeControlWait = null;
+  const settleExternalProgress = async (record) => {
+    const terminal = latestOperation?.token === record.operationToken ? latestOperation : null;
+    if (terminal?.status === "failed" || terminal?.status === "cancelled") {
+      await presentOperationUi(record.session, record.operationToken,
+        terminal.status === "failed" ? "error" : "cancelled",
+        terminal.message || "操作已完成");
+    } else {
+      await bestEffortOperationUi(record.session, "hide", record.operationToken, "loading", "");
+    }
+  };
   const wakeControlLoop = () => {
     const wake = wakeControlWait;
     wakeControlWait = null;
@@ -1651,15 +1728,16 @@ async function runWatch(options) {
     wakeControlLoop();
   };
 
-  const refreshPayload = async () => {
+  const refreshPayload = async (generation = refreshGeneration, originatingOperation = activeOperation) => {
     const refreshEpoch = mutationEpoch;
+    const superseded = () => !activeOperation && generation !== refreshGeneration;
     let next;
     try {
       next = await loadPayload(options.themeDir);
     } catch (error) {
       await Promise.all([...sessions.values()].map(async (record) => {
         if (record.session.closed) return;
-        const externalOperation = activeOperation;
+        const externalOperation = activeOperation ?? originatingOperation;
         const operationToken = externalOperation?.token ?? nextOperationToken();
         record.operationToken = operationToken;
         record.operationExternal = Boolean(externalOperation);
@@ -1672,7 +1750,9 @@ async function runWatch(options) {
       }));
       throw error;
     }
-    if (next.revision === current.revision) return;
+    if (superseded()) return;
+    if (next.revision === current.revision && ![...sessions.values()].some((record) =>
+      !record.session.closed && record.appliedRevision !== next.revision)) return;
     current = next;
     if (controlOnly || mutationEpoch !== refreshEpoch) {
       console.log(`[dream-skin] staged theme ${current.theme.id} while skin is paused`);
@@ -1681,7 +1761,9 @@ async function runWatch(options) {
     for (const record of sessions.values()) {
       const { session } = record;
       if (session.closed) continue;
-      const externalOperation = activeOperation;
+      if (superseded()) break;
+      if (record.appliedRevision === next.revision) continue;
+      const externalOperation = activeOperation ?? originatingOperation;
       const operationToken = externalOperation?.token ?? nextOperationToken();
       record.operationToken = operationToken;
       record.operationExternal = Boolean(externalOperation);
@@ -1689,32 +1771,39 @@ async function runWatch(options) {
         await presentOperationUi(
           session, operationToken, "loading", `正在应用「${current.theme.name}」…`,
         );
-        if (controlOnly || mutationEpoch !== refreshEpoch) continue;
+        if (controlOnly || mutationEpoch !== refreshEpoch || superseded()) continue;
         const nextIdentifier = await registerEarlyForRecord(
-          record, current.payload, current.revision,
+          record, next.payload, next.revision,
         );
-        if (controlOnly || mutationEpoch !== refreshEpoch) {
+        if (controlOnly || mutationEpoch !== refreshEpoch || superseded()) {
           await removeEarlyIdentifier(record, nextIdentifier);
           continue;
         }
         if (record.earlyScriptId) {
           await removeEarlyIdentifier(record, record.earlyScriptId);
         }
+        if (controlOnly || mutationEpoch !== refreshEpoch || superseded()) {
+          await removeEarlyIdentifier(record, nextIdentifier);
+          continue;
+        }
         record.earlyScriptId = nextIdentifier;
         record.needsLoadFallback = !nextIdentifier;
-        await applyToSession(session, current.payload);
-        if (controlOnly || mutationEpoch !== refreshEpoch) continue;
+        await applyToSession(session, next.payload);
+        if (controlOnly || mutationEpoch !== refreshEpoch || superseded()) continue;
         const verification = await waitForVerifiedSession(
           session,
           Math.min(options.timeoutMs, 8000),
-          current.theme.id,
-          current.revision,
+          next.theme.id,
+          next.revision,
         );
         if (!verification?.pass) throw new Error("Theme refresh verification failed");
+        if (controlOnly || mutationEpoch !== refreshEpoch || superseded()) continue;
+        record.appliedRevision = next.revision;
         if (!externalOperation) {
           await presentOperationUi(session, operationToken, "success", `已应用「${current.theme.name}」`);
         }
       } catch (error) {
+        record.appliedRevision = null;
         record.needsLoadFallback = true;
         if (!externalOperation) {
           await presentOperationUi(session, operationToken, "error", "主题切换失败，未确认应用");
@@ -1722,15 +1811,21 @@ async function runWatch(options) {
         console.error(`[dream-skin] theme refresh failed: ${error.message}`);
       }
     }
-    console.log(`[dream-skin] refreshed theme ${current.theme.id} (${current.timings.buildMs}ms)`);
+    const verified = sessions.size > 0 && [...sessions.values()].every((record) =>
+      !record.session.closed && record.appliedRevision === next.revision);
+    console.log(verified
+      ? `[dream-skin] refreshed verified theme ${next.theme.id} (${next.timings.buildMs}ms)`
+      : `[dream-skin] staged theme ${next.theme.id}; renderer verification pending`);
   };
 
   const queuePayloadRefresh = ({ staticChanged = false } = {}) => {
+    const generation = ++refreshGeneration;
+    const originatingOperation = activeOperation;
     if (staticChanged) invalidateStaticPayloadAssets();
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => {
       reloadTimer = null;
-      reloadChain = reloadChain.then(refreshPayload).catch((error) => {
+      reloadChain = reloadChain.then(() => refreshPayload(generation, originatingOperation)).catch((error) => {
         console.error(`[dream-skin] theme reload failed: ${error.message}`);
       });
     }, 45);
@@ -1738,6 +1833,7 @@ async function runWatch(options) {
   const closePayloadWatchers = watchPayloadSources(options.themeDir, queuePayloadRefresh);
   const closeOperationWatcher = await watchOperationState(options.operationState, (operation) => {
     operationSignalChain = operationSignalChain.then(async () => {
+      latestOperation = operation;
       const previousOperation = activeOperation?.token === operation.token ? activeOperation : null;
       const busy = isFreshBusyOperation(operation);
       if (pauseRecovery && pauseRecovery.token !== operation.token) pauseRecovery = null;
@@ -1769,11 +1865,19 @@ async function runWatch(options) {
           );
           return;
         }
-        if (record.operationToken !== operation.token) return;
         const state = operation.status === "failed" ? "error"
           : operation.status === "cancelled" ? "cancelled"
             : operation.status === "success" || operation.status === "paused" ? "success" : null;
         if (!state) return;
+        if (state === "success") {
+          await bestEffortOperationUi(record.session, "hide", operation.token, "loading", "");
+          return;
+        }
+        if (record.operationToken !== operation.token) {
+          await bestEffortOperationUi(record.session, "update", operation.token, state,
+            operation.message || (state === "error" ? "操作失败，请重试" : "操作已完成"));
+          return;
+        }
         await presentOperationUi(
           record.session,
           operation.token,
@@ -1829,17 +1933,39 @@ async function runWatch(options) {
         await waitForControlOperation();
         continue;
       }
+      if (Date.now() - lastPreferenceAuditAt >= 1000) {
+        lastPreferenceAuditAt = Date.now();
+        const preferences = await readThemePreferences(current.theme.id, {
+          preferencesPath: themePreferencesPath("darwin"),
+        });
+        const auditDue = Date.now() - lastPayloadAuditAt >= 30000;
+        if (auditDue || JSON.stringify(preferences) !== JSON.stringify(current.preferences)
+          || [...sessions.values()].some((record) => !record.session.closed && record.appliedRevision !== current.revision)) {
+          if (auditDue) {
+            lastPayloadAuditAt = Date.now();
+            invalidateStaticPayloadAssets();
+          }
+          reloadChain = reloadChain.then(() => refreshPayload()).catch((error) => {
+            console.error(`[dream-skin] theme audit failed: ${error.message}`);
+          });
+          await reloadChain;
+        }
+      }
       let targets = [];
       try {
         targets = await listAppTargets(options.port);
-        discoveryDelayMs = 100;
+        discoveryDelayMs = DISCOVERY_BACKOFF.initialMs;
+        discoveryOutageSince = 0;
       } catch (error) {
-        if (Date.now() - lastListErrorAt >= 2000) {
+        const now = Date.now();
+        if (!discoveryOutageSince) discoveryOutageSince = now;
+        const outageMs = now - discoveryOutageSince;
+        if (now - lastListErrorAt >= discoveryLogIntervalMs(discoveryDelayMs)) {
           console.error(`[dream-skin] ${new Date().toISOString()} ${error.message}`);
-          lastListErrorAt = Date.now();
+          lastListErrorAt = now;
         }
         await new Promise((resolve) => setTimeout(resolve, discoveryDelayMs));
-        discoveryDelayMs = Math.min(500, Math.round(discoveryDelayMs * 1.6));
+        discoveryDelayMs = nextDiscoveryDelayMs(discoveryDelayMs, outageMs);
         continue;
       }
 
@@ -1880,6 +2006,7 @@ async function runWatch(options) {
             needsLoadFallback: false,
             operationToken: null,
             operationExternal: false,
+            appliedRevision: null,
           };
           connectionEpoch = mutationEpoch;
           sessions.set(target.id, record);
@@ -1912,12 +2039,16 @@ async function runWatch(options) {
           const probe = await waitForCodexProbe(session);
           if (!probe?.codex) {
             await removeEarly(record);
+            if (probe?.excludedPetSurface && !await cleanupExcludedSurface(session)) {
+              throw new Error("Excluded Pet surface cleanup did not verify");
+            }
             session.close();
             sessions.delete(target.id);
-            if (!rejected.has(target.id)) {
+            if (!probe?.excludedPetSurface && !rejected.has(target.id)) {
               console.error(`[dream-skin] rejected non-ChatGPT app target ${target.id}`);
               rejected.add(target.id);
             }
+            if (probe?.excludedPetSurface) rejected.delete(target.id);
             continue;
           }
           rejected.delete(target.id);
@@ -1968,7 +2099,8 @@ async function runWatch(options) {
             current.theme.id,
             current.revision,
           );
-          if (!verification?.pass) throw new Error("Initial theme verification failed");
+          if (!verification?.pass || verification.revision !== current.revision) throw new Error("Initial theme verification failed");
+          record.appliedRevision = current.revision;
           if (recoveryOperation && !activeOperation
             && pauseRecovery?.token === recoveryOperation.token) {
             await presentOperationUi(
@@ -1983,8 +2115,10 @@ async function runWatch(options) {
             await presentOperationUi(
               session, record.operationToken, "success", `已应用「${current.theme.name}」`,
             );
+          } else if (activeOperation?.token !== record.operationToken) {
+            await settleExternalProgress(record);
           }
-          console.log(`[dream-skin] injected verified ChatGPT target ${target.id} (${target.title || target.url})`);
+          console.log(`[dream-skin] injected verified ChatGPT target ${target.id}`);
         } catch (error) {
           const recoveryStillCurrent = recoveryOperation && !activeOperation
             && pauseRecovery?.token === recoveryOperation.token;
@@ -2002,6 +2136,8 @@ async function runWatch(options) {
               await presentOperationUi(
                 session, record.operationToken, "error", "应用失败，未通过显示校验",
               );
+            } else {
+              await settleExternalProgress(record);
             }
           }
           if (record) await removeEarly(record);
@@ -2041,14 +2177,512 @@ async function runOneShotAndExit(options) {
   process.exit(process.exitCode ?? 0);
 }
 
+export const APPEARANCE_LINE_LIMIT = 16 * 1024;
+const APPEARANCE_CSS_LINE_LIMIT = 280 * 1024;
+const APPEARANCE_FAILURE = "The appearance editor disconnected. Reopen it and try again.";
+const SAFE_CSS_PART_SET = new Set(SAFE_CSS_PARTS);
+
+function appearanceObject(value, allowed, required = allowed) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some((key) => !allowed.includes(key))
+    || required.some((key) => !Object.hasOwn(value, key))) throw new Error(APPEARANCE_FAILURE);
+}
+
+export function validateAppearanceEntry(entry) {
+  appearanceObject(entry, ["transparency", "surfaceTransparency", "transparencyEnabled", "followTheme",
+    "appearanceOverrides", "appearancePreset", "appearancePresetEditable"], []);
+  validateThemePreferences({ schemaVersion: 1, themes: Object.keys(entry).length ? { editor: entry } : {} });
+  return entry;
+}
+
+function validateAppearanceInput(value, kind) {
+  if (kind === "initial") {
+    appearanceObject(value, ["themeID", "entry", "language", "controlMode"], ["themeID", "entry", "language"]);
+    if (value.controlMode !== undefined && value.controlMode !== "native") throw new Error(APPEARANCE_FAILURE);
+    if (typeof value.themeID !== "string" || !value.themeID.length || value.themeID.length > 256
+      || /[\p{Cc}\p{Cf}]/u.test(value.themeID) || !["en", "zh"].includes(value.language)) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    validateAppearanceEntry(value.entry);
+  } else if (kind === "control") {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || !Number.isSafeInteger(value.id) || value.id < 1) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    if (value.kind === "preview" || value.kind === "save") {
+      appearanceObject(value, ["kind", "id", "entry"]);
+      validateAppearanceEntry(value.entry);
+    } else if (value.kind === "preview-css") {
+      appearanceObject(value, ["kind", "id", "css"]);
+      if (typeof value.css !== "string" || Buffer.byteLength(value.css, "utf8") > 256 * 1024) {
+        throw new Error(APPEARANCE_FAILURE);
+      }
+    } else if (value.kind === "pick") {
+      appearanceObject(value, ["kind", "id", "active"]);
+      if (typeof value.active !== "boolean") throw new Error(APPEARANCE_FAILURE);
+    } else if (value.kind === "highlight") {
+      appearanceObject(value, ["kind", "id", "part"]);
+      if (value.part !== null && (typeof value.part !== "string" || !SAFE_CSS_PART_SET.has(value.part))) {
+        throw new Error(APPEARANCE_FAILURE);
+      }
+    } else {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+  } else {
+    appearanceObject(value, ["kind", "saved", "message"], ["kind", "saved"]);
+    if (value.kind !== "save-result" || typeof value.saved !== "boolean"
+      || (Object.hasOwn(value, "message") && (typeof value.message !== "string"
+        || value.message.length > 240 || /[\p{Cc}\p{Cf}]/u.test(value.message)))) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+  }
+  return value;
+}
+
+export class AppearanceProtocol {
+  constructor(input, output) {
+    this.input = input;
+    this.output = output;
+    this.buffer = Buffer.alloc(0);
+    this.pending = null;
+    this.controller = new AbortController();
+    this.onData = (chunk) => {
+      try {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        let offset = 0;
+        while (offset < bytes.length) {
+          if (!this.pending) throw new Error(APPEARANCE_FAILURE);
+          const newline = bytes.indexOf(10, offset);
+          const end = newline < 0 ? bytes.length : newline;
+          const maxBytes = this.pending.kind === "control" ? APPEARANCE_CSS_LINE_LIMIT : APPEARANCE_LINE_LIMIT;
+          if (this.buffer.length + end - offset > maxBytes) throw new Error(APPEARANCE_FAILURE);
+          this.buffer = Buffer.concat([this.buffer, bytes.subarray(offset, end)]);
+          if (newline < 0) break;
+          const pending = this.pending;
+          if (!pending || !this.buffer.length) throw new Error(APPEARANCE_FAILURE);
+          const value = validateAppearanceInput(JSON.parse(new TextDecoder("utf-8", { fatal: true })
+            .decode(this.buffer)), pending.kind);
+          this.buffer = Buffer.alloc(0);
+          this.pending = null;
+          clearTimeout(pending.timer);
+          pending.resolve(value);
+          offset = newline + 1;
+        }
+      } catch {
+        this.fail();
+      }
+    };
+    this.onEnd = () => this.fail();
+    input.on("data", this.onData);
+    input.on("end", this.onEnd);
+    input.on("error", this.onEnd);
+    output.on("error", this.onEnd);
+  }
+
+  fail() {
+    if (this.controller.signal.aborted) return;
+    this.controller.abort(new Error(APPEARANCE_FAILURE));
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.reject(this.controller.signal.reason);
+      this.pending = null;
+    }
+    this.buffer = Buffer.alloc(0);
+  }
+
+  check() {
+    if (this.controller.signal.aborted) throw this.controller.signal.reason;
+  }
+
+  read(kind, timeoutMs) {
+    this.check();
+    if (this.pending) throw new Error(APPEARANCE_FAILURE);
+    const promise = new Promise((resolve, reject) => {
+      this.pending = { kind, resolve, reject, timer: setTimeout(() => this.fail(), timeoutMs) };
+    });
+    promise.catch(() => {});
+    return promise;
+  }
+
+  async write(value) {
+    this.check();
+    const line = `${JSON.stringify(value)}\n`;
+    if (Buffer.byteLength(line) - 1 > APPEARANCE_LINE_LIMIT) throw new Error(APPEARANCE_FAILURE);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.fail(); reject(new Error(APPEARANCE_FAILURE)); }, 5000);
+      this.output.write(line, (error) => {
+        clearTimeout(timer);
+        if (error) { this.fail(); reject(new Error(APPEARANCE_FAILURE)); }
+        else resolve();
+      });
+    });
+    this.check();
+  }
+
+  dispose() {
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.reject(new Error(APPEARANCE_FAILURE));
+      this.pending = null;
+    }
+    this.input.off("data", this.onData);
+    this.input.off("end", this.onEnd);
+    this.input.off("error", this.onEnd);
+    this.output.off("error", this.onEnd);
+    this.input.pause();
+    this.buffer = Buffer.alloc(0);
+  }
+}
+
+export function appearanceEditorExpression(action, binding, value = null) {
+  return `(${function (action, binding, value) {
+    const state = window.__CODEX_DREAM_SKIN_STATE__;
+    if (action === "open") {
+      if (!state || state.themeId !== binding.themeID || state.revision !== binding.revision
+        || !state.installToken || state.appearanceTransportLease
+        || typeof state.openAppearanceEditor !== "function") return false;
+      if (state.appearanceEditor && (typeof state.appearanceEditor.check !== "function"
+        || state.appearanceEditor.check())) return false;
+      const runtimeToken = state.installToken;
+      if (state.openAppearanceEditor(binding) !== true) return false;
+      const editor = state.appearanceEditor;
+      if (!editor || editor.token !== binding.token || typeof editor.takeMessage !== "function"
+        || typeof editor.resolveSave !== "function" || typeof editor.close !== "function") {
+        if (editor?.token === binding.token && typeof editor.close === "function") editor.close();
+        return false;
+      }
+      let deadline = Date.now() + 3000;
+      let timer;
+      let closed = false;
+      const current = () => !closed && window.__CODEX_DREAM_SKIN_STATE__ === state
+        && state.installToken === runtimeToken && state.themeId === binding.themeID
+        && state.revision === binding.revision && state.appearanceEditor === editor
+        && editor.token === binding.token;
+      const lease = {
+        token: binding.token,
+        close() {
+          if (closed) return;
+          closed = true;
+          clearInterval(timer);
+          if (state.appearanceTransportLease === lease) delete state.appearanceTransportLease;
+          editor.close();
+        },
+        poll() {
+          if (!current()) { lease.close(); return { current: false }; }
+          deadline = Date.now() + 3000;
+          const message = editor.takeMessage();
+          let nodes = 0;
+          const source = JSON.stringify(message, (key, value) => {
+            if (++nodes > 64 || key.length > 64 || (typeof value === "string" && value.length > 256)
+              || (value !== null && typeof value === "object" && (Array.isArray(value) || Object.keys(value).length > 16))
+              || !["object", "string", "number", "boolean"].includes(typeof value)) {
+              throw new Error("Invalid editor message");
+            }
+            return value;
+          });
+          if (new TextEncoder().encode(source).length > 16384) throw new Error("Invalid editor message");
+          return { current: true, message: JSON.parse(source) };
+        },
+        preview(entry) {
+          if (!current() || typeof editor.preview !== "function") { lease.close(); return false; }
+          return editor.preview(entry);
+        },
+        previewCss(runtimeSource) {
+          if (!current() || typeof editor.previewCss !== "function") { lease.close(); return false; }
+          return editor.previewCss(runtimeSource);
+        },
+        pick(active) {
+          if (!current() || typeof editor.setPickMode !== "function") { lease.close(); return false; }
+          return editor.setPickMode(active);
+        },
+        highlight(part) {
+          if (!current() || typeof editor.highlightPart !== "function") { lease.close(); return false; }
+          return editor.highlightPart(part);
+        },
+        resolve(result) {
+          if (!current()) { lease.close(); return false; }
+          editor.resolveSave(result);
+          return true;
+        },
+      };
+      state.appearanceTransportLease = lease;
+      timer = setInterval(() => {
+        if (!current() || Date.now() >= deadline) lease.close();
+      }, 500);
+      return true;
+    }
+    const lease = state?.appearanceTransportLease;
+    if (!lease || lease.token !== binding.token) return action === "close" ? false : { current: false };
+    if (action === "close") { lease.close(); return true; }
+    if (action === "poll") return lease.poll();
+    if (action === "resolve") return lease.resolve(value);
+    if (action === "preview") return lease.preview(value);
+    if (action === "previewCss") return lease.previewCss(value);
+    if (action === "pick") return lease.pick(value);
+    if (action === "highlight") return lease.highlight(value);
+    return false;
+  }.toString()})(${JSON.stringify(action)},${JSON.stringify(binding)},${JSON.stringify(value)})`;
+}
+
+export async function runAppearanceEditor(options, {
+  input = process.stdin, output = process.stdout, signal = null,
+  load = loadPayload, list = listAppTargets, connect = connectTarget,
+  probe = probeSession, verify = verifySession, pollMs = 250,
+} = {}) {
+  const protocol = new AppearanceProtocol(input, output);
+  const sessions = new Set();
+  const stop = () => protocol.fail();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  signal?.addEventListener("abort", stop, { once: true });
+  let session;
+  let binding;
+  let failure = false;
+  let lifetime;
+  try {
+    lifetime = setTimeout(stop, options.timeoutMs);
+    if (signal?.aborted) protocol.fail();
+    const initial = await protocol.read("initial", options.timeoutMs);
+    const loaded = await load(options.themeDir);
+    protocol.check();
+    if (loaded.theme.id !== initial.themeID) throw new Error(APPEARANCE_FAILURE);
+    const targets = await list(options.port);
+    if (new Set(targets.map((target) => target.id)).size !== targets.length) throw new Error(APPEARANCE_FAILURE);
+    const isOccludedNativeVerified = (result) => {
+      if (initial.controlMode !== "native" || !result || result.themeId !== initial.themeID
+        || result.revision !== loaded.revision) return false;
+      const r = result.readiness;
+      if (!r || r.documentPass !== false) return false;
+      const failed = Array.isArray(r.failedChecks) ? r.failedChecks : null;
+      if (!failed || failed.length === 0) return false;
+      return failed.every((check) => check === "documentPass" || check === "windowPass")
+        && r.installedPass === true
+        && r.versionPass === true
+        && r.stylePass === true
+        && r.pollutionPass === true
+        && r.overflowPass === true
+        && r.viewportPass === true
+        && r.structurePass === true
+        && r.payloadPass === true
+        && r.homePass === true
+        && r.fallbackWindowPass === true;
+    };
+    const candidates = [];
+    const settleDeadline = Date.now() + Math.min(options.timeoutMs, pollMs * 8, 2000);
+    while (true) {
+      let transientMismatch = false;
+      candidates.length = 0;
+      for (const target of targets) {
+        protocol.check();
+        let candidate = [...sessions].find((entry) => entry.target?.id === target.id && !entry.closed);
+        try {
+          if (!candidate) {
+            candidate = await connect(target, options.port);
+            sessions.add(candidate);
+          }
+          if (!(await probe(candidate))?.codex) continue;
+          const result = await verify(candidate, initial.themeID, loaded.revision);
+          const revisionMatches = result?.themeId === initial.themeID && result.revision === loaded.revision;
+          const hiddenOnly = result?.readiness?.documentPass === false || result?.documentPass === false;
+          if ((result?.pass === true && revisionMatches) || isOccludedNativeVerified(result)) {
+            candidates.push({ target, session: candidate });
+          } else if (result?.themeId === initial.themeID
+            && ((result.pass === true && result.revision !== loaded.revision)
+              || (result.revision !== loaded.revision && hiddenOnly)
+              || hiddenOnly)) {
+            transientMismatch = true;
+          }
+        } catch {}
+      }
+      if (candidates.length > 0 || !transientMismatch || Date.now() >= settleDeadline) break;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+    protocol.check();
+    if (candidates.length !== 1) throw new Error(APPEARANCE_FAILURE);
+    session = candidates[0].session;
+    for (const candidate of sessions) if (candidate !== session) candidate.close();
+    session.on("Runtime.executionContextsCleared", stop);
+    session.on("Page.frameNavigated", ({ frame }) => { if (!frame?.parentId) stop(); });
+    binding = { token: randomUUID(), themeID: initial.themeID, revision: loaded.revision,
+      language: initial.language, entry: initial.entry, ...(initial.controlMode ? { controlMode: initial.controlMode } : {}) };
+    if (await session.evaluate(appearanceEditorExpression("open", binding), 1500) !== true) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    protocol.check();
+    clearTimeout(lifetime);
+    lifetime = setTimeout(stop, 30 * 60 * 1000);
+    let control = null;
+    let controlReady = null;
+    const receiveControl = () => {
+      controlReady = protocol.read("control", 30 * 60 * 1000).then((value) => { control = value; }, stop);
+    };
+    if (initial.controlMode === "native") receiveControl();
+    await protocol.write({ kind: "ready" });
+    let awaitingSave = false;
+    let acknowledgement = null;
+    let acknowledgementReady = null;
+    while (true) {
+      protocol.check();
+      if (session.closed || session.target.id !== candidates[0].target.id) throw new Error(APPEARANCE_FAILURE);
+      const result = await session.evaluate(appearanceEditorExpression("poll", binding), 1500);
+      protocol.check();
+      appearanceObject(result, ["current", "message"]);
+      if (result.current !== true) throw new Error(APPEARANCE_FAILURE);
+      if (initial.controlMode === "native") {
+        if (result.message !== null) {
+          if (result.message && typeof result.message === "object" && result.message.kind === "picked"
+            && typeof result.message.part === "string" && SAFE_CSS_PART_SET.has(result.message.part)) {
+            await protocol.write({ kind: "picked", part: result.message.part });
+          } else if (result.message && typeof result.message === "object" && result.message.kind === "pick-cancelled") {
+            await protocol.write({ kind: "pick-cancelled" });
+          } else {
+            throw new Error(APPEARANCE_FAILURE);
+          }
+        }
+        if (control) {
+          const command = control;
+          control = null;
+          if (command.kind === "preview-css") {
+            const trimmed = command.css.trim();
+            let runtimeSource = "";
+            if (trimmed.length > 0) {
+              try {
+                runtimeSource = compileSafeCss(command.css);
+              } catch (err) {
+                const detail = String(err?.message || "Invalid Safe CSS")
+                  .replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 220);
+                receiveControl();
+                await protocol.write({ kind: "control-result", id: command.id, saved: false, message: detail });
+                continue;
+              }
+            }
+            if (await session.evaluate(appearanceEditorExpression("previewCss", binding, runtimeSource), 2500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else if (command.kind === "pick") {
+            if (await session.evaluate(appearanceEditorExpression("pick", binding, command.active), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else if (command.kind === "highlight") {
+            if (await session.evaluate(appearanceEditorExpression("highlight", binding, command.part), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else {
+            if (await session.evaluate(appearanceEditorExpression("preview", binding, command.entry), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            if (command.kind === "preview") {
+              receiveControl();
+              await protocol.write({ kind: "control-result", id: command.id, saved: true });
+            } else {
+              const response = protocol.read("save-result", 10000);
+              await protocol.write({ kind: "save", entry: command.entry });
+              let resolution = null;
+              const settled = response.then((value) => { resolution = value; }, stop);
+              while (!resolution) {
+                await Promise.race([new Promise((resolve) => setTimeout(resolve, pollMs)), settled]);
+                protocol.check();
+                if (session.closed) throw new Error(APPEARANCE_FAILURE);
+                const status = await session.evaluate(appearanceEditorExpression("poll", binding), 1500);
+                if (status?.current !== true) throw new Error(APPEARANCE_FAILURE);
+              }
+              protocol.check();
+              if (session.closed || await session.evaluate(appearanceEditorExpression("resolve", binding, resolution), 1500) !== true) {
+                throw new Error(APPEARANCE_FAILURE);
+              }
+              protocol.check();
+              if (!resolution.saved) receiveControl();
+              await protocol.write({ kind: "control-result", id: command.id, saved: resolution.saved });
+              if (resolution.saved) break;
+            }
+          }
+        }
+        await Promise.race([new Promise((resolve) => setTimeout(resolve, pollMs)), controlReady]);
+        continue;
+      }
+      const message = result.message;
+      if (message !== null) {
+        appearanceObject(message, ["kind", "entry"], ["kind"]);
+        if (message.kind === "cancel") {
+          appearanceObject(message, ["kind"]);
+          break;
+        }
+        if (message.kind !== "save" || awaitingSave) throw new Error(APPEARANCE_FAILURE);
+        appearanceObject(message, ["kind", "entry"]);
+        validateAppearanceEntry(message.entry);
+        const response = protocol.read("save-result", 10000);
+        awaitingSave = true;
+        acknowledgementReady = response.then((value) => { acknowledgement = value; }, stop);
+        await protocol.write({ kind: "save", entry: message.entry });
+      }
+      if (acknowledgement) {
+        const { saved, message: detail } = acknowledgement;
+        const resolution = { saved, ...(detail === undefined ? {} : { message: detail }) };
+        protocol.check();
+        if (session.closed) throw new Error(APPEARANCE_FAILURE);
+        if (await session.evaluate(appearanceEditorExpression("resolve", binding, resolution), 1500) !== true) {
+          throw new Error(APPEARANCE_FAILURE);
+        }
+        protocol.check();
+        if (saved) break;
+        acknowledgement = null;
+        acknowledgementReady = null;
+        awaitingSave = false;
+      }
+      if (!acknowledgement) {
+        const delay = new Promise((resolve) => setTimeout(resolve, pollMs));
+        await (acknowledgementReady ? Promise.race([delay, acknowledgementReady]) : delay);
+      }
+    }
+    await protocol.write({ kind: "finishing" });
+  } catch {
+    failure = true;
+  } finally {
+    clearTimeout(lifetime);
+    if (session && binding && !session.closed) {
+      try { await session.evaluate(appearanceEditorExpression("close", binding), 1500); } catch {}
+    }
+    for (const candidate of sessions) candidate.close();
+    try {
+      if (failure) {
+        const line = `${JSON.stringify({ kind: "error", message: APPEARANCE_FAILURE })}\n`;
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          output.write(line, () => { clearTimeout(timer); resolve(); });
+        });
+      } else await protocol.write({ kind: "finished" });
+    } catch { failure = true; }
+    protocol.dispose();
+    signal?.removeEventListener("abort", stop);
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
+  return !failure;
+}
+
 if (path.resolve(process.argv[1] || "") === path.resolve(scriptPath)) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.mode === "check") {
       const loaded = await loadPayload(options.themeDir);
+      // loadPayload already fails closed, but every installer, importer and
+      // theme switch gates on this command, so the guard is re-asserted at the
+      // CLI boundary rather than being an internal implementation detail.
+      assertPayloadIntegrity(loaded.payload);
       console.log(JSON.stringify({
         pass: true,
         version: SKIN_VERSION,
+        payloadIntegrity: "verified",
         themeId: loaded.theme.id,
         themeName: loaded.theme.name,
         imageBytes: loaded.imageBytes,
@@ -2065,6 +2699,8 @@ if (path.resolve(process.argv[1] || "") === path.resolve(scriptPath)) {
       await runFinishOperation(options);
       await new Promise((resolve) => process.stdout.write("", resolve));
       process.exit(0);
+    } else if (options.mode === "edit-appearance") {
+      process.exitCode = await runAppearanceEditor(options) ? 0 : 1;
     } else if (options.mode === "watch") await runWatch(options);
     else await runOneShotAndExit(options);
   } catch (error) {

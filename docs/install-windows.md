@@ -11,7 +11,7 @@ Node.js 或执行 PowerShell 脚本。
    `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。`SHA256SUMS.txt` 是可选的完整性校验文件。
 2. 双击安装器，按向导完成安装。默认安装到当前用户的 LocalAppData，不需要管理员权限；安装前
    请先退出 Codex。
-3. 安装完成后，从开始菜单启动 Codex Dream Skin，系统托盘会显示主题图标。
+3. 安装完成后，从开始菜单打开 Nahida Codex Dream Skin，选中主题并点击应用。
 
 ### 为什么有时会看到“Windows 已保护你的电脑”
 
@@ -34,7 +34,7 @@ Node.js 或执行 PowerShell 脚本。
 
 ## 日常使用
 
-使用“Codex Dream Skin”快捷方式启动，使用托盘菜单换图、导入主题 ZIP、保存主题、暂停或恢复。主题和运行状态
+直接点击官方 Codex 图标可以使用原版界面。要加载皮肤，请先完全退出普通启动的 Codex，再从“Nahida Codex Dream Skin”快捷方式或托盘打开主题库。已有可见的换肤会话时，可以直接切换主题。导入 ZIP 后选择主题，点击应用才会切换。可在外观编辑器中调整侧栏、消息和输入框等部件。主题和运行状态
 保存在 `%LOCALAPPDATA%\CodexDreamSkin`，安装目录可以更新而不会删除这些数据。
 
 安装后的快捷方式使用受限的 `RemoteSigned` 策略；普通用户不需要打开 PowerShell，也不需要手动
@@ -65,8 +65,7 @@ SmartScreen 的决定针对下载到本机的具体文件。你对某个安装�
 启动已安装快捷方式时再弹一次；但每次下载新的未签名 Setup.exe 都可能重新出现一次警告，不能把
 “只安装一次”理解为所有未来版本都自动获得信任。更新不需要再次运行 PowerShell 放行命令。
 
-托盘中的“检查更新”只在用户点击时访问 GitHub Releases；不会后台轮询、自动
-下载或静默替换安装包。
+主题管理器默认在打开时和运行期间每 6 小时检查一次 GitHub Releases。发现较新的正式版后会下载并校验安装包，点击“重启并安装”才会启动安装程序。可在设置的“版本与更新”中关闭后台下载。
 
 ## 卸载与恢复
 

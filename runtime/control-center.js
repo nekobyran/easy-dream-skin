@@ -6,6 +6,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     theme = {},
     runtime = {},
     root = document.documentElement,
+    refreshTheme = () => {},
   } = context || {};
   const STORAGE_KEY = "codex-dream-skin-control-center/v4";
   const DB_NAME = "codex-dream-skin-local-assets";
@@ -13,7 +14,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const HOST_ID = "dream-skin-control-host";
   const MEDIA_ID = "dream-skin-media-layer";
   const CHROME_GLASS_ID = "dream-skin-chrome-glass-layer";
-  const LIGHT_ID = "dream-skin-pointer-light";
   const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
   const CAPABILITIES = [
     ["极致优化 UI 和动效", "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。"],
@@ -91,6 +91,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   let mediaGeneration = 0;
   let resizeObserver = null;
   let dragOverlayObserver = null;
+  let browserObserver = null;
+  let browserReflowTimer = 0;
+  const hiddenSuggestions = new Set();
   let dragOverlayReleaseTimer = 0;
   let primaryPointerDown = false;
   let activeResizeGesture = false;
@@ -212,7 +215,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
 
-  const sourceForWallpaper = async () => {
+  const sourceForWallpaper = async (generation) => {
     if (settings.wallpaper.source === "wallpaper-engine") {
       const item = runtime.wallpaperEngine?.catalog?.find((candidate) =>
         candidate.id === settings.wallpaper.id);
@@ -239,6 +242,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (settings.wallpaper.source === "imported") {
       const record = await dbGet("wallpaper").catch(() => null);
+      if (destroyed || generation !== mediaGeneration) return null;
       if (record?.blob instanceof Blob) {
         if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
         importedWallpaperUrl = URL.createObjectURL(record.blob);
@@ -252,19 +256,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     return { url: artUrl, type: "image", name: theme.name || "当前主题壁纸" };
   };
 
+  const setControlAccent = (value) => {
+    if (value) setVar("--ds-user-accent", value);
+    else removeVar("--ds-user-accent");
+    refreshTheme();
+  };
+
   const updateAccentFromMedia = async (node) => {
     if (!settings.autoAccent || !node) return;
-    if (settings.wallpaper.source === "default") {
-      const value = typeof theme?.palette?.accent === "string" ? theme.palette.accent.trim() : "";
-      if (/^#[\da-f]{6}$/i.test(value)) {
-        const number = Number.parseInt(value.slice(1), 16);
-        const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
-        setVar("--ds-user-accent", value);
-        setVar("--ds-accent-rgb", rgb);
-        setVar("--ds-green", value);
-      }
-      return;
-    }
     try {
       const canvas = document.createElement("canvas");
       canvas.width = 12;
@@ -281,32 +280,24 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         if (data[index + 3] < 96) continue;
         const max = Math.max(data[index], data[index + 1], data[index + 2]);
         const min = Math.min(data[index], data[index + 1], data[index + 2]);
-        const saturation = max - min;
-        const sampleWeight = 1 + saturation / 48;
+        const sampleWeight = 1 + (max - min) / 48;
         red += data[index] * sampleWeight;
         green += data[index + 1] * sampleWeight;
         blue += data[index + 2] * sampleWeight;
         weight += sampleWeight;
       }
-      if (weight < 1) return;
+      if (weight < 1 || destroyed || !settings.autoAccent) return;
       const rgb = [red, green, blue].map((value) => Math.round(value / weight));
-      setVar("--ds-user-accent", `rgb(${rgb.join(" ")})`);
-      setVar("--ds-accent-rgb", rgb.join(" "));
-      setVar("--ds-green", `rgb(${rgb.join(" ")})`);
+      setControlAccent(`rgb(${rgb.join(", ")})`);
     } catch {
-      // Canvas sampling may be unavailable for a remote media source. The
-      // selected custom/theme accent remains intact.
+      // A remote image can prohibit canvas sampling. Keep the previous accent.
     }
   };
 
   const applyCustomAccent = () => {
     if (settings.autoAccent) return;
     const value = /^#[\da-f]{6}$/i.test(settings.customAccent) ? settings.customAccent : "#78c95a";
-    setVar("--ds-user-accent", value);
-    const number = Number.parseInt(value.slice(1), 16);
-    const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
-    setVar("--ds-accent-rgb", rgb);
-    setVar("--ds-green", value);
+    setControlAccent(value);
   };
 
   const configureMediaNode = async () => {
@@ -321,6 +312,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (settings.wallpaper.source === "default") {
       setAttr("data-dream-wallpaper-source", "default");
       settings.wallpaper.name = theme.name || "当前主题壁纸";
+      if (settings.autoAccent) setControlAccent(null);
+      else refreshTheme();
       renderWallpaperStatus();
       return;
     }
@@ -336,19 +329,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         };
         persist();
         setAttr("data-dream-wallpaper-source", "default");
+        if (settings.autoAccent) setControlAccent(null);
+        else refreshTheme();
         renderWallpaperStatus();
         return;
       }
     }
     setAttr("data-dream-wallpaper-source", "custom");
-    const source = await sourceForWallpaper();
+    refreshTheme();
+    const source = await sourceForWallpaper(generation);
+    if (destroyed || generation !== mediaGeneration) return;
     const mountWallpaperBackdrop = (url) => {
       wallpaperBackdropNode?.remove();
       wallpaperBackdropNode = null;
       if (!url || generation !== mediaGeneration) return;
       wallpaperBackdropNode = document.createElement("img");
-      wallpaperBackdropNode.className =
-        "dream-skin-wallpaper-media dream-skin-wallpaper-backdrop";
+      wallpaperBackdropNode.setAttribute("data-dream-wallpaper-media", "backdrop");
       wallpaperBackdropNode.alt = "";
       wallpaperBackdropNode.decoding = "async";
       if (/^https?:/i.test(url)) wallpaperBackdropNode.crossOrigin = "anonymous";
@@ -378,7 +374,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
     };
     const common = (node) => {
-      node.className = "dream-skin-wallpaper-media";
+      node.setAttribute("data-dream-wallpaper-media", "foreground");
       node.style.objectFit = settings.wallpaper.fit === "contain" ? "contain" : "cover";
       const clarity = clamp(Number(settings.wallpaper.clarity) || 100, 80, 130);
       const contrast = 1 + (clarity - 100) * 0.004;
@@ -395,9 +391,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       imageNode?.remove();
       imageNode = common(document.createElement("img"));
       imageNode.decoding = "async";
-      imageNode.addEventListener("load", () => {
-        applyMediaFit(imageNode);
-        updateAccentFromMedia(imageNode);
+      const image = imageNode;
+      image.addEventListener("load", () => {
+        if (destroyed || generation !== mediaGeneration) return;
+        applyMediaFit(image);
+        updateAccentFromMedia(image);
       }, { once: true });
       imageNode.src = url;
       mediaLayer.prepend(imageNode);
@@ -409,9 +407,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       videoNode.muted = true;
       videoNode.playsInline = true;
       videoNode.preload = "auto";
-      videoNode.addEventListener("loadeddata", () => {
-        applyMediaFit(videoNode);
-        updateAccentFromMedia(videoNode);
+      const video = videoNode;
+      video.addEventListener("loadeddata", () => {
+        if (destroyed || generation !== mediaGeneration) return;
+        applyMediaFit(video);
+        updateAccentFromMedia(video);
       }, { once: true });
       videoNode.addEventListener("error", () => mountImage(source.fallbackUrl), { once: true });
       videoNode.src = source.url;
@@ -427,6 +427,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
 
   const sizeCanvases = () => {
     if (!rippleCanvas || !leafCanvas) return;
+    const sidebar = document.querySelector('[data-ds-part="sidebar"]');
+    const sidebarRight = sidebar?.getBoundingClientRect?.().right;
+    setVar("--dream-sidebar-width", `${Math.max(0, Math.round(sidebarRight || 0))}px`);
     const scale = clamp(Number(settings.performance.effectResolution) || 1, 0.5, 1);
     const ratio = Math.min(devicePixelRatio || 1, 2) * scale;
     const width = Math.max(1, Math.round(innerWidth * ratio));
@@ -525,7 +528,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
 
   const animationLoop = (timestamp) => {
     animationFrame = 0;
-    if (destroyed || !mediaLayer) return;
+    if (destroyed || !mediaLayer || root.hasAttribute("data-dream-idle") || root.hasAttribute("data-dream-viewing-image")) return;
     const fpsSetting = settings.performance.animationFps;
     const fps = fpsSetting === "system" ? 0 : clamp(Number(fpsSetting) || 60, 24, 165);
     const interval = fps ? 1000 / fps : 0;
@@ -537,7 +540,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (settings.ripples || settings.leaves) animationFrame = requestAnimationFrame(animationLoop);
   };
   const ensureAnimation = () => {
-    if ((settings.ripples || settings.leaves) && !animationFrame &&
+    if (!root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image") &&
+      (settings.ripples || settings.leaves) && !animationFrame &&
       !(settings.performance.pauseHidden && document.hidden)) {
       animationFrame = requestAnimationFrame(animationLoop);
     }
@@ -557,6 +561,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     setAttr("data-dream-auto-accent", settings.autoAccent ? "on" : "off");
     setAttr("data-dream-ripples", settings.ripples ? "on" : "off");
     setAttr("data-dream-leaves", settings.leaves ? "on" : "off");
+    if (!settings.glassMotion) clearPointer();
     setAttr("data-dream-glass-motion", settings.glassMotion ? "on" : "off");
     setAttr("data-dream-dom-optimization", settings.performance.domOptimization ? "on" : "off");
     setAttr("data-dream-gpu-hints", settings.performance.gpuHints ? "on" : "off");
@@ -567,14 +572,18 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const effect = EFFECTS.has(settings.effects[range]) ? settings.effects[range] : "inherit";
       setAttr(`data-dream-effect-${range}`, effect);
       const tokens = effect === "inherit" ? globalEffect : (effectTokens[effect] || globalEffect);
-      setVar(`--dream-filter-${range}`, tokens.filter);
+      const followSidebar = effect === "inherit" && range !== "global" && range !== "sidebar";
+      setVar(`--dream-filter-${range}`, followSidebar ? "var(--dream-filter-sidebar)" : tokens.filter);
       setVar(`--dream-fill-${range}`, tokens.fill);
     }
     for (const range of FONT_RANGES) {
       const font = String(settings.fonts[range] || "inherit").slice(0, 180);
       const color = String(settings.colors[range] || "inherit").slice(0, 64);
-      setVar(`--dream-font-${range}`, font === "inherit" ? "inherit" : font);
-      setVar(`--dream-color-${range}`, /^(?:inherit|#[\da-f]{6})$/i.test(color) ? color : "inherit");
+      const safeColor = /^(?:inherit|#[\da-f]{6})$/i.test(color) ? color : "inherit";
+      setVar(`--dream-font-${range}`, font);
+      setVar(`--dream-color-${range}`, safeColor);
+      setAttr(`data-dream-font-${range}`, font === "inherit" ? "inherit" : "custom");
+      setAttr(`data-dream-color-${range}`, safeColor === "inherit" ? "inherit" : "custom");
     }
     setVar("--dream-effect-resolution", String(settings.performance.effectResolution));
     setAttr("data-dream-antialias", settings.performance.antialias ? "on" : "off");
@@ -607,26 +616,487 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         String(window?.label || "").toLowerCase() === label) || { label, unavailable: true })
       : (windows.length ? windows : [{ label: "5h", unavailable: true }, { label: "7d", unavailable: true }]);
     return preferred.map((window) => `
-      <div class="usage-window${compact ? " compact" : ""}" title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
+      <div class="usage-window${compact ? " compact" : ""}" ${compact && window.label === "7d" ? 'data-usage="week" role="button" tabindex="0"' : ""} title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
         <span>${escapeHtml(window.label)}</span>
         <div class="usage-track"><i style="width:${window.unavailable ? 0 : clamp(Number(window.remainingPercent) || 0, 0, 100)}%"></i></div>
         <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
       </div>`).join("");
   };
+  // Only visible reply and command surfaces need a moving gradient.
+  let inkThread, inkObserver, inkVisibility;
+  let confettiListening = false;
+  const confettiNodes = new Set();
+  let confettiText = new WeakMap();
+  const confettiColors = ["#ff5368", "#ff9c43", "#f5d343", "#65cf80", "#42c8d6", "#7885f5", "#cf73e7"];
+  const composerSelector = '[data-ds-part="composer"] .ProseMirror[contenteditable="true"]';
+  const animatedSelector = '[data-response-update-host] [data-markdown-animated] [class*="FadeIn-"]';
+  const graphemes = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  const typingEffects = new Set();
+  const typingBuckets = Array.from({ length: 8 }, (_, i) => "ds-typing-" + i);
+  const nextGlyph = { input: 0, reply: 0 };
+  const glyphInterval = 32;
+  const maskedLines = new Set();
+  let typingTimer;
+  const clearTypingMask = block => {
+    block.style.removeProperty("mask");
+    block.style.removeProperty("mask-composite");
+    maskedLines.delete(block);
+  };
+  const advanceTyping = () => {
+    const now = performance.now();
+    const buckets = typingBuckets.map(() => []);
+    const masks = new Map();
+    const bursts = [];
+    for (const effect of typingEffects) {
+      const { range, input, block } = effect;
+      if (!range.startContainer.isConnected || range.collapsed || document.hidden) {
+        typingEffects.delete(effect);
+        continue;
+      }
+      const elapsed = now - effect.start;
+      const step = elapsed < 0 ? 0 : 1 + Math.floor(elapsed / 24);
+      if (step >= buckets.length) { typingEffects.delete(effect); continue; }
+      if (input) buckets[step].push(range);
+      if (!input && block) {
+        if (!masks.has(block)) masks.set(block, { box: block.getBoundingClientRect(), layers: [] });
+        const { box, layers } = masks.get(block);
+        const rect = range.getBoundingClientRect();
+        const alpha = (1 - step / 8).toFixed(3);
+        const x = Math.round(rect.left - box.left);
+        const y = Math.floor(rect.top - box.top);
+        layers.push(`linear-gradient(rgb(0 0 0 / ${alpha}) 0 0) ${x}px ${y}px / ${Math.round(rect.right - box.left) - x}px ${Math.ceil(rect.height)}px no-repeat`);
+      }
+      if (elapsed >= 0 && !effect.fired) {
+        effect.fired = true;
+        bursts.push(range.getBoundingClientRect());
+      }
+    }
+    for (const block of maskedLines) if (!masks.has(block)) clearTypingMask(block);
+    for (const [block, { layers }] of masks) {
+      block.style.mask = ["linear-gradient(black 0 0)", ...layers].join(",");
+      block.style.maskComposite = "exclude";
+      maskedLines.add(block);
+    }
+    for (const rect of bursts) burstAt(rect);
+    if (window.CSS?.highlights) typingBuckets.forEach((name, i) => {
+      if (buckets[i].length) CSS.highlights.set(name, new Highlight(...buckets[i]));
+      else CSS.highlights.delete(name);
+    });
+    if (![...typingEffects].some(e => e.input)) nextGlyph.input = 0;
+    if (![...typingEffects].some(e => !e.input)) nextGlyph.reply = 0;
+    typingTimer = typingEffects.size ? setTimeout(advanceTyping, 16) : null;
+  };
+  const burstAt = (rect) => {
+    if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
+        rect.right < 0 || rect.left > innerWidth || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (let i = 0; i < confettiColors.length; i++) {
+      if (confettiNodes.size >= 210) {
+        const oldest = confettiNodes.values().next().value;
+        oldest.getAnimations().forEach(animation => animation.finish());
+        confettiNodes.delete(oldest);
+        oldest.remove();
+      }
+      const piece = document.createElement("i");
+      piece.setAttribute("aria-hidden", "true");
+      piece.style.cssText = `position:fixed;left:${rect.left + rect.width / 2}px;top:${rect.top + rect.height / 2}px;width:4px;height:7px;background:${confettiColors[i]};pointer-events:none;z-index:2147483647;border-radius:1px`;
+      shadow.appendChild(piece);
+      confettiNodes.add(piece);
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 14 + Math.random() * 22;
+      const animation = piece.animate([
+        { transform: "translate(-50%, -50%) rotate(0deg)", opacity: 1 },
+        { transform: `translate(${Math.cos(angle) * distance}px, ${Math.sin(angle) * distance + 18}px) rotate(${Math.random() * 420 - 210}deg)`, opacity: 0 },
+      ], { duration: 550 + Math.random() * 250, easing: "ease-out" });
+      animation.onfinish = () => { confettiNodes.delete(piece); piece.remove(); };
+    }
+  };
+  const burstText = (element, start, end) => {
+    if (document.hidden || root.hasAttribute("data-dream-idle") || root.hasAttribute("data-dream-viewing-image") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const text = element.textContent || "";
+    const parts = graphemes ? Array.from(graphemes.segment(text.slice(start, end)), part => part.segment) : Array.from(text.slice(start, end));
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let node, length = 0;
+    while ((node = walker.nextNode())) {
+      nodes.push({ node, start: length, end: length + node.length });
+      length += node.length;
+    }
+    let offset = start, nodeIndex = 0;
+    const input = element.matches(composerSelector);
+    const lane = input ? "input" : "reply";
+    const block = input ? null : element.closest("p,li,h1,h2,h3,h4,h5,h6,th,td");
+    const now = performance.now();
+    for (const part of parts) {
+      const next = offset + part.length;
+      while (nodes[nodeIndex]?.end <= offset) nodeIndex++;
+      const first = nodes[nodeIndex];
+      while (nodes[nodeIndex]?.end < next) nodeIndex++;
+      const last = nodes[nodeIndex];
+      if (first && last && !/^\s+$/u.test(part)) {
+        const range = document.createRange();
+        range.setStart(first.node, offset - first.start);
+        range.setEnd(last.node, next - last.start);
+        const time = Math.max(now, nextGlyph[lane]);
+        typingEffects.add({ range, input, block, start: time, fired: false });
+        nextGlyph[lane] = time + glyphInterval;
+      }
+      offset = next;
+    }
+    if (typingEffects.size) {
+      clearTimeout(typingTimer);
+      advanceTyping();
+    }
+  };
+  const updateConfettiText = (element, emit) => {
+    const current = element.textContent || "";
+    const previous = confettiText.get(element);
+    confettiText.set(element, current);
+    if (!current && element.matches(composerSelector)) {
+      for (const effect of typingEffects) if (effect.input) typingEffects.delete(effect);
+      nextGlyph.input = 0;
+      for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
+    }
+    if (!emit || previous === undefined || current === previous) return;
+    let start = 0;
+    while (start < previous.length && start < current.length && previous[start] === current[start]) start++;
+    let oldEnd = previous.length, newEnd = current.length;
+    while (oldEnd > start && newEnd > start && previous[oldEnd - 1] === current[newEnd - 1]) { oldEnd--; newEnd--; }
+    if (newEnd > start) burstText(element, start, newEnd);
+  };
+  const composerBaseline = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element && !event.isComposing) updateConfettiText(element, false);
+  };
+  const composerInput = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element && !event.isComposing) updateConfettiText(element, true);
+  };
+  const composerCommit = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element) queueMicrotask(() => { if (element.isConnected) updateConfettiText(element, true); });
+  };
+  const startConfetti = () => {
+    if (confettiListening) return;
+    confettiListening = true;
+    document.addEventListener("focusin", composerBaseline, true);
+    document.addEventListener("beforeinput", composerBaseline, true);
+    document.addEventListener("compositionstart", composerBaseline, true);
+    document.addEventListener("compositionend", composerCommit, true);
+    document.addEventListener("input", composerInput, true);
+  };
+  const stopConfetti = () => {
+    document.removeEventListener("focusin", composerBaseline, true);
+    document.removeEventListener("beforeinput", composerBaseline, true);
+    document.removeEventListener("compositionstart", composerBaseline, true);
+    document.removeEventListener("compositionend", composerCommit, true);
+    document.removeEventListener("input", composerInput, true);
+    clearTimeout(typingTimer);
+    typingEffects.clear();
+    for (const block of maskedLines) clearTypingMask(block);
+    nextGlyph.input = nextGlyph.reply = 0;
+    for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
+    confettiListening = false;
+    confettiText = new WeakMap();
+    for (const piece of confettiNodes) { piece.getAnimations().forEach(animation => animation.cancel()); piece.remove(); }
+    confettiNodes.clear();
+  };
+  const inkSurface = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-transcript-key][class*="commandRow-"], [data-local-conversation-item-target-ids]';
+  const trackInk = (node, added) => {
+    if (node.nodeType !== 1) return;
+    const track = element => {
+      if (added) inkVisibility.observe(element);
+      else {
+        inkVisibility.unobserve(element);
+        element.removeAttribute("data-dream-ink-visible");
+      }
+    };
+    if (node.matches(inkSurface)) track(node);
+    node.querySelectorAll(inkSurface).forEach(track);
+  };
+  // Streaming Markdown can be replaced at completion. Keep its gradient
+  // on the document clock even when React mounts a new paragraph.
+  const alignInk = (event) => {
+    if (event.animationName !== "nahida-flow") return;
+    const flow = event.target.getAnimations().find(a => a.animationName === "nahida-flow");
+    if (flow) flow.startTime = 0;
+  };
+  const clearInk = () => {
+    stopConfetti();
+    inkThread?.removeEventListener("animationstart", alignInk);
+    inkObserver?.disconnect();
+    inkVisibility?.disconnect();
+    inkThread?.querySelectorAll("[data-dream-ink-visible]").forEach(node =>
+      node.removeAttribute("data-dream-ink-visible"));
+    inkThread = null;
+  };
+  const observeInk = () => {
+    if (!window.IntersectionObserver) return;
+    const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
+      || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
+    if (thread === inkThread) { startConfetti(); return; }
+    clearInk();
+    startConfetti();
+    if (!thread) return;
+    inkThread = thread;
+    thread.addEventListener("animationstart", alignInk);
+    inkVisibility = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute("data-dream-ink-visible", entry.isIntersecting);
+      }
+    });
+    trackInk(thread, true);
+    thread.querySelectorAll(animatedSelector).forEach(element => updateConfettiText(element, false));
+    inkObserver = new MutationObserver(records => {
+      const animated = new Set();
+      for (const record of records) {
+        for (const node of record.removedNodes) trackInk(node, false);
+        for (const node of record.addedNodes) {
+          trackInk(node, true);
+          if (node.nodeType !== 1) continue;
+          if (node.matches('[data-virtualized-turn]') || node.querySelector('[data-virtualized-turn]')) {
+            node.querySelectorAll(animatedSelector).forEach(element => updateConfettiText(element, false));
+          } else {
+            if (node.matches(animatedSelector)) animated.add(node);
+            node.querySelectorAll(animatedSelector).forEach(element => animated.add(element));
+          }
+        }
+        const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        const element = parent?.closest(animatedSelector);
+        if (element) animated.add(element);
+      }
+      for (const element of animated) {
+        if (!element.isConnected) continue;
+        if (!confettiText.has(element)) confettiText.set(element, "");
+        updateConfettiText(element, true);
+      }
+    });
+    inkObserver.observe(thread, { childList: true, characterData: true, subtree: true });
+  };
+
+  const threadId = () => {
+    const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
+    const location = window.location;
+    const route = (location?.pathname || "") + (location?.hash || "");
+    const active = document.querySelector('[aria-current="page"][href], [aria-current="page"][data-thread-id], [aria-current="page"][data-conversation-id]');
+    const state = window.history?.state?.usr;
+    const selected = document.querySelector('[data-ds-part="sidebar"] [aria-current="page"]');
+    const values = [
+      document.querySelector('[data-app-shell-active-page="true"] [data-above-composer-conversation-id]')?.getAttribute("data-above-composer-conversation-id"),
+      route, state?.threadId, state?.conversationId, state?.thread?.id,
+      selected?.getAttribute("data-testid"), selected?.querySelector("a[href]")?.getAttribute("href"),
+      active?.getAttribute("data-thread-id"),
+      active?.getAttribute("data-conversation-id"), active?.getAttribute("href"),
+      document.querySelector('main[data-thread-id], main [data-thread-id]')?.getAttribute("data-thread-id"),
+    ];
+    for (const value of values) {
+      const id = typeof value === "string" && value.match(uuid)?.[0];
+      if (id) return id.toLowerCase();
+    }
+    return null;
+  };
+  let turnMeter, accessButton, modelButton, turnResize;
+  const positionTurnMeter = () => {
+    if (!turnMeter) return;
+    if (!accessButton?.isConnected || !modelButton?.isConnected) {
+      turnMeter.hidden = true;
+      return;
+    }
+    const left = accessButton.getBoundingClientRect();
+    const right = modelButton.getBoundingClientRect();
+    const width = right.left - left.right - 8;
+    const turn = usageSnapshot?.turn;
+    const current = turn && turn.id === threadId() ? turn : null;
+    const speed = Number.isFinite(current?.tps) ? current.tps.toFixed(1) : "—";
+    const cost = Number.isFinite(current?.usd)
+      ? "$" + current.usd.toFixed(current.usd < 0.01 ? 4 : 2) : "—";
+    const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
+    const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
+    const amount = quotas[0] || tokens;
+    const full = speed + " TPS  ·  本轮 " + amount + "  ·  API ≈" + cost;
+    turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
+    if (turnMeter.hidden) return;
+    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
+    turnMeter.style.top = (left.top + left.height / 2) + "px";
+    turnMeter.style.maxWidth = width + "px";
+    const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
+    const label = width >= 254 ? full : width >= 154
+      ? speed + " TPS · " + shortQuota + " · " + cost
+      : speed + "t/s " + shortQuota + " " + cost;
+    if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    turnMeter.title = current
+      ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+        "TPS 为本轮平均输出速度，包含工具等待时间",
+        quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
+        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].join("\n")
+      : "等待当前会话的本轮用量快照";
+    turnMeter.setAttribute("aria-label", turnMeter.title);
+    turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
+  };
+  const reconcileTurnMeter = () => {
+    if (!shadow || !runtime.control || destroyed) return;
+    const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
+      .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
+      .filter(el => el.getClientRects().length);
+    const label = el => [el.textContent, el.getAttribute("aria-label"), el.getAttribute("data-testid"), el.title].join(" ");
+    const access = buttons.find(el => /完全访问|完整访问|默认权限|权限|只读|自动审查|full access|permissions?|read.only|auto.review/i.test(label(el)));
+    const next = access ? buttons.slice(buttons.indexOf(access) + 1) : [];
+    const model = next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
+      || next.find(el => el.querySelector("[data-composer-dropdown-foreground]"));
+    if (!access || !model) {
+      if (turnMeter) turnMeter.hidden = true;
+      return;
+    }
+    if (!turnMeter) {
+      turnMeter = document.createElement("span");
+      turnMeter.className = "turn-meter";
+      turnMeter.setAttribute("role", "status");
+      shadow.appendChild(turnMeter);
+      turnResize = new ResizeObserver(positionTurnMeter);
+      window.addEventListener("scroll", positionTurnMeter, true);
+      window.addEventListener("resize", positionTurnMeter);
+    }
+    if (access !== accessButton || model !== modelButton) {
+      accessButton = access;
+      modelButton = model;
+      turnResize.disconnect();
+      for (const el of [toolbar, access, model]) turnResize.observe(el);
+    }
+    positionTurnMeter();
+  };
+  let usageView = "week", allowanceButton, profileShell;
+  const numeric = n => Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "—";
+  const dollars = n => Number.isFinite(n) ? "$" + n.toFixed(n < 1 ? 4 : 2) : "—";
+  const threadRows = () => {
+    const running = new Map((usageSnapshot?.analytics?.threads || []).map(t => [t.id, t]));
+    for (const row of document.querySelectorAll("[data-app-action-sidebar-thread-row]")) {
+      const id = row.getAttribute("data-app-action-sidebar-thread-id")?.replace(/^local:/, "");
+      if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
+      if (row.getAttribute("data-sidebar-indicator") === "working") {
+        running.set(id, { ...(running.get(id) || { id }), title: row.getAttribute("data-app-action-sidebar-thread-title") });
+      } else running.delete(id);
+    }
+    return [...running.values()];
+  };
+  const etaText = () => {
+    const week = usageSnapshot?.windows?.find(w => w.label === "7d");
+    if (week?.remainingPercent === 0) return "已用尽";
+    const seconds = usageSnapshot?.analytics?.etaSeconds;
+    if (!Number.isFinite(seconds)) return "待估";
+    if (week?.resetsAt && Date.now() / 1000 + seconds >= week.resetsAt) return "重置前够用";
+    const m = Math.max(1, Math.round(seconds / 60));
+    return "约" + (m >= 1440 ? Math.floor(m / 1440) + "天" + Math.floor(m % 1440 / 60) + "时"
+      : m >= 60 ? Math.floor(m / 60) + "时" + m % 60 + "分" : m + "分");
+  };
+  let splitPane, splitObserver;
+  const positionSplitGlass = () => {
+    const rect = splitPane?.getBoundingClientRect();
+    if (!rect?.width || rect.left < 1) {
+      chromeGlassLayer?.removeAttribute("data-dream-split");
+      return;
+    }
+    const left = Math.round(rect.left);
+    const width = Math.round(rect.width);
+    if (chromeGlassLayer.style.getPropertyValue("--dream-split-left") !== left + "px") {
+      chromeGlassLayer.style.setProperty("--dream-split-left", left + "px");
+    }
+    if (chromeGlassLayer.style.getPropertyValue("--dream-split-width") !== width + "px") {
+      chromeGlassLayer.style.setProperty("--dream-split-width", width + "px");
+    }
+    if (!chromeGlassLayer.hasAttribute("data-dream-split")) chromeGlassLayer.setAttribute("data-dream-split", "");
+  };
+  const syncSplitGlass = () => {
+    const pane = document.querySelector('[data-app-shell-active-page="true"] aside[data-app-shell-focus-area="right-panel"]');
+    if (pane !== splitPane) {
+      splitObserver?.disconnect();
+      splitPane = pane;
+      if (pane) {
+        splitObserver = new ResizeObserver(positionSplitGlass);
+        splitObserver.observe(pane);
+      }
+      positionSplitGlass();
+    }
+  };
+  const sidebarUsage = count => {
+    syncSplitGlass();
+    const profile = document.querySelector("[data-profile-scroll]")?.parentElement;
+    if (profile !== profileShell) {
+      profileShell?.removeAttribute("data-dream-profile-shell");
+      profile?.setAttribute("data-dream-profile-shell", "");
+      profileShell = profile;
+    }
+    const button = document.querySelector('[data-ds-part="sidebar"] button[aria-description*="%"] [data-transition-phase]')?.closest("button");
+
+    if (button !== allowanceButton) {
+      allowanceButton?.removeAttribute("data-dream-allowance");
+      allowanceButton = button;
+    }
+    if (!button) return;
+    const value = button.getAttribute("aria-description").match(/(\d{1,3}(?:\.\d+)?)\s*%/)?.[1];
+    const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
+    if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
+  };
+  const usageBreakdown = rows => {
+    const a = usageSnapshot?.analytics;
+    const week = usageView === "week";
+    const tabs = `<div class="usage-tabs"><button data-usage="threads" aria-pressed="${!week}">并发 ${rows.length}</button>
+      <button data-usage="week" aria-pressed="${week}">周额度与 OpenCode</button></div>`;
+    if (!week) {
+      const total = rows.reduce((sum, row) => sum + (row.total || 0), 0);
+      const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+      const cards = rows.map(row => {
+        const rank = levels.indexOf(row.effort) + 1;
+        const modelName = row.model?.split("/").at(-1) || "等待模型记录";
+        const percent = total && Number.isFinite(row.total) ? row.total / total * 100 : null;
+        return `<section class="usage-item thread-card" data-level="${rank}">
+          <div class="thread-heading"><strong>${escapeHtml(row.title || "对话 " + row.id.slice(0, 8))}</strong>
+          ${row.partial ? "<small>部分记录</small>" : ""}</div>
+          <div class="model-line"><span class="model" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+          <span class="level">${rank ? levels[rank-1] : "未记录"}</span></div>
+          <div class="thread-heading"><b>${numeric(row.total)} Token</b><b>${percent === null ? "—" : percent.toFixed(1) + "%"}</b></div>
+          <div class="usage-track"><i style="width:${percent || 0}%"></i></div>
+          <div class="counters"><span>输入 ${numeric(row.input)}</span><span>缓存 ${numeric(row.cachedInput)}</span>
+          <span>输出 ${numeric(row.output)}</span><span>推理 ${numeric(row.reasoning)}</span></div>
+          <div class="thread-heading"><strong>API ≈ ${dollars(row.usd)}</strong><span>子代理 ${row.agentCount || 0}</span></div>
+        </section>`;
+      }).join("");
+      return tabs + `<div class="basis">占比按并发对话本轮已记录的 Token 计算。缓存计入输入，推理计入输出。</div>
+        <div class="thread-grid">${cards || "当前没有运行中的对话"}</div>`;
+    }
+    const sample = a?.sample;
+    const basis = a?.complete ? "按本周已用比例外推" : sample
+      ? `按最近 ${((sample.end - sample.start) / 3600000).toFixed(1)} 小时消耗的 ${sample.quotaPercent.toFixed(1)}% 外推，记录不全可能低估`
+      : "暂无足够的周额度变化样本";
+    const oc = usageSnapshot?.openCode;
+    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
+      + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}${row.active ? " · 最近" : ""}</b>
+        ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "暂无额度"}</div>`).join("") : oc ? "未发现可用账户" : "暂未取得 Magpie 数据")
+      + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
+        <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
+      + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>
+        <div>已记录　${numeric(m.total)} Token　${dollars(m.usd)}</div>
+        <div>整周约　${numeric(m.estimatedTokens)} Token　${dollars(m.estimatedUsd)}</div></section>`).join("");
+  };
   const renderUsage = () => {
+    reconcileTurnMeter();
     if (!shadow) return;
+    const rows = threadRows();
+    sidebarUsage(rows.length);
     const compact = shadow.querySelector(".usage-compact");
     const detail = shadow.querySelector(".usage-detail");
     const meter = shadow.querySelector(".usage-meter");
     if (meter) meter.hidden = !settings.usageVisible;
     if (compact) {
       const total = usageSnapshot?.tokens?.total;
-      compact.innerHTML = `${usageWindowsHtml(true)}
+      compact.innerHTML = `<button data-usage="threads">并发 ${rows.length}</button>
+        <button data-usage="week" title="周额度预计耗尽时间，按最近最多 6 小时消耗估算">周余 ${etaText()}</button>
+        ${usageWindowsHtml(true)}
         <span class="usage-token-compact" title="今日 Token">T ${Number.isFinite(total) ? formatTokens(total) : "—"}</span>`;
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
-      detail.innerHTML = `${usageWindowsHtml(false)}
+      detail.innerHTML = `${usageBreakdown(rows)}${usageWindowsHtml(false)}
         <div class="token-summary">
           <span>今日 Token</span><b>${tokens ? formatTokens(tokens.total) : "—"}</b>
           <small>${tokens ? `输入 ${formatTokens(tokens.input)} · 缓存 ${formatTokens(tokens.cachedInput)} · 输出 ${formatTokens(tokens.output)}` : "等待今日 Codex 用量快照"}</small>
@@ -646,45 +1116,65 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     );
     if (!editor) return false;
     editor.focus?.();
-    if ("value" in editor) editor.value = prompt;
-    else editor.textContent = prompt;
+    if (!("value" in editor)) {
+      const selection = window.getSelection?.();
+      const range = document.createRange?.();
+      if (selection && range) {
+        range.selectNodeContents(editor);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (document.execCommand?.("insertText", false, prompt)) return true;
+      }
+      editor.textContent = prompt;
+    } else {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor), "value")?.set;
+      if (setter) setter.call(editor, prompt);
+      else editor.value = prompt;
+    }
     const EventConstructor = globalThis.InputEvent || globalThis.Event;
     if (typeof EventConstructor === "function") {
       editor.dispatchEvent?.(new EventConstructor("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: prompt,
+        bubbles: true, inputType: "insertText", data: prompt,
       }));
     }
     return true;
   };
 
   const reconcileCapabilityCards = () => {
-    const source = document.querySelector?.('[data-feature="game-source"]');
-    if (!source?.parentElement) {
+    const home = document.querySelector?.('[data-ds-part="home"]');
+    const source = home?.querySelector?.('[data-feature="game-source"]');
+    const hostNode = source?.parentElement || home;
+    const currentSuggestions = new Set(home?.querySelectorAll?.('[class~="group/home-suggestions"]') || []);
+    for (const node of hiddenSuggestions) {
+      if (!currentSuggestions.has(node)) {
+        node.removeAttribute("data-dream-native-suggestions");
+        hiddenSuggestions.delete(node);
+      }
+    }
+    for (const node of currentSuggestions) {
+      if (node.getAttribute("data-dream-native-suggestions") !== "hidden") {
+        node.setAttribute("data-dream-native-suggestions", "hidden");
+      }
+      hiddenSuggestions.add(node);
+    }
+    if (!hostNode) {
       document.getElementById(CAPABILITY_GRID_ID)?.remove();
       return;
     }
-    for (const nativeGroup of source.parentElement.querySelectorAll?.(
-      '[class~="group/home-suggestions"]',
-    ) || []) {
-      nativeGroup.setAttribute("data-dream-native-suggestions", "hidden");
-      nativeGroup.style?.setProperty?.("display", "none", "important");
-    }
     let grid = document.getElementById(CAPABILITY_GRID_ID);
-    if (!grid || grid.parentElement !== source.parentElement) {
+    if (!grid || grid.parentElement !== hostNode) {
       grid?.remove();
       grid = document.createElement("div");
       grid.id = CAPABILITY_GRID_ID;
       grid.setAttribute("role", "list");
-      source.parentElement.appendChild(grid);
+      hostNode.appendChild(grid);
     }
     if (grid.children.length === CAPABILITIES.length) return;
     grid.replaceChildren();
     for (const [label, prompt] of CAPABILITIES) {
       const card = document.createElement("button");
       card.type = "button";
-      card.className = "dream-capability-card";
+      card.setAttribute("data-dream-capability-card", "");
       card.setAttribute("role", "listitem");
       card.setAttribute("aria-label", `${label}：写入优化目标`);
       card.innerHTML = `<strong>${escapeHtml(label)}</strong><small>点击写入优化目标 →</small>`;
@@ -715,7 +1205,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       </div>
       <section class="panel" aria-label="DreamSkin 控制中心" hidden>
         <header>
-          <div><strong>DreamSkin 控制中心</strong><small>壁纸、玻璃、字体与性能</small></div>
+          <strong>DreamSkin 控制中心</strong>
           <button type="button" data-action="close" aria-label="关闭">×</button>
         </header>
         <nav>
@@ -754,7 +1244,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
                 value="${clamp(Number(settings.wallpaper.clarity) || 100, 80, 130)}"
                 data-wallpaper-setting="clarity"></label>
             </div>
-            <div class="section-title"><span>壁纸延伸范围</span><small>默认全部开启</small></div>
+            <div class="section-title"><span>壁纸延伸范围</span></div>
             <div class="range-grid">
               ${WALLPAPER_RANGES.map((range) => `<label class="check"><input type="checkbox" data-wallpaper-range="${range}" ${settings.wallpaperRanges[range] === false ? "" : "checked"}><span>${RANGE_LABELS[range]}</span></label>`).join("")}
             </div>
@@ -763,19 +1253,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
               <label>自定义主题色<input type="color" data-setting="customAccent" value="${escapeHtml(settings.customAccent)}" ${settings.autoAccent ? "disabled" : ""}></label>
             </div>
             <div class="split">
-              <label class="check"><input type="checkbox" data-setting="ripples" ${settings.ripples ? "checked" : ""}><span>鼠标水波纹（默认关）</span></label>
-              <label class="check"><input type="checkbox" data-setting="leaves" ${settings.leaves ? "checked" : ""}><span>落叶（默认关）</span></label>
+              <label class="check"><input type="checkbox" data-setting="ripples" ${settings.ripples ? "checked" : ""}><span>鼠标水波纹</span></label>
+              <label class="check"><input type="checkbox" data-setting="leaves" ${settings.leaves ? "checked" : ""}><span>落叶</span></label>
             </div>
           </article>
           <article data-page="glass" hidden>
-            <p class="hint">高斯模糊为默认全局效果。各范围可单独覆盖，性能档位不会缩小高斯模糊范围或强度。</p>
             <div class="settings-grid">
               ${EFFECT_RANGES.map((range) => `<label><span>${RANGE_LABELS[range]}</span><select data-effect-range="${range}">${effectOptions.map(([value, label]) => `<option value="${value}" ${settings.effects[range] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
             </div>
-            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>玻璃随鼠标微倾斜并显示局部光效</span></label>
+            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>卡片与输入框跟随鼠标倾斜</span></label>
           </article>
           <article data-page="type" hidden>
-            <p class="hint">字体与颜色可以按区域分别应用。导入字体仅保存在本机 IndexedDB。</p>
             <div class="button-row">
               <button type="button" data-action="font-yahei">一键全局微软雅黑</button>
               <label class="file-button">导入字体<input data-input="font-file" type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"></label>
@@ -785,7 +1273,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             </div>
           </article>
           <article data-page="performance" hidden>
-            <p class="hint">性能设置只调整动画与特效采样，不减少高斯模糊覆盖。隐藏窗口时默认暂停可选动画。</p>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -793,13 +1280,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             ${[["antialias", "Canvas 抗锯齿"], ["pauseHidden", "后台暂停可选动画"], ["domOptimization", "限制 DOM 扫描与合并更新"], ["gpuHints", "启用 GPU 合成提示"]].map(([key, label]) => `<label class="check"><input type="checkbox" data-performance="${key}" ${settings.performance[key] ? "checked" : ""}><span>${label}</span></label>`).join("")}
           </article>
           <article data-page="usage" hidden>
-            <p class="hint">从本机 Codex 会话的 token_count 快照读取；不访问 auth.json，不上传凭据。</p>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
             <div class="usage-detail"></div>
           </article>
         </main>
         <footer>
-          <span data-control-status>本机配置 · 无云同步</span>
+          <span data-control-status></span>
           <div class="footer-actions">
             <button type="button" data-action="reset">恢复默认</button>
             ${runtime.control?.pauseBinding
@@ -833,7 +1319,38 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher:hover { background:rgba(255,255,255,.28); }
     .launcher-mark { width:20px; height:20px; display:grid; place-items:center; overflow:hidden; border-radius:7px; color:#17351c; background:transparent; font-size:12px; font-weight:700; }
     .launcher-mark img { display:block; width:100%; height:100%; object-fit:cover; }
-    .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:280px; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
+    .turn-meter { position:fixed; transform:translate(-50%,-50%); pointer-events:auto;
+      color:var(--ds-text, var(--color-text-secondary, currentColor)); font:500 11px/18px system-ui,sans-serif;
+      font-variant-numeric:tabular-nums; white-space:pre; overflow:hidden; text-overflow:ellipsis;
+      cursor:help; user-select:none; z-index:718; }
+    .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
+    .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
+    .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
+    .panel:has([data-page="usage"]:not([hidden]) .thread-grid) { width:min(960px,calc(100vw - 28px)); }
+    .thread-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr)); gap:10px; }
+    .thread-card { --tone:#697380; display:grid; gap:5px; min-width:0; background:rgba(255,255,255,.6); border:1px solid rgba(255,255,255,.45); }
+    .thread-card[data-level="1"] { --tone:#ccf3df; }
+    .thread-card[data-level="2"] { --tone:#8be0be; }
+    .thread-card[data-level="3"] { --tone:#4fbac2; }
+    .thread-card[data-level="4"] { --tone:#176d9b; }
+    .thread-card[data-level="5"] { --tone:#424994; }
+    .thread-card[data-level="6"] { --tone:#462670; }
+    .thread-card[data-level="7"] { --tone:#301648; }
+    .thread-card[data-level="8"] { --tone:#1f102f; }
+    .thread-heading,.counters { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+    .thread-heading strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .thread-heading small { flex:none; }
+    .model-line { display:flex; align-items:center; gap:7px; min-width:0; }
+    .thread-card .model { color:#344655; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .thread-card .usage-track i,.level { background:var(--tone); }
+    .level { color:white; font-weight:650; padding:1px 9px; font-size:11px; border-radius:12px; flex:none; }
+    .thread-card:is([data-level="1"],[data-level="2"],[data-level="3"]) .level { color:#0d3137; }
+    .counters { display:grid; grid-template-columns:1fr 1fr; gap:1px 5px; font-size:11px; }
+    .usage-tabs { display:flex; gap:6px; }
+    .usage-tabs button { font-size:12px; padding:6px 10px; }
+    .usage-item,.oc-row { background:rgba(255,255,255,.3); border-radius:12px; padding:10px 12px; font-size:12px; line-height:1.7; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+    .oc-row { display:flex; gap:6px; justify-content:space-between; flex-wrap:wrap; }
+    .basis { font-size:11px; line-height:1.6; opacity:.76; }
     .usage-compact { display:flex; align-items:center; gap:7px; height:100%; }
     .usage-window { display:grid; grid-template-columns:28px 1fr 36px; align-items:center; gap:7px; min-height:29px; font-size:12px; }
     .usage-window.compact { grid-template-columns:22px 48px 28px; gap:4px; min-height:18px; font-size:10px; }
@@ -845,22 +1362,23 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .usage-unavailable { color:rgba(17,17,17,.62); font-size:11px; white-space:nowrap; }
     .panel { position:fixed; z-index:1600; top:45px; right:14px; bottom:14px; width:min(430px,calc(100vw - 28px)); min-width:0; max-width:calc(100vw - 28px); overflow:hidden; border:1px solid rgba(255,255,255,.5); border-radius:24px; color:#111; background:rgba(255,255,255,.08); -webkit-backdrop-filter:blur(34px) saturate(1.48); backdrop-filter:blur(34px) saturate(1.48); box-shadow:inset 0 1px rgba(255,255,255,.72),0 22px 70px rgba(22,45,31,.2); transform-origin:top right; animation:panel-in .2s cubic-bezier(.2,.8,.2,1); }
     @keyframes panel-in { from { opacity:0; transform:translateY(-5px) scale(.985); } }
-    .panel>header { height:68px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
-    .panel>header div { display:grid; gap:2px; }
+    @media (prefers-reduced-motion:no-preference) {
+      .panel { transition: width 220ms cubic-bezier(.2,.75,.25,1); }
+    }
+    .panel>header { height:54px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
     .panel>header strong { font-size:17px; font-weight:700; }
-    .panel>header small { font-size:11px; color:rgba(17,17,17,.58); }
     .panel>header button { width:32px; height:32px; border:0; border-radius:10px; background:transparent; font-size:24px; cursor:pointer; }
     .panel>header button:hover { background:rgba(17,17,17,.08); }
     nav { height:46px; padding:6px 10px; display:flex; gap:3px; border-bottom:1px solid rgba(17,17,17,.08); }
     nav button { flex:1; border:0; border-radius:10px; background:transparent; font-size:12px; cursor:pointer; }
     nav button[aria-selected="true"] { background:rgba(255,255,255,.36); box-shadow:inset 0 1px rgba(255,255,255,.62); font-weight:650; }
-    main { position:absolute; inset:114px 0 45px; min-width:0; max-width:100%; overflow-x:hidden; overflow-y:auto; padding:16px 18px 28px; scrollbar-width:thin; }
+    main { position:absolute; inset:100px 0 45px; min-width:0; max-width:100%; overflow-x:hidden; overflow-y:auto; padding:16px 18px 28px; scrollbar-width:thin; }
     article { display:grid; width:100%; min-width:0; max-width:100%; gap:14px; overflow-x:hidden; }
     article[hidden] { display:none !important; }
     .section-title { display:flex; min-width:0; max-width:100%; align-items:baseline; justify-content:space-between; gap:12px; }
     .section-title>* { min-width:0; max-width:100%; }
     .section-title span { font-size:13px; font-weight:700; }
-    .section-title b,.section-title small { color:rgba(17,17,17,.58); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .section-title b { color:rgba(17,17,17,.58); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     label { display:grid; gap:6px; color:rgba(17,17,17,.72); font-size:11px; }
     select,input[type="color"] { width:100%; min-width:0; max-width:100%; height:34px; border:1px solid rgba(17,17,17,.12); border-radius:10px; background:rgba(255,255,255,.26); padding:0 10px; outline:none; text-overflow:ellipsis; }
     select:focus,input:focus { border-color:rgba(61,151,78,.52); box-shadow:0 0 0 3px rgba(83,180,102,.12); }
@@ -877,7 +1395,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
     .settings-grid label { min-width:0; }
     .settings-grid label>span { font-weight:650; color:#111; }
-    .hint { margin:0; padding:11px 12px; border-radius:12px; background:rgba(255,255,255,.2); color:rgba(17,17,17,.68); font-size:11px; line-height:1.55; }
     .type-grid { display:block; }
     .type-row { display:grid; grid-template-columns:58px 1fr 54px 44px; align-items:center; gap:7px; min-height:48px; border-bottom:1px solid rgba(17,17,17,.08); }
     .type-row b { font-size:11px; }
@@ -896,16 +1413,33 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     footer button.danger { border-color:rgba(183,39,39,.28); background:rgba(255,226,226,.48); color:#7f1717; font-weight:650; }
     footer button.danger:hover { background:rgba(255,210,210,.68); }
     footer button:disabled { cursor:wait; opacity:.62; }
+    @media (max-width:1070px) { .usage-token-compact { display:none; } .usage-window.compact { grid-template-columns:18px 26px 25px; } }
     @media (max-width:900px) { .usage-meter { display:none; } .launcher { right:118px; } }
     @media (prefers-reduced-motion:reduce) { .panel { animation:none; } }
   `;
 
+  let tabFade;
   const showTab = (name) => {
+    const content = panel.querySelector("main");
+    const pages = content.querySelectorAll("[data-page]");
+    if (shadow.querySelector('[data-tab][aria-selected="true"]')?.dataset.tab === name) return;
     for (const button of shadow.querySelectorAll("[data-tab]")) {
       button.setAttribute("aria-selected", button.dataset.tab === name ? "true" : "false");
     }
-    for (const page of shadow.querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== name;
-    if (name === "usage") renderUsage();
+    const swap = () => {
+      for (const page of pages) page.hidden = page.dataset.page !== name;
+      content.scrollTop = 0;
+      if (name === "usage") renderUsage();
+    };
+    const opacity = getComputedStyle(content).opacity;
+    tabFade?.cancel();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return swap();
+    tabFade = content.animate([{ opacity }, { opacity: 0 }], { duration: 90, easing: "ease-in" });
+    tabFade.onfinish = event => {
+      if (event.target !== tabFade) return;
+      swap();
+      tabFade = content.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+    };
   };
   const setPanelOpen = (open) => {
     panelOpen = Boolean(open);
@@ -928,6 +1462,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const button = event.target.closest("button,[data-tab],.usage-meter");
     if (!button) return;
     if (button.classList.contains("launcher")) return setPanelOpen(!panelOpen);
+    const usageTarget = event.target.closest("[data-usage]");
+    if (usageTarget) {
+      usageView = usageTarget.dataset.usage;
+      setPanelOpen(true);
+      showTab("usage");
+      renderUsage();
+      panel.querySelector("main").scrollTop = 0;
+      return;
+    }
     if (button.classList.contains("usage-meter")) {
       setPanelOpen(true);
       return showTab("usage");
@@ -1089,53 +1632,56 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
 
   const glassSelector = [
     '[data-ds-part="composer"]',
-    '[role="menu"]', '[data-radix-popper-content-wrapper]>*',
-    '.dream-skin-tilt', '.dream-capability-card', '[class*="rounded-xl"][class*="border"]',
-    '[class*="rounded-2xl"][class*="border"]',
+    '[data-dream-capability-card]', '[data-ds-part="tool-card"]',
+    '[class*="rounded-xl"][class*="border"]', '[class*="rounded-2xl"][class*="border"]',
   ].join(",");
+  let pointerSample;
   const resetActiveGlass = () => {
     if (!activeGlass) return;
-    activeGlass.classList.remove("dream-skin-glass-active");
-    activeGlass.style.removeProperty("--dream-tilt-x");
-    activeGlass.style.removeProperty("--dream-tilt-y");
+    activeGlass.removeAttribute("data-dream-glass-active");
+    for (const key of ["tilt-x", "tilt-y", "shift-x", "shift-y"]) {
+      activeGlass.style.removeProperty("--dream-" + key);
+    }
     activeGlass = null;
-    const light = document.getElementById(LIGHT_ID);
-    if (light) light.hidden = true;
   };
-  const updateGlassPointer = (event) => {
-    if (!settings.glassMotion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const candidate = event.target?.closest?.(glassSelector);
-    if (!candidate || host?.contains(candidate)) return resetActiveGlass();
+  const clearPointer = () => {
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    pointerFrame = 0;
+    pointerSample = null;
+    resetActiveGlass();
+  };
+  const paintPointer = () => {
+    pointerFrame = 0;
+    const { target, clientX, clientY } = pointerSample;
+    pointerSample = null;
+    const candidate = target?.closest?.('[data-ds-part="composer"]') || target?.closest?.(glassSelector);
+    if (!candidate || host?.contains(candidate) || candidate.closest(
+      '[data-user-message-bubble],[data-markdown-text-style],[role="menu"],[data-radix-popper-content-wrapper]'
+    )) return resetActiveGlass();
     if (candidate.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) {
       return resetActiveGlass();
     }
     const rect = candidate.getBoundingClientRect();
-    if (rect.width < 80 || rect.height < 34 || rect.width > innerWidth * 0.82 || rect.height > innerHeight * 0.72) {
+    if (rect.width < 80 || rect.height < 34 || rect.width > innerWidth * .82 || rect.height > innerHeight * .72) {
       return resetActiveGlass();
     }
     if (candidate !== activeGlass) {
       resetActiveGlass();
       activeGlass = candidate;
-      activeGlass.classList.add("dream-skin-glass-active");
+      activeGlass.setAttribute("data-dream-glass-active", "");
     }
-    if (pointerFrame) return;
-    const clientX = event.clientX;
-    const clientY = event.clientY;
-    pointerFrame = requestAnimationFrame(() => {
-      pointerFrame = 0;
-      if (!activeGlass) return;
-      const current = activeGlass.getBoundingClientRect();
-      const x = clamp((clientX - current.left) / current.width, 0, 1);
-      const y = clamp((clientY - current.top) / current.height, 0, 1);
-      activeGlass.style.setProperty("--dream-tilt-x", `${((0.5 - y) * 2.1).toFixed(2)}deg`);
-      activeGlass.style.setProperty("--dream-tilt-y", `${((x - 0.5) * 2.5).toFixed(2)}deg`);
-      const light = document.getElementById(LIGHT_ID);
-      if (light) {
-        light.hidden = false;
-        light.style.left = `${clientX - 110}px`;
-        light.style.top = `${clientY - 110}px`;
-      }
-    });
+    const x = clamp((clientX - rect.left) / rect.width, 0, 1) * 2 - 1;
+    const y = clamp((clientY - rect.top) / rect.height, 0, 1) * 2 - 1;
+    candidate.style.setProperty("--dream-tilt-x", `${(-4 * y).toFixed(2)}deg`);
+    candidate.style.setProperty("--dream-tilt-y", `${(5 * x).toFixed(2)}deg`);
+    candidate.style.setProperty("--dream-shift-x", `${(8 * x).toFixed(2)}px`);
+    candidate.style.setProperty("--dream-shift-y", `${(5 * y).toFixed(2)}px`);
+  };
+  const updateGlassPointer = (event) => {
+    if (!settings.glassMotion || event.pointerType === "touch" ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches) return clearPointer();
+    pointerSample = event;
+    if (!pointerFrame) pointerFrame = requestAnimationFrame(paintPointer);
   };
 
   const onPointerMove = (event) => {
@@ -1201,23 +1747,85 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!activeResizeGesture) releaseStaleDragOverlays();
   };
   const onPrimaryPointerRelease = (event) => {
+    if (event?.type === "blur") onVisibility();
+    if (event?.type === "blur" || event?.type === "pointercancel") clearPointer();
     if (event?.isPrimary === false) return;
     primaryPointerDown = false;
     activeResizeGesture = false;
     scheduleDragOverlayRelease();
   };
   const onPointerOut = (event) => {
-    if (!event.relatedTarget) resetActiveGlass();
+    if (!event.relatedTarget) clearPointer();
   };
   const onVisibility = () => {
-    if (document.hidden && settings.performance.pauseHidden) {
+    const idle = document.hidden || document.hasFocus?.() === false;
+    if (idle) setAttr("data-dream-idle", "true");
+    else root.removeAttribute("data-dream-idle");
+    if (idle || root.hasAttribute("data-dream-viewing-image")) {
+      clearPointer();
+      clearTimeout(typingTimer);
+      typingEffects.clear();
+      advanceTyping();
+      for (const piece of confettiNodes) piece.remove();
+      confettiNodes.clear();
       if (animationFrame) cancelAnimationFrame(animationFrame);
       animationFrame = 0;
       videoNode?.pause();
     } else {
       videoNode?.play().catch(() => {});
+      renderUsage();
       ensureAnimation();
     }
+  };
+
+  const browserHost = (webview) => {
+    let node = webview?.parentElement;
+    while (node?.parentElement && node.parentElement !== document.body) node = node.parentElement;
+    return node?.parentElement === document.body && node.id !== "root" ? node : null;
+  };
+  const browserActive = (webview) => {
+    let node = webview;
+    while (node && node !== document.body) {
+      const style = node.style;
+      if (style && (style.visibility === "hidden" || style.display === "none" ||
+        style.pointerEvents === "none" || style.opacity === "0")) return false;
+      node = node.parentElement;
+    }
+    return node === document.body;
+  };
+  const syncBrowserHosts = () => {
+    const hosts = new Map();
+    for (const webview of document.querySelectorAll("webview")) {
+      const hostNode = browserHost(webview);
+      if (hostNode) hosts.set(hostNode, Boolean(hosts.get(hostNode) || browserActive(webview)));
+    }
+    for (const node of document.querySelectorAll('[data-dream-browser-host]')) {
+      if (!hosts.has(node)) node.removeAttribute("data-dream-browser-host");
+    }
+    for (const [node, active] of hosts) {
+      const value = active ? "active" : "inactive";
+      if (node.getAttribute("data-dream-browser-host") !== value) {
+        node.setAttribute("data-dream-browser-host", value);
+      }
+    }
+  };
+  const browserMutationRelevant = (record) => {
+    const relevantNode = (node) => Boolean(node?.nodeType === 1 &&
+      node !== document.body && node !== document.documentElement && node.id !== "root" &&
+      (node.tagName === "WEBVIEW" || node.hasAttribute?.("data-dream-browser-host") ||
+        node.closest?.('[data-dream-browser-host]') || node.querySelector?.("webview")));
+    if (relevantNode(record.target)) return true;
+    return record.type === "childList" &&
+      [...record.addedNodes, ...record.removedNodes].some(relevantNode);
+  };
+  const onBrowserResize = () => {
+    setAttr("data-dream-browser-reflow", "true");
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    browserReflowTimer = setTimeout(() => {
+      browserReflowTimer = 0;
+      syncBrowserHosts();
+      root.removeAttribute("data-dream-browser-reflow");
+    }, 180);
   };
 
   const install = async () => {
@@ -1225,21 +1833,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.getElementById(HOST_ID)?.remove();
     document.getElementById(MEDIA_ID)?.remove();
     document.getElementById(CHROME_GLASS_ID)?.remove();
-    document.getElementById(LIGHT_ID)?.remove();
     mediaLayer = document.createElement("div");
     mediaLayer.id = MEDIA_ID;
-    mediaLayer.innerHTML = '<canvas class="dream-skin-ripples"></canvas><canvas class="dream-skin-leaves"></canvas>';
+    mediaLayer.innerHTML = '<canvas data-dream-particles="ripples"></canvas><canvas data-dream-particles="leaves"></canvas>';
     document.body.prepend(mediaLayer);
-    rippleCanvas = mediaLayer.querySelector(".dream-skin-ripples");
-    leafCanvas = mediaLayer.querySelector(".dream-skin-leaves");
+    rippleCanvas = mediaLayer.querySelector('[data-dream-particles="ripples"]');
+    leafCanvas = mediaLayer.querySelector('[data-dream-particles="leaves"]');
     chromeGlassLayer = document.createElement("div");
     chromeGlassLayer.id = CHROME_GLASS_ID;
     chromeGlassLayer.setAttribute("aria-hidden", "true");
+    chromeGlassLayer.innerHTML = `<svg width="0" height="0"><defs>
+      <linearGradient id="dream-week-spectrum" x2="1" y2="1">
+        <stop stop-color="#00c899"/><stop offset=".28" stop-color="#038ff5"/>
+        <stop offset=".55" stop-color="#9c38fe"/><stop offset=".78" stop-color="#ff3586"/>
+        <stop offset="1" stop-color="#ff9e16"/>
+      </linearGradient></defs></svg>`;
     mediaLayer.after(chromeGlassLayer);
-    const light = document.createElement("div");
-    light.id = LIGHT_ID;
-    light.hidden = true;
-    document.body.appendChild(light);
     host = document.createElement("div");
     host.id = HOST_ID;
     host.setAttribute("data-dream-skin-ui", "true");
@@ -1248,9 +1857,37 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
     shadow.addEventListener("click", onShadowClick);
+    shadow.addEventListener("keydown", event => {
+      if (event.target.matches('[data-usage][role="button"]') && ["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        event.target.click();
+      }
+    });
     shadow.addEventListener("change", onShadowChange);
     resizeObserver = new ResizeObserver(sizeCanvases);
     resizeObserver.observe(document.documentElement);
+    observeInk();
+    syncBrowserHosts();
+    const viewerSelector = ".codex-dialog [data-image-text-overflow], .codex-dialog [data-viewer-toolbar-drag-handle]";
+    const syncViewer = () => {
+      const viewing = !!document.querySelector(viewerSelector);
+      if (viewing === root.hasAttribute("data-dream-viewing-image")) return;
+      if (viewing) setAttr("data-dream-viewing-image", "true");
+      else root.removeAttribute("data-dream-viewing-image");
+      onVisibility();
+    };
+    syncViewer();
+    browserObserver = new MutationObserver((records) => {
+      if (records.some(r => r.type === "childList" &&
+        [...r.addedNodes, ...r.removedNodes].some(n => n.nodeType === 1 &&
+          (n.matches(".codex-dialog, .codex-dialog-overlay, [data-image-text-overflow], [data-viewer-toolbar-drag-handle]") ||
+           n.querySelector(".codex-dialog, [data-image-text-overflow]"))))) syncViewer();
+      if (records.some(browserMutationRelevant)) syncBrowserHosts();
+    });
+    browserObserver.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"],
+    });
+    window.addEventListener("resize", onBrowserResize);
     dragOverlayObserver = new MutationObserver(onDragOverlayMutations);
     dragOverlayObserver.observe(document.body, {
       childList: true,
@@ -1262,36 +1899,69 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.addEventListener("pointerup", onPrimaryPointerRelease, true);
     document.addEventListener("pointercancel", onPrimaryPointerRelease, true);
     window.addEventListener("blur", onPrimaryPointerRelease);
-    document.addEventListener("pointermove", onPointerMove, { passive: true });
-    document.addEventListener("pointerout", onPointerOut, { passive: true });
+    window.addEventListener("focus", onVisibility);
+    onVisibility();
+    document.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    document.addEventListener("pointerout", onPointerOut, { passive: true, capture: true });
     document.addEventListener("visibilitychange", onVisibility);
     await installImportedFont().catch(() => false);
+    if (destroyed) return;
     applyRangeSettings();
     await configureMediaNode();
+    if (destroyed) return;
     renderUsage();
     scheduleDragOverlayRelease();
     reconcileCapabilityCards();
   };
 
+  const updateTurn = (id, turn) => {
+    if (destroyed || id !== threadId()) return;
+    usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
+    else reconcileTurnMeter();
+  };
   const updateUsage = (next) => {
-    if (next && typeof next === "object") usageSnapshot = next;
-    renderUsage();
+    if (next && typeof next === "object") {
+      usageSnapshot = next;
+      runtime.usage = next;
+    }
+    if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
   };
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    tabFade?.cancel();
+    tabFade = null;
     if (destroyed) return;
     destroyed = true;
+    mediaGeneration += 1;
     if (typeof document.removeEventListener === "function") {
       if (bodyReadyHandler) document.removeEventListener("DOMContentLoaded", bodyReadyHandler);
       document.removeEventListener("pointerdown", onPrimaryPointerDown, true);
       document.removeEventListener("pointerup", onPrimaryPointerRelease, true);
       document.removeEventListener("pointercancel", onPrimaryPointerRelease, true);
-      document.removeEventListener("pointermove", onPointerMove);
-      document.removeEventListener("pointerout", onPointerOut);
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerout", onPointerOut, true);
       document.removeEventListener("visibilitychange", onVisibility);
     }
     window.removeEventListener("blur", onPrimaryPointerRelease);
+    window.removeEventListener("focus", onVisibility);
+    root.removeAttribute("data-dream-idle");
+    window.removeEventListener("resize", onBrowserResize);
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    root.removeAttribute("data-dream-viewing-image");
+    allowanceButton?.removeAttribute("data-dream-allowance");
+    profileShell?.removeAttribute("data-dream-profile-shell");
+    splitObserver?.disconnect();
+    clearInk();
+    turnResize?.disconnect();
+    window.removeEventListener("scroll", positionTurnMeter, true);
+    window.removeEventListener("resize", positionTurnMeter);
+    browserObserver?.disconnect();
+    root.removeAttribute("data-dream-browser-reflow");
+    for (const node of document.querySelectorAll('[data-dream-browser-host]')) {
+      node.removeAttribute("data-dream-browser-host");
+    }
     if (dragOverlayReleaseTimer) clearTimeout(dragOverlayReleaseTimer);
     if (animationFrame) cancelAnimationFrame(animationFrame);
     if (pointerFrame) cancelAnimationFrame(pointerFrame);
@@ -1304,13 +1974,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     chromeGlassLayer = null;
     wallpaperBackdropNode = null;
     document.getElementById(CAPABILITY_GRID_ID)?.remove();
-    for (const nativeGroup of document.querySelectorAll?.(
-      '[data-dream-native-suggestions="hidden"]',
-    ) || []) {
+    for (const nativeGroup of hiddenSuggestions) {
       nativeGroup.removeAttribute("data-dream-native-suggestions");
-      nativeGroup.style?.removeProperty?.("display");
     }
-    document.getElementById(LIGHT_ID)?.remove();
+    hiddenSuggestions.clear();
     if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
     if (importedFontUrl) URL.revokeObjectURL(importedFontUrl);
     if (globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ === updateUsage) {
@@ -1319,6 +1986,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     for (const attribute of [...root.attributes]) {
       if (attribute.name.startsWith("data-dream-effect-") ||
           attribute.name.startsWith("data-dream-wallpaper-") ||
+          attribute.name.startsWith("data-dream-font-") ||
+          attribute.name.startsWith("data-dream-color-") ||
           ["data-dream-auto-accent", "data-dream-ripples", "data-dream-leaves",
             "data-dream-glass-motion", "data-dream-dom-optimization", "data-dream-gpu-hints",
             "data-dream-antialias", "data-dream-control-customized",
@@ -1334,16 +2003,26 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
 
-  if (document.body) install();
+  const start = () => {
+    install().catch((error) => console.warn("[dream-skin] control center unavailable", error));
+  };
+  if (document.body) start();
   else if (typeof document.addEventListener === "function") {
-    bodyReadyHandler = () => install();
+    bodyReadyHandler = start;
     document.addEventListener("DOMContentLoaded", bodyReadyHandler, { once: true });
   }
   return {
     cleanup,
     updateUsage,
+    updateTurn,
     apply: applyRangeSettings,
-    reconcile: reconcileCapabilityCards,
+    threadId,
+    reconcile() {
+      observeInk();
+      sidebarUsage(threadRows().length);
+      reconcileCapabilityCards();
+      reconcileTurnMeter();
+    },
     open: () => setPanelOpen(true),
     close: () => setPanelOpen(false),
     isOpen: () => panelOpen,

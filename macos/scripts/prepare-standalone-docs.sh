@@ -97,6 +97,9 @@ temporary="${NOTICE}.standalone"
 /usr/bin/sed \
   -e 's#`\.\./docs/#`docs/#g' \
   -e 's#- `\.\./windows/assets/dream-reference.jpg`#- `windows/assets/dream-reference.jpg` (full repository only; not included in this macOS archive)#' \
+  -e 's#`\.\./windows/presets/preset-nahida-forest-bloom/background.jpg`#`windows/presets/preset-nahida-forest-bloom/background.jpg` (full repository only; not included in this macOS archive)#' \
+  -e 's#`\.\./windows/assets/nahida-dream-skin.png`#`windows/assets/nahida-dream-skin.png` (full repository only; not included in this macOS archive)#' \
+  -e 's#`\.\./windows/assets/codex-dream-skin.ico`#`windows/assets/codex-dream-skin.ico` (full repository only; not included in this macOS archive)#' \
   -e "s#They are included at the maintainer's direction as a local theme preset, source archive, and real runtime previews\.#The macOS preset and documentation images are included at the maintainer's direction as a local theme preset, source archive, and real runtime previews. The Windows counterpart is listed for full-repository license coverage and is not included in this macOS archive.#" \
   "$NOTICE" > "$temporary"
 /bin/mv "$temporary" "$NOTICE"

@@ -2,8 +2,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createLocalRuntimeBridge, readLatestCodexUsage } from "../scripts/local-runtime-bridge.mjs";
-import { loadPayload } from "../scripts/injector.mjs";
+import { createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn } from "../scripts/local-runtime-bridge.mjs";
+import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
+
+const turnEvent = (second, type, extra = {}) => JSON.stringify({
+  type: type === "turn_context" ? type : "event_msg", timestamp: new Date(second * 1000).toISOString(),
+  payload: { type, ...extra },
+});
+const sample = (second, total, used) => turnEvent(second, "token_count", {
+  info: { total_token_usage: { total_tokens: total }, last_token_usage: {
+    input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100, reasoning_output_tokens: 30, total_tokens: 1100,
+  } },
+  rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: 12000 } },
+});
+const log = [sample(1, 1100, 8), turnEvent(2, "task_started"), turnEvent(2, "turn_context", { model: "gpt-6.3-astra" }),
+  sample(4, 2200, 8), sample(5, 2200, 8), sample(11, 3300, 9), turnEvent(12, "task_complete")].join("\n");
+assert.deepEqual(summarizeTurn(log), { tokens: 2200, tps: 20, usd: 0.01184, quota: [{ label: "5h", percent: 1 }] });
+assert.equal(summarizeTurn(log.replace("gpt-6.3-astra", "unknown")).usd, null);
+assert.equal(summarizeTurn(log + "\n" + turnEvent(15, "task_started")), null);
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-local-bridge-"));
 const steamRoot = path.join(root, "Steam");
@@ -172,6 +188,44 @@ const previousSteamPath = process.env.STEAM_PATH;
 process.env.STEAM_PATH = steamRoot;
 let bridge;
 try {
+  const checkpoint = path.join(root, "desktop-turns.json");
+  const id = "019abcde-1234-4567-8abc-0123456789ab";
+  const turn = "019abcde-1234-4567-8abc-0123456789ac";
+  const started = turnEvent(1, "task_started", { turn_id: turn });
+  assert.equal(unfinishedDesktopTurn(started, id), turn);
+  for (const type of ["task_complete", "turn_aborted", "request_user_input", "error"]) {
+    assert.equal(unfinishedDesktopTurn(started + "\n" + turnEvent(2, type), id), null);
+  }
+  const bridgeState = { recoveryTurn: async () => turn, hasSession: () => true };
+  const pendingSession = { evaluate: async code => {
+    if (code.includes("URLSearchParams")) return { codex: true };
+    if (code.includes("const busy")) return false;
+    return true;
+  } };
+  const first = desktopRecovery(checkpoint, "before", bridgeState);
+  await first.tick(pendingSession, new Set([id]));
+  const next = desktopRecovery(checkpoint, "after", bridgeState);
+  await next.tick(pendingSession, new Set());
+  const state = JSON.parse(await fs.readFile(checkpoint, "utf8"));
+  assert.equal(state.pending[0].turn, turn, "A missing Continue button must leave the turn pending");
+  state.pending[0].retry = 0;
+  await fs.writeFile(checkpoint, JSON.stringify(state));
+  let clicks = 0;
+  const readySession = { evaluate: async code => {
+    if (code.includes("URLSearchParams")) return { codex: true };
+    if (code.includes("button.click()")) {
+      clicks++;
+      bridgeState.recoveryTurn = async () => id;
+      return "clicked";
+    }
+    return true;
+  } };
+  const reloaded = desktopRecovery(checkpoint, "after", bridgeState);
+  await reloaded.tick(readySession, new Set());
+  await reloaded.tick(readySession, new Set([id]));
+  assert.equal(clicks, 1);
+  assert.equal(JSON.parse(await fs.readFile(checkpoint, "utf8")).pending.length, 0);
+
   const usage = await readLatestCodexUsage(codexHome);
   assert.equal(usage.windows.length, 2);
   assert.deepEqual(usage.windows.map((entry) => entry.label), ["5h", "7d"]);
@@ -184,8 +238,15 @@ try {
 
   const payloadWithoutUsage = await loadPayload(undefined, null, {});
   const payloadWithUsage = await loadPayload(undefined, null, { usage });
+  const oneShotPayload = await loadPayload();
   assert.equal(payloadWithUsage.revision, payloadWithoutUsage.revision,
     "Dynamic usage data must not change the visual verification revision.");
+  assert.equal(payloadWithUsage.revision, oneShotPayload.revision,
+    "A one-shot verifier must agree with the watcher's visual revision.");
+  assert.equal(Object.hasOwn(oneShotPayload.theme, "runtime"), false,
+    "A one-shot injection must leave an existing watcher runtime available to the renderer.");
+  assert.ok(payloadWithUsage.payload.includes(`"runtime":${JSON.stringify({ usage })}`),
+    "The renderer payload must contain the current local usage snapshot.");
   assert.notEqual(payloadWithUsage.payload, payloadWithoutUsage.payload,
     "Dynamic usage data must still reach the renderer payload.");
 
@@ -199,6 +260,33 @@ try {
     /^__CODEX_DREAM_SKIN_PAUSE_[a-f0-9]{32}$/,
     "Every watcher must expose an unguessable per-process pause binding.",
   );
+  const sent = [];
+  let bindingListener;
+  let pauseRequests = 0;
+  const session = {
+    on(method, listener) {
+      assert.equal(method, "Runtime.bindingCalled");
+      bindingListener = listener;
+    },
+    async send(method, params) { sent.push({ method, params }); },
+  };
+  await attachEmergencyPauseBinding(session, bridge.config.control.pauseBinding, () => { pauseRequests += 1; });
+  assert.deepEqual(sent, [{
+    method: "Runtime.addBinding", params: { name: bridge.config.control.pauseBinding },
+  }]);
+  bindingListener({ name: "unrelated" });
+  bindingListener({ name: bridge.config.control.pauseBinding });
+  assert.equal(pauseRequests, 1);
+
+  const pauseDirectory = path.join(root, "pause-state");
+  const pauseFile = path.join(pauseDirectory, "paused");
+  await fs.mkdir(pauseDirectory);
+  await writePauseMarker(pauseFile);
+  await writePauseMarker(pauseFile);
+  assert.equal((await fs.readFile(pauseFile, "utf8")).trim(), "paused");
+  const linkedDirectory = path.join(root, "linked-pause-state");
+  await fs.symlink(pauseDirectory, linkedDirectory, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(writePauseMarker(path.join(linkedDirectory, "other-marker")), /unsafe pause marker directory/);
   const item = bridge.config.wallpaperEngine.catalog.find((entry) => entry.id === projectId);
   assert.ok(item?.playable);
   assert.equal(item.title, "Nahida Test Video");

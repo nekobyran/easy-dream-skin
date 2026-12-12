@@ -2,6 +2,7 @@
 param(
   [switch]$Install,
   [switch]$LaunchTray,
+  [switch]$ShowWindow,
   [switch]$Uninstall,
   [switch]$Silent
 )
@@ -12,7 +13,8 @@ $payloadScripts = Join-Path $payloadRoot 'scripts'
 $commonPath = Join-Path $payloadScripts 'common-windows.ps1'
 $themePath = Join-Path $payloadScripts 'theme-windows.ps1'
 $stateRoot = Join-Path $env:LOCALAPPDATA 'CodexDreamSkin'
-$startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Codex Dream Skin.lnk'
+$startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Nahida Codex Dream Skin.lnk'
+$managerMaintenance = $null
 
 function Show-DreamSkinBootstrapMessage {
   param(
@@ -67,6 +69,8 @@ try {
   $engine = Get-DreamSkinRuntimeEnginePaths -StateRoot $stateRoot
   if ($Uninstall) {
     Stop-DreamSkinTrayProcess -ScriptPaths @($engine.Tray) -RequireStopped
+    Stop-DreamSkinThemeManagerProcess -StateRoot $stateRoot
+    $managerMaintenance = Enter-DreamSkinThemeManagerMaintenance
     $restoreRequired = (Test-Path -LiteralPath $engine.Root -PathType Container) -or
       (Test-Path -LiteralPath (Join-Path $stateRoot 'config.before-dream-skin.toml') -PathType Leaf)
     if ($restoreRequired -and -not (Test-Path -LiteralPath $engine.Restore -PathType Leaf)) {
@@ -96,15 +100,51 @@ try {
     -not (Test-Path -LiteralPath $payloadNodeLicense -PathType Leaf)) {
     throw 'The installer payload is missing its bundled Node.js runtime. Re-download Setup.exe.'
   }
+  function ConvertTo-DreamSkinBootstrapSemVer {
+    param([Parameter(Mandatory = $true)][string]$Value)
+    if ($Value -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$') {
+      return $null
+    }
+    $preRank = if ($Matches[4]) {
+      switch ($Matches[4]) {
+        'alpha' { 0 }
+        'beta' { 1 }
+        'rc' { 2 }
+      }
+    } else { 3 }
+    $preNum = if ($Matches[5]) { [int]$Matches[5] } else { 0 }
+    return [pscustomobject]@{
+      Major = [int]$Matches[1]
+      Minor = [int]$Matches[2]
+      Patch = [int]$Matches[3]
+      PreRank = $preRank
+      PreNumber = $preNum
+    }
+  }
+
+  function Compare-DreamSkinBootstrapSemVer {
+    param($Left, $Right)
+    foreach ($prop in @('Major', 'Minor', 'Patch', 'PreRank', 'PreNumber')) {
+      if ($Left.$prop -ne $Right.$prop) {
+        return $Left.$prop.CompareTo($Right.$prop)
+      }
+    }
+    return 0
+  }
+
   $payloadVersion = ([System.IO.File]::ReadAllText((Join-Path $payloadRoot 'VERSION'))).Trim()
-  if ($payloadVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+  $payloadSemVer = ConvertTo-DreamSkinBootstrapSemVer -Value $payloadVersion
+  if ($null -eq $payloadSemVer) {
     throw "The installer payload version is invalid: $payloadVersion"
   }
   $installedVersion = if (Test-Path -LiteralPath $engine.Version -PathType Leaf) {
     ([System.IO.File]::ReadAllText($engine.Version)).Trim()
   } else { '' }
-  if ($installedVersion -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -and
-    ([version]$installedVersion) -gt ([version]$payloadVersion)) {
+  $installedSemVer = if ($installedVersion) {
+    ConvertTo-DreamSkinBootstrapSemVer -Value $installedVersion
+  } else { $null }
+  if ($null -ne $installedSemVer -and
+    (Compare-DreamSkinBootstrapSemVer -Left $installedSemVer -Right $payloadSemVer) -gt 0) {
     throw "A newer Codex Dream Skin v$installedVersion is already installed. Download that version or newer instead of downgrading to v$payloadVersion."
   }
   $backupExists = Test-Path -LiteralPath (Join-Path $stateRoot 'config.before-dream-skin.toml') -PathType Leaf
@@ -112,14 +152,18 @@ try {
     'VERSION',
     'assets\codex-dream-skin.ico',
     'assets\control-center.js',
+    'assets\nahida-dream-skin.png',
+    'assets\cdp-json.mjs',
+    'assets\renderer-readiness.mjs',
     'assets\dream-reference.jpg',
     'assets\dream-skin.css',
-    'assets\nahida-dream-skin.png',
     'assets\renderer-inject.js',
     'assets\safe-css-policy.json',
     'assets\safe-css-validator.mjs',
     'assets\selectors.json',
     'assets\theme-package-validator.mjs',
+    'assets\theme-preferences.mjs',
+    'assets\appearance-presets.json',
     'assets\theme.json',
     'presets\preset-nahida-forest-bloom\background.jpg',
     'presets\preset-nahida-forest-bloom\theme.json',
@@ -131,10 +175,15 @@ try {
     'scripts\injector.mjs',
     'scripts\local-runtime-bridge.mjs',
     'scripts\install-dream-skin.ps1',
+    'scripts\localization-windows.ps1',
+    'scripts\native-manager.ps1',
     'scripts\restore-dream-skin.ps1',
     'scripts\start-dream-skin.ps1',
     'scripts\theme-windows.ps1',
+    'assets\theme-manager\DreamSkin.ThemeManager.exe',
+    'assets\theme-manager\DreamSkin.PackageLauncher.dll',
     'scripts\tray-dream-skin.ps1',
+    'scripts\validate-native-css.mjs',
     'scripts\validate-safe-css-file.mjs',
     'scripts\verify-dream-skin.ps1',
     'runtime\node\node.exe',
@@ -150,6 +199,9 @@ try {
   if ($needsInstall) {
     Wait-DreamSkinCodexClosedForSetup
     Stop-DreamSkinTrayProcess -ScriptPaths @($engine.Tray) -RequireStopped
+    # Close before install acquires Operation: FormClosing must be able to
+    # acquire that lock itself to save a pending transparency adjustment.
+    Stop-DreamSkinThemeManagerProcess -StateRoot $stateRoot
     & (Join-Path $payloadScripts 'install-dream-skin.ps1') -NoShortcuts
     $engine = Get-DreamSkinRuntimeEnginePaths -StateRoot $stateRoot
     $committedVersion = if (Test-Path -LiteralPath $engine.Version -PathType Leaf) {
@@ -164,14 +216,20 @@ try {
     }
   }
 
-  if ($LaunchTray -and -not (Test-DreamSkinTrayActive)) {
+  if ($LaunchTray) {
     $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
     $argumentLine = '-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File ' +
       (ConvertTo-DreamSkinProcessArgument -Value $engine.Tray)
+    if ($ShowWindow) { $argumentLine += ' -ShowWindow' }
     Start-Process -FilePath $powershell -ArgumentList $argumentLine -WindowStyle Hidden | Out-Null
   }
 } catch {
   Show-DreamSkinBootstrapMessage -Message $_.Exception.Message -Kind Error
   Write-Error $_
   exit 1
+} finally {
+  if ($null -ne $managerMaintenance) {
+    $managerMaintenance.ReleaseMutex()
+    $managerMaintenance.Dispose()
+  }
 }

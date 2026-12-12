@@ -13,6 +13,37 @@ It does **not** grant rights to:
 - Any user-supplied images or third-party artwork you drop into a theme
 - Character likenesses, franchise art, or celebrity imagery
 
+## DSH Wallpaper Engine appearance presets
+
+The built-in appearance palettes adapt preset settings from
+[DSH Wallpaper Engine](https://github.com/elysia395/dsh-wallpaper-engine/tree/260dd0b8975b968dc51f6163f2141a14af3863fd/lib/glass-presets).
+Dream Skin uses its own renderer. The adapted presets include color, tint and
+glass settings for the current wallpaper.
+
+```text
+MIT License
+
+Copyright (c) 2026 elysia395
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Demo artwork
 
 `assets/portal-hero.png` is original abstract geometric art generated for this open-source repository (no characters). Replace it with your own image before shipping a branded theme to customers.
@@ -23,15 +54,26 @@ It does **not** grant rights to:
 by [seansong-ideogram](https://github.com/seansong-ideogram) through pull request
 [#134](https://github.com/Fei-Away/Codex-Dream-Skin/pull/134) for inclusion in
 this MIT-licensed project. It is the redistributable default artwork included in
-the public macOS and Windows installers. Its name and artwork do not imply
+the public macOS installer. Its name and artwork do not imply
 OpenAI/Codex affiliation or endorsement.
+
+## Windows Nahida Edition artwork
+
+The Windows installer includes these character-themed assets:
+
+- `../windows/assets/dream-reference.jpg` (default background)
+- `../windows/presets/preset-nahida-forest-bloom/background.jpg` (the same default background)
+- `../windows/assets/nahida-dream-skin.png` and `../windows/assets/codex-dream-skin.ico` (branding)
+
+These assets and any associated character rights are separate from the MIT
+software license. Their inclusion does not grant redistribution or commercial
+use rights. Downstream distributors must independently confirm authorization.
 
 ## Arina Hashimoto reference material
 
 The following user/maintainer-supplied files are excluded from the MIT software license:
 
 - `presets/preset-arina-hashimoto/background.jpg`
-- `../windows/assets/dream-reference.jpg`
 - `../docs/images/presets/arina-hashimoto-source.png`
 - `../docs/images/presets/arina-hashimoto-light.jpg`
 - `../docs/images/presets/arina-hashimoto-dark.jpg`

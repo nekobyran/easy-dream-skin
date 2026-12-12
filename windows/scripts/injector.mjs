@@ -1,6 +1,9 @@
 import fs from "node:fs/promises";
+import { fetchCdpJson } from "../assets/cdp-json.mjs";
+import { assessRendererReadiness, rendererReadinessExpression } from "../assets/renderer-readiness.mjs";
+import { readThemePreferences, validateAppearancePresets, validateThemePreferences, themePreferencesPath } from "../assets/theme-preferences.mjs";
 import { constants as fsConstants } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readImageMetadata } from "./image-metadata.mjs";
@@ -8,7 +11,8 @@ import {
   normalizeThemeColor,
   normalizeThemeText,
 } from "../assets/theme-package-validator.mjs";
-import { decodeAndValidateSafeCss } from "../assets/safe-css-validator.mjs";
+import { compileSafeCss, decodeAndValidateSafeCss } from "../assets/safe-css-validator.mjs";
+import { SAFE_CSS_PARTS } from "../assets/safe-css-validator.mjs";
 import { createLocalRuntimeBridge } from "./local-runtime-bridge.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -40,9 +44,36 @@ const stableTestidLiteral = (testid) => {
   }
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
-const SKIN_VERSION = "1.5.6";
+const READINESS_EXPRESSION = rendererReadinessExpression(SELECTOR_CONTRACT);
+const SKIN_VERSION = "1.6.0-beta.2";
+// .github/workflows/ci.yml's version-consistency check greps this file for a
+// literal `const SKIN_VERSION = "...";` line, so the export stays a separate
+// statement rather than an inline `export const`.
+export { SKIN_VERSION };
 const MAX_ART_BYTES = 10 * 1024 * 1024;
 const MAX_SAFE_CSS_BYTES = 256 * 1024;
+export async function loadAppearancePresets(catalogPath = path.join(root, "assets", "appearance-presets.json")) {
+  const maximum = 64 * 1024;
+  let handle;
+  try {
+    handle = await fs.open(catalogPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size < 1 || stat.size > maximum) throw new Error("Invalid appearance preset catalog");
+    const bytes = Buffer.alloc(maximum + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const result = await handle.read(bytes, length, bytes.length - length, null);
+      if (!result.bytesRead) break;
+      length += result.bytesRead;
+    }
+    if (length > maximum) throw new Error("Invalid appearance preset catalog");
+    return validateAppearancePresets(JSON.parse(bytes.subarray(0, length).toString("utf8")));
+  } catch {
+    throw new Error("Appearance preset catalog unavailable or invalid");
+  } finally {
+    await handle?.close();
+  }
+}
 const STRONG_THEME_AUDIT_MS = 30000;
 const MIN_RENDERER_VIEWPORT_WIDTH = 320;
 const MIN_RENDERER_VIEWPORT_HEIGHT = 240;
@@ -163,6 +194,7 @@ function parseArgs(argv) {
     if (arg === "--port") options.port = Number(argv[++i]);
     else if (arg === "--once") options.mode = "once";
     else if (arg === "--watch") options.mode = "watch";
+    else if (arg === "--edit-appearance") options.mode = "edit-appearance";
     else if (arg === "--verify") options.mode = "verify";
     else if (arg === "--remove") options.mode = "remove";
     else if (arg === "--begin-operation") options.mode = "begin-operation";
@@ -287,7 +319,6 @@ class CdpSession {
     });
     await this.send("Runtime.enable");
     await this.send("Page.enable");
-    await this.send("Page.setBypassCSP", { enabled: true }).catch(() => {});
     return this;
   }
 
@@ -302,8 +333,14 @@ class CdpSession {
       if (!waiter) return;
       clearTimeout(waiter.timeout);
       this.pending.delete(message.id);
-      if (message.error) waiter.reject(new Error(`${message.error.message} (${message.error.code})`));
-      else waiter.resolve(message.result);
+      if (message.error) {
+        // Keep the numeric CDP code on the rejection: classifyNativeWindowError
+        // reads it directly instead of re-parsing the human-readable message,
+        // which Codex builds are free to reword at any time.
+        const error = new Error(`${message.error.message} (${message.error.code})`);
+        error.cdpCode = message.error.code;
+        waiter.reject(error);
+      } else waiter.resolve(message.result);
       return;
     }
     for (const listener of this.listeners.get(message.method) ?? []) listener(message.params ?? {});
@@ -400,21 +437,6 @@ class BrowserIdentityAnchor {
   }
 }
 
-async function fetchCdpJson(port, resource) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2000);
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}${resource}`, {
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 async function listAppTargets(port, expectedBrowserId = null) {
   const targets = await fetchCdpJson(port, "/json/list");
   if (!Array.isArray(targets)) throw new Error("CDP target list is not an array");
@@ -456,6 +478,14 @@ function normalizedUnit(value, name) {
   return number;
 }
 
+function normalizedZoom(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1 || value > 2) {
+    throw new Error("art.zoom must be a number between 1 and 2");
+  }
+  return value;
+}
+
 function normalizedChoice(value, name, choices, fallback) {
   if (value === null || value === undefined || value === "") return fallback;
   if (!choices.has(value)) throw new Error(`${name} has an unsupported value: ${value}`);
@@ -479,6 +509,13 @@ function sameFileStat(left, right) {
     && left.ctimeMs === right.ctimeMs;
 }
 
+function isContainedRelativePath(relativePath) {
+  return relativePath !== ""
+    && !path.isAbsolute(relativePath)
+    && relativePath !== ".."
+    && !relativePath.startsWith(`..${path.sep}`);
+}
+
 async function loadSafeCss(themeRoot) {
   const cssPath = path.join(themeRoot, "theme.css");
   let handle;
@@ -499,14 +536,14 @@ async function loadSafeCss(themeRoot) {
     if (!sameFileStat(before, after) || bytes.length !== after.size) {
       throw new Error("Theme Safe CSS changed while being loaded");
     }
-    const { source, validation } = decodeAndValidateSafeCss(bytes);
-    return { path: cssPath, source, stat: after, validation };
+    const { source, runtimeSource, validation } = decodeAndValidateSafeCss(bytes);
+    return { path: cssPath, runtimeSource, source, stat: after, validation };
   } finally {
     await handle.close();
   }
 }
 
-export async function loadTheme(themeDir) {
+export async function loadTheme(themeDir, preferenceOptions = {}) {
   const realThemeDir = await fs.realpath(themeDir);
   const themePath = path.join(realThemeDir, "theme.json");
   const themeText = await fs.readFile(themePath, "utf8");
@@ -514,11 +551,14 @@ export async function loadTheme(themeDir) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Theme root must be an object");
   }
+  if (raw.schemaVersion !== 1) {
+    throw new Error("Theme must use schemaVersion 1");
+  }
   const image = normalizedText(raw.image, "image", null, 240);
   if (!image || path.isAbsolute(image)) throw new Error("Theme image must be a relative path");
   const imagePath = path.resolve(realThemeDir, image);
   const relativeImage = path.relative(realThemeDir, imagePath);
-  if (!relativeImage || relativeImage.startsWith("..") || path.isAbsolute(relativeImage)) {
+  if (!isContainedRelativePath(relativeImage)) {
     throw new Error("Theme image must remain inside the selected theme directory");
   }
   const extension = path.extname(imagePath).toLowerCase();
@@ -527,28 +567,21 @@ export async function loadTheme(themeDir) {
   }
   const realImagePath = await fs.realpath(imagePath);
   const realRelativeImage = path.relative(realThemeDir, realImagePath);
-  if (!realRelativeImage || realRelativeImage.startsWith("..") || path.isAbsolute(realRelativeImage)) {
+  if (!isContainedRelativePath(realRelativeImage)) {
     throw new Error("Theme image cannot escape through a link or junction");
   }
   const art = raw.art && typeof raw.art === "object" && !Array.isArray(raw.art) ? raw.art : {};
-  const palette = raw.palette && typeof raw.palette === "object" && !Array.isArray(raw.palette)
-    ? raw.palette : {};
   const rawColors = raw.colors && typeof raw.colors === "object" && !Array.isArray(raw.colors)
     ? raw.colors : null;
   const colorKeys = [
     "background", "panel", "panelAlt", "accent", "accentAlt", "secondary",
     "highlight", "text", "muted", "line",
   ];
-  const paletteAccent = typeof palette.accent === "string" && palette.accent.trim()
-    ? palette.accent.trim() : "";
-  if (paletteAccent && !/^(?:#[\da-f]{3,8}|(?:rgb|hsl|oklch|oklab)\([^;{}]{1,96}\))$/i.test(paletteAccent)) {
-    throw new Error("palette.accent is not a supported CSS color");
-  }
   const colors = {
     background: normalizeThemeColor(rawColors?.background, "#071116"),
     panel: normalizeThemeColor(rawColors?.panel, "#0b1a20"),
     panelAlt: normalizeThemeColor(rawColors?.panelAlt, "#10272c"),
-    accent: normalizeThemeColor(rawColors?.accent, normalizeThemeColor(paletteAccent, "#7cff46")),
+    accent: normalizeThemeColor(rawColors?.accent, "#7cff46"),
     accentAlt: normalizeThemeColor(rawColors?.accentAlt, "#b8ff3d"),
     secondary: normalizeThemeColor(rawColors?.secondary, "#36d7e8"),
     highlight: normalizeThemeColor(rawColors?.highlight, "#642a8c"),
@@ -557,6 +590,7 @@ export async function loadTheme(themeDir) {
     line: normalizeThemeColor(rawColors?.line, "rgba(124, 255, 70, .28)"),
   };
   const theme = {
+    schemaVersion: 1,
     id: normalizeThemeText(raw.id, "custom", 80, "id", themePath),
     name: normalizeThemeText(raw.name, "Codex Dream Skin", 80, "name", themePath),
     brandSubtitle: normalizeThemeText(raw.brandSubtitle, "CODEX DREAM SKIN", 120, "brandSubtitle", themePath),
@@ -570,17 +604,24 @@ export async function loadTheme(themeDir) {
     art: {
       focusX: normalizedUnit(art.focusX, "art.focusX"),
       focusY: normalizedUnit(art.focusY, "art.focusY"),
+      ...(art.zoom === undefined ? {} : { zoom: normalizedZoom(art.zoom) }),
       safeArea: normalizedChoice(art.safeArea, "art.safeArea", THEME_CHOICES.safeArea, "auto"),
       taskMode: normalizedChoice(art.taskMode, "art.taskMode", THEME_CHOICES.taskMode, "auto"),
     },
-    colorMode: rawColors ? "explicit" : (paletteAccent ? "explicit" : "auto"),
-    explicitColorKeys: rawColors
-      ? colorKeys.filter((key) => Object.hasOwn(rawColors, key))
-      : (paletteAccent ? ["accent"] : []),
+    colorMode: rawColors ? "explicit" : "auto",
+    explicitColorKeys: rawColors ? colorKeys.filter((key) => Object.hasOwn(rawColors, key)) : [],
     colors,
-    palette: {},
   };
-  if (paletteAccent) theme.palette.accent = paletteAccent;
+  const preferences = await readThemePreferences(theme.id, { preferencesPath: themePreferencesPath("win32"), ...preferenceOptions });
+  for (const [key, target] of Object.entries({
+    transparency: "userTransparency", surfaceTransparency: "userSurfaceTransparency",
+    appearanceOverrides: "userAppearanceOverrides", appearancePreset: "userAppearancePreset",
+    appearancePresetEditable: "userAppearancePresetEditable", transparencyEnabled: "transparencyEnabled",
+    followTheme: "followTheme",
+  })) {
+    if (Object.hasOwn(preferences, key)) theme[target] = preferences[key];
+  }
+  const appearancePresets = await loadAppearancePresets();
   const [themeStat, imageStat, safeCss] = await Promise.all([
     fs.stat(themePath),
     fs.stat(realImagePath),
@@ -602,6 +643,8 @@ export async function loadTheme(themeDir) {
   theme.artMetadata = artMetadata;
   const fingerprint = createHash("sha256")
     .update(themeText, "utf8")
+    .update(JSON.stringify(preferences))
+    .update(JSON.stringify(appearancePresets))
     .update("\0")
     .update(imageBytes)
     .update("\0")
@@ -613,26 +656,27 @@ export async function loadTheme(themeDir) {
     imagePath: realImagePath,
     imageBytes,
     safeCss: safeCss?.source ?? "",
+    safeCssRuntime: safeCss?.runtimeSource ?? "",
     safeCssPath: safeCss?.path ?? null,
     safeCssStatus: safeCss ? "validated" : "none",
     fingerprint,
+    preferences,
+    appearancePresets,
     sourceStamp: `${themeStat.size}:${themeStat.mtimeMs}:${imageStat.size}:${imageStat.mtimeMs}:` +
       (safeCss ? `${safeCss.stat.size}:${safeCss.stat.mtimeMs}` : "none"),
   };
 }
 
-export async function loadPayload(
-  themeDir = path.join(root, "assets"),
-  candidateTheme = null,
-  runtimeConfig = {},
-) {
+export async function loadPayload(themeDir = path.join(root, "assets"), candidateTheme = null, runtimeConfig = null) {
   const loadedTheme = candidateTheme ?? await loadTheme(themeDir);
   const [css, controlCenter, template] = await Promise.all([
     fs.readFile(path.join(root, "assets", "dream-skin.css"), "utf8"),
     fs.readFile(path.join(root, "assets", "control-center.js"), "utf8"),
     fs.readFile(path.join(root, "assets", "renderer-inject.js"), "utf8"),
   ]);
-  const combinedCss = loadedTheme.safeCss ? `${css}\n${loadedTheme.safeCss}\n` : css;
+  const combinedCss = loadedTheme.safeCssRuntime
+    ? `${css}\n${loadedTheme.safeCssRuntime}\n` : css;
+  if (loadedTheme.safeCssRuntime) loadedTheme.theme.communityCssOffset = css.length + 1;
   const extension = path.extname(loadedTheme.imagePath).toLowerCase();
   const mime = extension === ".jpg" || extension === ".jpeg" ? "image/jpeg"
     : extension === ".webp" ? "image/webp" : "image/png";
@@ -640,28 +684,46 @@ export async function loadPayload(
   const styleRevision = createHash("sha256").update(combinedCss).digest("hex").slice(0, 20);
   loadedTheme.theme.artKey = createHash("sha256")
     .update(loadedTheme.imageBytes).digest("hex").slice(0, 20);
-  loadedTheme.theme.runtime = runtimeConfig && typeof runtimeConfig === "object"
-    ? runtimeConfig : {};
+  if (runtimeConfig && typeof runtimeConfig === "object") loadedTheme.theme.runtime = runtimeConfig;
+  else delete loadedTheme.theme.runtime;
   const rendererSource = `${controlCenter}\n${template}`;
-  // Usage counters and the local media catalog are refreshed independently at
-  // runtime. They belong in the injected payload, but not in the visual
-  // revision used by the verifier; otherwise the watcher and one-shot verifier
-  // calculate different revisions for the same theme.
-  const revisionTheme = { ...loadedTheme.theme, runtime: {} };
+  // Runtime usage and media data change independently of the verified theme.
+  const { runtime: _runtime, ...revisionTheme } = loadedTheme.theme;
   const revision = createHash("sha256")
     .update(SKIN_VERSION)
     .update(combinedCss)
     .update(rendererSource)
+    .update(JSON.stringify(loadedTheme.appearancePresets))
     .update(JSON.stringify(revisionTheme))
     .digest("hex")
     .slice(0, 20);
+  // Every replacement uses a function so String.prototype.replace never
+  // interprets $$, $&, $` or $' inside the substituted JSON. Theme text is
+  // user-controlled (theme.json legitimately allows "$"), and a literal-string
+  // replacement would splice the template source back into the payload -- a
+  // stray "$`" produced a SyntaxError, while "$&"/"$$" silently corrupted the
+  // theme name.
   const payload = rendererSource
-    .replace("__DREAM_SKIN_CSS_JSON__", JSON.stringify(combinedCss))
-    .replace("__DREAM_SKIN_ART_JSON__", JSON.stringify(artDataUrl))
-    .replace("__DREAM_SKIN_THEME_JSON__", JSON.stringify(loadedTheme.theme))
-    .replace("__DREAM_SKIN_VERSION_JSON__", JSON.stringify(SKIN_VERSION))
-    .replace("__DREAM_SKIN_STYLE_REVISION_JSON__", JSON.stringify(styleRevision))
-    .replace("__DREAM_SKIN_PAYLOAD_REVISION_JSON__", JSON.stringify(revision));
+    .replace("__DREAM_SKIN_CSS_JSON__", () => JSON.stringify(combinedCss))
+    .replace("__DREAM_SKIN_ART_JSON__", () => JSON.stringify(artDataUrl))
+    .replace("__DREAM_SKIN_THEME_JSON__", () => JSON.stringify(loadedTheme.theme))
+    .replace("__DREAM_SKIN_VERSION_JSON__", () => JSON.stringify(SKIN_VERSION))
+    .replace("__DREAM_SKIN_APPEARANCE_PRESETS_JSON__", () => JSON.stringify(loadedTheme.appearancePresets))
+    .replace("__DREAM_SKIN_STYLE_REVISION_JSON__", () => JSON.stringify(styleRevision))
+    .replace("__DREAM_SKIN_PAYLOAD_REVISION_JSON__", () => JSON.stringify(revision));
+  // Defence in depth for every caller, not just --check-payload: a template
+  // splice leaves an unreplaced placeholder token behind and usually breaks the
+  // syntax outright, so refuse to hand a corrupted script to the renderer.
+  if (/__DREAM_SKIN_[A-Z0-9_]+_JSON__/.test(payload)) {
+    throw new Error("Payload placeholders were not fully replaced");
+  }
+  try {
+    // Compile-only: this parses the payload and discards the result. It never
+    // runs the renderer script here.
+    new Function(payload);
+  } catch (error) {
+    throw new Error(`Payload failed to parse as JavaScript: ${error.message}`);
+  }
   const { imageBytes: _imageBytes, ...themeState } = loadedTheme;
   return { ...themeState, payload, revision };
 }
@@ -691,20 +753,37 @@ async function readThemeSourceStamp(loadedTheme) {
 
 async function probeSession(session) {
   return session.evaluate(`(() => {
+    const initialRoute = new URLSearchParams(String(location.search || ''))
+      .get('initialRoute') || '';
+    const pathname = String(location.pathname || '');
+    const excludedPetSurface = location.protocol === 'app:' && (
+      pathname.endsWith('/avatar-overlay-composition-surface.html') ||
+      initialRoute === '/avatar-overlay' || initialRoute.startsWith('/avatar-overlay/')
+    );
+    const genericCodexSurface = () => {
+      if (location.protocol !== 'app:') return false;
+      const main = document.querySelector('main, [role="main"]');
+      const input = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+      const branded = Boolean(document.querySelector(
+        ${stableTestidLiteral("app-shell-header-context-menu-surface")},
+      ));
+      return Boolean(main && input && branded);
+    };
     const markers = {
       shell: Boolean(document.querySelector(${selectorLiteral("shell-main")})),
       sidebar: Boolean(document.querySelector(${selectorLiteral("left-panel")})),
       composer: Boolean(document.querySelector(${selectorLiteral("composer-chrome")})),
       main: Boolean(document.querySelector(${selectorLiteral("home-route")})),
+      generic: genericCodexSurface(),
     };
-    const settings = Boolean(document.querySelector(${selectorLiteral("appearance-radio")})) ||
+    const settings = Boolean(document.querySelector(${selectorLiteral("settings-panel")})) ||
+      Boolean(document.querySelector(${selectorLiteral("appearance-radio")})) ||
       Boolean(document.querySelector(${stableTestidLiteral("theme-preview")}));
-    const mainWindow = globalThis.location?.href === "app://-/index.html" &&
-      document.title === "Codex" && Boolean(document.querySelector("#root"));
     return {
       markers,
-      codex: location.protocol === 'app:' &&
-        ((markers.shell && markers.sidebar) || settings || markers.main || mainWindow),
+      excludedPetSurface,
+      codex: !excludedPetSurface && location.protocol === 'app:' &&
+        ((markers.shell && markers.sidebar) || settings || markers.main || markers.generic),
     };
   })()`);
 }
@@ -725,16 +804,37 @@ async function waitForCodexProbe(session, timeoutMs = 1800) {
 }
 
 async function connectTarget(target, port) {
-  return new CdpSession(target, port).open();
+  const session = new CdpSession(target, port);
+  try { return await session.open(); }
+  catch (error) { session.close(); throw error; }
 }
 
 function unavailableNativeWindow(error) {
-  const detail = String(error?.message ?? "");
+  const message = String(error?.message ?? "");
+  const cdpCode = Number(error?.cdpCode);
+  const withoutCode = message.replace(/\s*\(-?\d+\)\s*$/, "").trim();
+  const domainUnsupported = cdpCode === -32601
+    || /\(-32601\)\s*$/.test(message)
+    || /^method(?: ['"]Browser\.getWindowForTarget['"])? not found$/i.test(withoutCode)
+    || /^['"]?Browser\.getWindowForTarget['"]? (?:wasn't|was not) found$/i.test(withoutCode);
+  // Codex 26.721.x (Chrome/150) answers -32000 "Browser window not found" for
+  // the app's real, focused, on-screen window -- verified live via CDP: the
+  // error is identical before and after actually activating the window, while
+  // documentVisibility correctly flips hidden -> visible. The domain exists but
+  // this build never resolves a window for our target, so -32000 is exactly as
+  // uninformative here as -32601 elsewhere. Treat both the same way and lean on
+  // documentVisible, which stays a hard requirement in windowPass below, as the
+  // real visibility signal. Matches macOS classifyNativeWindowError. See #256.
+  const windowNotFound = cdpCode === -32000
+    || /\(-32000\)\s*$/.test(message)
+    || /^browser window not found$/i.test(withoutCode)
+    || /^no window with given target found$/i.test(withoutCode);
   return {
     pass: false,
     bound: false,
-    reason: /\(-32601\)$/.test(detail)
-      ? "browser-window-api-unavailable"
+    unsupported: domainUnsupported || windowNotFound,
+    reason: domainUnsupported ? "browser-window-api-unavailable"
+      : windowNotFound ? "browser-window-not-found"
       : "target-window-unavailable",
   };
 }
@@ -791,7 +891,12 @@ async function connectCodexTargets(port, timeoutMs, expectedBrowserId) {
           session = await connectTarget(target, port);
           const probe = await probeSession(session);
           if (probe?.codex) connected.push({ target, session, probe });
-          else session.close();
+          else {
+            if (probe?.excludedPetSurface && !await cleanupExcludedSurface(session)) {
+              throw new Error("Excluded Pet surface cleanup did not verify");
+            }
+            session.close();
+          }
         } catch (error) {
           session?.close();
           lastError = error;
@@ -812,30 +917,54 @@ async function applyToSession(session, payload) {
   return session.evaluate(payload);
 }
 
-async function writePauseMarker(pauseFile) {
-  if (!pauseFile) throw new Error("Pause marker path is unavailable");
-  if (await fileExists(pauseFile)) return;
-  const parent = path.dirname(pauseFile);
-  await fs.mkdir(parent, { recursive: true });
-  const parentStat = await fs.lstat(parent);
-  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-    throw new Error("Rejected an unsafe pause marker directory");
+export async function writePauseMarker(pauseFile) {
+  if (typeof pauseFile !== "string" || !pauseFile || !path.isAbsolute(pauseFile)) {
+    throw new Error("Pause marker path is unavailable");
   }
-  const temporary = `${pauseFile}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  const normalizedFile = path.resolve(pauseFile);
+  const parent = path.dirname(normalizedFile);
+  const rootPath = path.parse(parent).root;
+  let component = rootPath;
+  for (const part of ["", ...path.relative(rootPath, parent).split(path.sep).filter(Boolean)]) {
+    if (part) component = path.join(component, part);
+    const stat = await fs.lstat(component);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error("Rejected an unsafe pause marker directory");
+    }
+  }
   try {
-    await fs.writeFile(temporary, "paused\r\n", { encoding: "utf8", flag: "wx" });
-    await fs.rename(temporary, pauseFile);
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(() => {});
+    const handle = await fs.open(normalizedFile, "wx", 0o600);
+    try { await handle.writeFile("paused\r\n", "utf8"); }
+    finally { await handle.close(); }
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    const stat = await fs.lstat(normalizedFile);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error("Rejected an unsafe pause marker");
+    }
   }
 }
 
-async function updateUsageInSession(session, usage) {
-  const serialized = JSON.stringify(usage && typeof usage === "object" ? usage : {});
-  return session.evaluate(
-    `typeof globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ === "function" && ` +
-    `globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__(${serialized})`,
-  );
+async function updateUsageInSession(session, usage, bridge) {
+  const probe = await probeSession(session);
+  if (!probe?.codex) throw new Error("Renderer usage target is not verified");
+  const id = await session.evaluate("globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() ?? null");
+  const turn = typeof id === "string" ? await bridge.turnUsage(id) : null;
+  const serialized = JSON.stringify({ ...usage, turn: turn && { ...turn, id } });
+  const updated = await session.evaluate(`(() => {
+    if (typeof globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ !== "function") return false;
+    globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__(${serialized});
+    return true;
+  })()`);
+  if (!updated) throw new Error("Renderer usage update handler is unavailable");
+}
+
+export async function attachEmergencyPauseBinding(session, pauseBinding, requestPause) {
+  if (!pauseBinding) return;
+  session.on("Runtime.bindingCalled", ({ name }) => {
+    if (name === pauseBinding) requestPause();
+  });
+  await session.send("Runtime.addBinding", { name: pauseBinding });
 }
 
 export function earlyPayloadFor(payload, revision) {
@@ -857,11 +986,16 @@ export function earlyPayloadFor(payload, revision) {
       const shell = document.querySelector(${selectorLiteral("shell-main")});
       const sidebar = document.querySelector(${selectorLiteral("left-panel")});
       const main = document.querySelector(${selectorLiteral("home-route")});
-      const settings = document.querySelector(${selectorLiteral("appearance-radio")}) ||
+      const settings = document.querySelector(${selectorLiteral("settings-panel")}) ||
+        document.querySelector(${selectorLiteral("appearance-radio")}) ||
         document.querySelector(${stableTestidLiteral("theme-preview")});
-      const mainWindow = globalThis.location?.href === "app://-/index.html" &&
-        document.title === "Codex" && Boolean(document.querySelector("#root"));
-      return Boolean((shell && sidebar) || settings || main || mainWindow);
+      const genericMain = document.querySelector('main, [role="main"]');
+      const genericInput = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+      const branded = Boolean(document.querySelector(
+        ${stableTestidLiteral("app-shell-header-context-menu-surface")},
+      ));
+      return Boolean((shell && sidebar) || settings || main ||
+        (genericMain && genericInput && branded));
     };
     const install = () => {
       if (window[generationKey] !== generation) { stop(); return true; }
@@ -1113,6 +1247,27 @@ async function verifyRemovedSession(session) {
   })()`);
 }
 
+export async function cleanupExcludedSurface(session) {
+  if (!await removeFromSession(session)) return false;
+  return verifyRemovedSession(session);
+}
+
+export function assessRendererVerification(renderer, nativeWindow, expected) {
+  const result = { ...renderer };
+  const readiness = assessRendererReadiness(result, {
+    status: nativeWindow?.pass === true ? "ready"
+      : nativeWindow?.unsupported === true ? "unsupported" : "not-ready",
+  }, expected);
+  result.nativeWindow = nativeWindow;
+  result.expectedThemeId = expected.expectedThemeId;
+  result.expectedRevision = expected.expectedRevision;
+  result.readiness = readiness;
+  result.homeComposerPass = readiness.homeComposerPass;
+  result.expectedVersion = expected.skinVersion;
+  result.pass = readiness.pass;
+  return result;
+}
+
 export async function verifySession(
   session,
   targetId,
@@ -1120,128 +1275,12 @@ export async function verifySession(
   expectedRevision = null,
 ) {
   const nativeWindow = await inspectTargetWindow(session, targetId);
-  return session.evaluate(`(() => {
-    const box = (node) => {
-      if (!node) return null;
-      const r = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      const opacity = Number.parseFloat(style.opacity);
-      const right = Number.isFinite(r.right) ? r.right : r.x + r.width;
-      const bottom = Number.isFinite(r.bottom) ? r.bottom : r.y + r.height;
-      let cssVisible = r.width > 0 && r.height > 0 && style.display !== 'none' &&
-        style.visibility !== 'hidden' && style.visibility !== 'collapse' &&
-        style.contentVisibility !== 'hidden' && (!Number.isFinite(opacity) || opacity > 0);
-      try {
-        if (typeof node.checkVisibility === 'function') {
-          cssVisible = cssVisible && node.checkVisibility({
-            checkOpacity: true,
-            checkVisibilityCSS: true,
-          });
-        }
-      } catch {}
-      const intersectsViewport = right > 0 && bottom > 0 && r.x < innerWidth && r.y < innerHeight;
-      return {
-        x: Math.round(r.x), y: Math.round(r.y),
-        width: Math.round(r.width), height: Math.round(r.height),
-        visible: Boolean(node.isConnected !== false && cssVisible && intersectsViewport),
-      };
-    };
-    const home = document.querySelector(${selectorLiteral("home-route")});
-    const settingsAnchor = document.querySelector(${selectorLiteral("appearance-radio")}) ||
-      document.querySelector(${stableTestidLiteral("theme-preview")});
-    const suggestions = home?.querySelector(${selectorLiteral("home-suggestions")}) ?? null;
-    const cards = suggestions ? [...suggestions.querySelectorAll('button')].map(box) : [];
-    const runtime = window.__CODEX_DREAM_SKIN_STATE__;
-    const adopted = runtime?.styleMode === 'adopted' &&
-      [...document.adoptedStyleSheets].includes(runtime.styleSheet);
-    const fallback = runtime?.styleMode === 'style' &&
-      document.getElementById('codex-dream-skin-style') === runtime.styleNode;
-    // Codex 26.721+ moved the real home content out of home.firstElementChild's
-    // descendant chain: that wrapper now only holds the (usually empty) native
-    // .home-banners slot, and the actual content became its sibling instead
-    // (see #244). Prefer a sibling of the banner-holding wrapper when present;
-    // fall back to the pre-26.721 first-child chain (deepest visible node)
-    // otherwise, so older Codex builds keep working unchanged.
-    const homeChildren = home?.children ? Array.from(home.children) : [];
-    const bannerHolder = homeChildren.find((el) => el.querySelector(${selectorLiteral("home-banners")}));
-    const siblingCandidates = homeChildren.filter((el) => el !== bannerHolder).map(box);
-    const heroChain = [];
-    for (let node = home?.firstElementChild ?? null; node && heroChain.length < 3;
-      node = node.firstElementChild) heroChain.push(node);
-    const boxableChain = heroChain.filter((node) => typeof node?.getBoundingClientRect === "function");
-    const chainCandidates = boxableChain.map(box);
-    const hero = siblingCandidates.find((item) => item?.visible && item.width >= 280 && item.height >= 120)
-      ?? chainCandidates.findLast((item) => item?.visible)
-      ?? siblingCandidates.find((item) => item?.visible)
-      ?? box(boxableChain[boxableChain.length - 1]);
-    const result = {
-      installed: document.documentElement.getAttribute('data-dream-skin') === 'active' ||
-        (runtime?.legacyVisual === true &&
-          document.documentElement.classList.contains('codex-dream-skin')),
-      version: runtime?.version ?? null,
-      expectedVersion: ${JSON.stringify(SKIN_VERSION)},
-      themeId: runtime?.themeId ?? null,
-      revision: runtime?.revision ?? null,
-      styleMode: runtime?.styleMode ?? null,
-      stylePresent: Boolean(adopted || fallback),
-      scope: runtime?.scope ?? null,
-      legacyVisual: runtime?.legacyVisual === true,
-      businessClassPollution: [...document.querySelectorAll('[class]')].filter((node) =>
-        [...node.classList].some((name) => /^(?:dream-|codex-dream-skin(?:-|$))/.test(name))
-      ).length,
-      homePresent: Boolean(home),
-      suggestionsPresent: Boolean(suggestions),
-      homeSurface: box(home),
-      settingsAnchor: box(settingsAnchor),
-      hero,
-      cards,
-      composer: box(document.querySelector(${selectorLiteral("composer-chrome")})),
-      shell: box(document.querySelector(${selectorLiteral("shell-main")})),
-      sidebar: box(document.querySelector(${selectorLiteral("left-panel")})),
-      mainWindow: globalThis.location?.href === "app://-/index.html" &&
-        document.title === "Codex" && Boolean(document.querySelector("#root")),
-      nativeWindow: ${JSON.stringify(nativeWindow)},
-      documentVisibility: document.visibilityState ?? null,
-      documentHidden: document.hidden === true,
-      viewport: { width: innerWidth, height: innerHeight },
-      documentOverflow: {
-        x: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        y: document.documentElement.scrollHeight > document.documentElement.clientHeight,
-      },
-    };
-    const l0AnchorPass = Boolean(result.settingsAnchor?.visible || result.homeSurface?.visible);
-    const structurePass = result.scope?.level === 'L0'
-      ? l0AnchorPass
-      : result.scope?.level === 'L1' &&
-        Boolean(result.shell?.visible && (result.sidebar?.visible || result.mainWindow));
-    const documentPass = result.documentVisibility === 'visible' && !result.documentHidden;
-    const viewportPass = result.viewport.width >= ${MIN_RENDERER_VIEWPORT_WIDTH} &&
-      result.viewport.height >= ${MIN_RENDERER_VIEWPORT_HEIGHT};
-    /*
-     * Some current Store/Electron builds expose a verified app:// renderer and
-     * full Browser identity but do not bind that renderer to a Chrome window
-     * ("Browser window not found"). Preserve the strict native-window gate for
-     * the canonical runtime. The accepted legacy renderer may use its already
-     * verified visible document/viewport/structure as the narrow compatibility
-     * fallback, otherwise persistent startup would roll back a valid skin.
-     */
-    const windowPass = result.nativeWindow?.pass === true ||
-      (result.legacyVisual && result.nativeWindow?.reason === 'target-window-unavailable');
-    const expectedThemeId = ${JSON.stringify(expectedThemeId)};
-    const expectedRevision = ${JSON.stringify(expectedRevision)};
-    const payloadPass = (!expectedThemeId || result.themeId === expectedThemeId) &&
-      (!expectedRevision || result.revision === expectedRevision);
-    result.expectedThemeId = expectedThemeId;
-    result.expectedRevision = expectedRevision;
-    result.readiness = { windowPass, documentPass, viewportPass, structurePass };
-    result.pass = result.installed && result.version === result.expectedVersion &&
-      result.stylePresent && (result.legacyVisual || result.businessClassPollution === 0) && windowPass &&
-      documentPass && viewportPass && structurePass &&
-      payloadPass &&
-      (!result.homePresent || (Boolean(result.homeSurface?.visible && result.hero?.visible) &&
-        (!result.suggestionsPresent || (result.cards.length >= 2 && result.cards.length <= 4))));
-    return result;
-  })()`);
+  const renderer = await session.evaluate(READINESS_EXPRESSION);
+  return assessRendererVerification(renderer, nativeWindow, {
+    skinVersion: SKIN_VERSION,
+    expectedThemeId,
+    expectedRevision,
+  });
 }
 
 async function waitForVerifiedSession(
@@ -1350,6 +1389,11 @@ async function runOneShot(options) {
       try {
         if (options.mode === "remove") await removeFromSession(session);
         else if (options.mode === "once") {
+          // Only an explicit apply may foreground the sole verified Codex page.
+          if (connected.length === 1 && await session.evaluate("document.hidden === true")) {
+            try { await session.send("Page.bringToFront"); }
+            catch { console.error("[dream-skin] Could not foreground the Codex page. Checking visibility."); }
+          }
           if (operationToken) {
             await bestEffortOperationUi(
               session, "update", operationToken, "loading",
@@ -1433,6 +1477,637 @@ async function runOneShot(options) {
   if (failed) process.exitCode = 2;
 }
 
+export const APPEARANCE_LINE_LIMIT = 16 * 1024;
+const APPEARANCE_CSS_LINE_LIMIT = 280 * 1024;
+const APPEARANCE_FAILURE = "The appearance editor disconnected. Reopen it and try again.";
+const SAFE_CSS_PART_SET = new Set(SAFE_CSS_PARTS);
+
+function appearanceObject(value, allowed, required = allowed) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some((key) => !allowed.includes(key))
+    || required.some((key) => !Object.hasOwn(value, key))) throw new Error(APPEARANCE_FAILURE);
+}
+
+export function validateAppearanceEntry(entry) {
+  appearanceObject(entry, ["transparency", "surfaceTransparency", "transparencyEnabled", "followTheme",
+    "appearanceOverrides", "appearancePreset", "appearancePresetEditable"], []);
+  validateThemePreferences({ schemaVersion: 1, themes: Object.keys(entry).length ? { editor: entry } : {} });
+  return entry;
+}
+
+function validateAppearanceInput(value, kind) {
+  if (kind === "initial") {
+    appearanceObject(value, ["themeID", "entry", "language", "controlMode"], ["themeID", "entry", "language"]);
+    if (value.controlMode !== undefined && value.controlMode !== "native") throw new Error(APPEARANCE_FAILURE);
+    if (typeof value.themeID !== "string" || !value.themeID.length || value.themeID.length > 256
+      || /[\p{Cc}\p{Cf}]/u.test(value.themeID) || !["en", "zh"].includes(value.language)) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    validateAppearanceEntry(value.entry);
+  } else if (kind === "control") {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || !Number.isSafeInteger(value.id) || value.id < 1) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    if (value.kind === "preview" || value.kind === "save") {
+      appearanceObject(value, ["kind", "id", "entry"]);
+      validateAppearanceEntry(value.entry);
+    } else if (value.kind === "preview-css") {
+      appearanceObject(value, ["kind", "id", "css"]);
+      if (typeof value.css !== "string" || Buffer.byteLength(value.css, "utf8") > 256 * 1024) {
+        throw new Error(APPEARANCE_FAILURE);
+      }
+    } else if (value.kind === "pick") {
+      appearanceObject(value, ["kind", "id", "active"]);
+      if (typeof value.active !== "boolean") throw new Error(APPEARANCE_FAILURE);
+    } else if (value.kind === "highlight") {
+      appearanceObject(value, ["kind", "id", "part"]);
+      if (value.part !== null && (typeof value.part !== "string" || !SAFE_CSS_PART_SET.has(value.part))) {
+        throw new Error(APPEARANCE_FAILURE);
+      }
+    } else {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+  } else {
+    appearanceObject(value, ["kind", "saved", "message"], ["kind", "saved"]);
+    if (value.kind !== "save-result" || typeof value.saved !== "boolean"
+      || (Object.hasOwn(value, "message") && (typeof value.message !== "string"
+        || value.message.length > 240 || /[\p{Cc}\p{Cf}]/u.test(value.message)))) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+  }
+  return value;
+}
+
+export class AppearanceProtocol {
+  constructor(input, output) {
+    this.input = input;
+    this.output = output;
+    this.buffer = Buffer.alloc(0);
+    this.pending = null;
+    this.controller = new AbortController();
+    this.onData = (chunk) => {
+      try {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        let offset = 0;
+        while (offset < bytes.length) {
+          if (!this.pending) throw new Error(APPEARANCE_FAILURE);
+          const newline = bytes.indexOf(10, offset);
+          const end = newline < 0 ? bytes.length : newline;
+          const maxBytes = this.pending.kind === "control" ? APPEARANCE_CSS_LINE_LIMIT : APPEARANCE_LINE_LIMIT;
+          if (this.buffer.length + end - offset > maxBytes) throw new Error(APPEARANCE_FAILURE);
+          this.buffer = Buffer.concat([this.buffer, bytes.subarray(offset, end)]);
+          if (newline < 0) break;
+          const pending = this.pending;
+          if (!pending || !this.buffer.length) throw new Error(APPEARANCE_FAILURE);
+          const value = validateAppearanceInput(JSON.parse(new TextDecoder("utf-8", { fatal: true })
+            .decode(this.buffer)), pending.kind);
+          this.buffer = Buffer.alloc(0);
+          this.pending = null;
+          clearTimeout(pending.timer);
+          pending.resolve(value);
+          offset = newline + 1;
+        }
+      } catch {
+        this.fail();
+      }
+    };
+    this.onEnd = () => this.fail();
+    input.on("data", this.onData);
+    input.on("end", this.onEnd);
+    input.on("error", this.onEnd);
+    output.on("error", this.onEnd);
+  }
+
+  fail() {
+    if (this.controller.signal.aborted) return;
+    this.controller.abort(new Error(APPEARANCE_FAILURE));
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.reject(this.controller.signal.reason);
+      this.pending = null;
+    }
+    this.buffer = Buffer.alloc(0);
+  }
+
+  check() {
+    if (this.controller.signal.aborted) throw this.controller.signal.reason;
+  }
+
+  read(kind, timeoutMs) {
+    this.check();
+    if (this.pending) throw new Error(APPEARANCE_FAILURE);
+    const promise = new Promise((resolve, reject) => {
+      this.pending = { kind, resolve, reject, timer: setTimeout(() => this.fail(), timeoutMs) };
+    });
+    promise.catch(() => {});
+    return promise;
+  }
+
+  async write(value) {
+    this.check();
+    const line = `${JSON.stringify(value)}\n`;
+    if (Buffer.byteLength(line) - 1 > APPEARANCE_LINE_LIMIT) throw new Error(APPEARANCE_FAILURE);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.fail(); reject(new Error(APPEARANCE_FAILURE)); }, 5000);
+      this.output.write(line, (error) => {
+        clearTimeout(timer);
+        if (error) { this.fail(); reject(new Error(APPEARANCE_FAILURE)); }
+        else resolve();
+      });
+    });
+    this.check();
+  }
+
+  dispose() {
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.reject(new Error(APPEARANCE_FAILURE));
+      this.pending = null;
+    }
+    this.input.off("data", this.onData);
+    this.input.off("end", this.onEnd);
+    this.input.off("error", this.onEnd);
+    this.output.off("error", this.onEnd);
+    this.input.pause();
+    this.buffer = Buffer.alloc(0);
+  }
+}
+
+export function appearanceEditorExpression(action, binding, value = null) {
+  return `(${function (action, binding, value) {
+    const state = window.__CODEX_DREAM_SKIN_STATE__;
+    if (action === "open") {
+      if (!state || state.themeId !== binding.themeID || state.revision !== binding.revision
+        || !state.installToken || state.appearanceTransportLease
+        || typeof state.openAppearanceEditor !== "function") return false;
+      if (state.appearanceEditor && (typeof state.appearanceEditor.check !== "function"
+        || state.appearanceEditor.check())) return false;
+      const runtimeToken = state.installToken;
+      if (state.openAppearanceEditor(binding) !== true) return false;
+      const editor = state.appearanceEditor;
+      if (!editor || editor.token !== binding.token || typeof editor.takeMessage !== "function"
+        || typeof editor.resolveSave !== "function" || typeof editor.close !== "function") {
+        if (editor?.token === binding.token && typeof editor.close === "function") editor.close();
+        return false;
+      }
+      let deadline = Date.now() + 3000;
+      let timer;
+      let closed = false;
+      const current = () => !closed && window.__CODEX_DREAM_SKIN_STATE__ === state
+        && state.installToken === runtimeToken && state.themeId === binding.themeID
+        && state.revision === binding.revision && state.appearanceEditor === editor
+        && editor.token === binding.token;
+      const lease = {
+        token: binding.token,
+        close() {
+          if (closed) return;
+          closed = true;
+          clearInterval(timer);
+          if (state.appearanceTransportLease === lease) delete state.appearanceTransportLease;
+          editor.close();
+        },
+        poll() {
+          if (!current()) { lease.close(); return { current: false }; }
+          deadline = Date.now() + 3000;
+          const message = editor.takeMessage();
+          let nodes = 0;
+          const source = JSON.stringify(message, (key, value) => {
+            if (++nodes > 64 || key.length > 64 || (typeof value === "string" && value.length > 256)
+              || (value !== null && typeof value === "object" && (Array.isArray(value) || Object.keys(value).length > 16))
+              || !["object", "string", "number", "boolean"].includes(typeof value)) {
+              throw new Error("Invalid editor message");
+            }
+            return value;
+          });
+          if (new TextEncoder().encode(source).length > 16384) throw new Error("Invalid editor message");
+          return { current: true, message: JSON.parse(source) };
+        },
+        preview(entry) {
+          if (!current() || typeof editor.preview !== "function") { lease.close(); return false; }
+          return editor.preview(entry);
+        },
+        previewCss(runtimeSource) {
+          if (!current() || typeof editor.previewCss !== "function") { lease.close(); return false; }
+          return editor.previewCss(runtimeSource);
+        },
+        pick(active) {
+          if (!current() || typeof editor.setPickMode !== "function") { lease.close(); return false; }
+          return editor.setPickMode(active);
+        },
+        highlight(part) {
+          if (!current() || typeof editor.highlightPart !== "function") { lease.close(); return false; }
+          return editor.highlightPart(part);
+        },
+        resolve(result) {
+          if (!current()) { lease.close(); return false; }
+          editor.resolveSave(result);
+          return true;
+        },
+      };
+      state.appearanceTransportLease = lease;
+      timer = setInterval(() => {
+        if (!current() || Date.now() >= deadline) lease.close();
+      }, 500);
+      return true;
+    }
+    const lease = state?.appearanceTransportLease;
+    if (!lease || lease.token !== binding.token) return action === "close" ? false : { current: false };
+    if (action === "close") { lease.close(); return true; }
+    if (action === "poll") return lease.poll();
+    if (action === "resolve") return lease.resolve(value);
+    if (action === "preview") return lease.preview(value);
+    if (action === "previewCss") return lease.previewCss(value);
+    if (action === "pick") return lease.pick(value);
+    if (action === "highlight") return lease.highlight(value);
+    return false;
+  }.toString()})(${JSON.stringify(action)},${JSON.stringify(binding)},${JSON.stringify(value)})`;
+}
+
+export async function runAppearanceEditor(options, {
+  input = process.stdin, output = process.stdout, signal = null,
+  load = loadPayload, list = (port) => listAppTargets(port, options.browserId), connect = connectTarget,
+  probe = probeSession, verify = (session, id, revision) => verifySession(session, session.target.id, id, revision), pollMs = 250,
+} = {}) {
+  const protocol = new AppearanceProtocol(input, output);
+  const sessions = new Set();
+  const stop = () => protocol.fail();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  signal?.addEventListener("abort", stop, { once: true });
+  let session;
+  let binding;
+  let failure = false;
+  let lifetime;
+  try {
+    lifetime = setTimeout(stop, options.timeoutMs);
+    if (signal?.aborted) protocol.fail();
+    const initial = await protocol.read("initial", options.timeoutMs);
+    const loaded = await load(options.themeDir);
+    protocol.check();
+    if (loaded.theme.id !== initial.themeID) throw new Error(APPEARANCE_FAILURE);
+    const targets = await list(options.port);
+    if (new Set(targets.map((target) => target.id)).size !== targets.length) throw new Error(APPEARANCE_FAILURE);
+    const isOccludedNativeVerified = (result) => {
+      if (initial.controlMode !== "native" || !result || result.themeId !== initial.themeID
+        || result.revision !== loaded.revision) return false;
+      const r = result.readiness;
+      if (!r || r.documentPass !== false) return false;
+      const failed = Array.isArray(r.failedChecks) ? r.failedChecks : null;
+      if (!failed || failed.length === 0) return false;
+      return failed.every((check) => check === "documentPass" || check === "windowPass")
+        && r.installedPass === true
+        && r.versionPass === true
+        && r.stylePass === true
+        && r.pollutionPass === true
+        && r.overflowPass === true
+        && r.viewportPass === true
+        && r.structurePass === true
+        && r.payloadPass === true
+        && r.homePass === true
+        && r.fallbackWindowPass === true;
+    };
+    const candidates = [];
+    const settleDeadline = Date.now() + Math.min(options.timeoutMs, pollMs * 8, 2000);
+    while (true) {
+      let transientMismatch = false;
+      candidates.length = 0;
+      for (const target of targets) {
+        protocol.check();
+        let candidate = [...sessions].find((entry) => entry.target?.id === target.id && !entry.closed);
+        try {
+          if (!candidate) {
+            candidate = await connect(target, options.port);
+            sessions.add(candidate);
+          }
+          if (!(await probe(candidate))?.codex) continue;
+          const result = await verify(candidate, initial.themeID, loaded.revision);
+          const revisionMatches = result?.themeId === initial.themeID && result.revision === loaded.revision;
+          const hiddenOnly = result?.readiness?.documentPass === false || result?.documentPass === false;
+          if ((result?.pass === true && revisionMatches) || isOccludedNativeVerified(result)) {
+            candidates.push({ target, session: candidate });
+          } else if (result?.themeId === initial.themeID
+            && ((result.pass === true && result.revision !== loaded.revision)
+              || (result.revision !== loaded.revision && hiddenOnly)
+              || hiddenOnly)) {
+            transientMismatch = true;
+          }
+        } catch {}
+      }
+      if (candidates.length > 0 || !transientMismatch || Date.now() >= settleDeadline) break;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+    protocol.check();
+    if (candidates.length !== 1) throw new Error(APPEARANCE_FAILURE);
+    session = candidates[0].session;
+    for (const candidate of sessions) if (candidate !== session) candidate.close();
+    session.on("Runtime.executionContextsCleared", stop);
+    session.on("Page.frameNavigated", ({ frame }) => { if (!frame?.parentId) stop(); });
+    binding = { token: randomUUID(), themeID: initial.themeID, revision: loaded.revision,
+      language: initial.language, entry: initial.entry, ...(initial.controlMode ? { controlMode: initial.controlMode } : {}) };
+    if (await session.evaluate(appearanceEditorExpression("open", binding), 1500) !== true) {
+      throw new Error(APPEARANCE_FAILURE);
+    }
+    protocol.check();
+    clearTimeout(lifetime);
+    lifetime = setTimeout(stop, 30 * 60 * 1000);
+    let control = null;
+    let controlReady = null;
+    const receiveControl = () => {
+      controlReady = protocol.read("control", 30 * 60 * 1000).then((value) => { control = value; }, stop);
+    };
+    if (initial.controlMode === "native") receiveControl();
+    await protocol.write({ kind: "ready" });
+    let awaitingSave = false;
+    let acknowledgement = null;
+    let acknowledgementReady = null;
+    while (true) {
+      protocol.check();
+      if (session.closed || session.target.id !== candidates[0].target.id) throw new Error(APPEARANCE_FAILURE);
+      const result = await session.evaluate(appearanceEditorExpression("poll", binding), 1500);
+      protocol.check();
+      appearanceObject(result, ["current", "message"]);
+      if (result.current !== true) throw new Error(APPEARANCE_FAILURE);
+      if (initial.controlMode === "native") {
+        if (result.message !== null) {
+          if (result.message && typeof result.message === "object" && result.message.kind === "picked"
+            && typeof result.message.part === "string" && SAFE_CSS_PART_SET.has(result.message.part)) {
+            await protocol.write({ kind: "picked", part: result.message.part });
+          } else if (result.message && typeof result.message === "object" && result.message.kind === "pick-cancelled") {
+            await protocol.write({ kind: "pick-cancelled" });
+          } else {
+            throw new Error(APPEARANCE_FAILURE);
+          }
+        }
+        if (control) {
+          const command = control;
+          control = null;
+          if (command.kind === "preview-css") {
+            const trimmed = command.css.trim();
+            let runtimeSource = "";
+            if (trimmed.length > 0) {
+              try {
+                runtimeSource = compileSafeCss(command.css);
+              } catch (err) {
+                const detail = String(err?.message || "Invalid Safe CSS")
+                  .replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 220);
+                receiveControl();
+                await protocol.write({ kind: "control-result", id: command.id, saved: false, message: detail });
+                continue;
+              }
+            }
+            if (await session.evaluate(appearanceEditorExpression("previewCss", binding, runtimeSource), 2500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else if (command.kind === "pick") {
+            if (await session.evaluate(appearanceEditorExpression("pick", binding, command.active), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else if (command.kind === "highlight") {
+            if (await session.evaluate(appearanceEditorExpression("highlight", binding, command.part), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            receiveControl();
+            await protocol.write({ kind: "control-result", id: command.id, saved: true });
+          } else {
+            if (await session.evaluate(appearanceEditorExpression("preview", binding, command.entry), 1500) !== true) {
+              throw new Error(APPEARANCE_FAILURE);
+            }
+            protocol.check();
+            if (command.kind === "preview") {
+              receiveControl();
+              await protocol.write({ kind: "control-result", id: command.id, saved: true });
+            } else {
+              const response = protocol.read("save-result", 10000);
+              await protocol.write({ kind: "save", entry: command.entry });
+              let resolution = null;
+              const settled = response.then((value) => { resolution = value; }, stop);
+              while (!resolution) {
+                await Promise.race([new Promise((resolve) => setTimeout(resolve, pollMs)), settled]);
+                protocol.check();
+                if (session.closed) throw new Error(APPEARANCE_FAILURE);
+                const status = await session.evaluate(appearanceEditorExpression("poll", binding), 1500);
+                if (status?.current !== true) throw new Error(APPEARANCE_FAILURE);
+              }
+              protocol.check();
+              if (session.closed || await session.evaluate(appearanceEditorExpression("resolve", binding, resolution), 1500) !== true) {
+                throw new Error(APPEARANCE_FAILURE);
+              }
+              protocol.check();
+              if (!resolution.saved) receiveControl();
+              await protocol.write({ kind: "control-result", id: command.id, saved: resolution.saved });
+              if (resolution.saved) break;
+            }
+          }
+        }
+        await Promise.race([new Promise((resolve) => setTimeout(resolve, pollMs)), controlReady]);
+        continue;
+      }
+      const message = result.message;
+      if (message !== null) {
+        appearanceObject(message, ["kind", "entry"], ["kind"]);
+        if (message.kind === "cancel") {
+          appearanceObject(message, ["kind"]);
+          break;
+        }
+        if (message.kind !== "save" || awaitingSave) throw new Error(APPEARANCE_FAILURE);
+        appearanceObject(message, ["kind", "entry"]);
+        validateAppearanceEntry(message.entry);
+        const response = protocol.read("save-result", 10000);
+        awaitingSave = true;
+        acknowledgementReady = response.then((value) => { acknowledgement = value; }, stop);
+        await protocol.write({ kind: "save", entry: message.entry });
+      }
+      if (acknowledgement) {
+        const { saved, message: detail } = acknowledgement;
+        const resolution = { saved, ...(detail === undefined ? {} : { message: detail }) };
+        protocol.check();
+        if (session.closed) throw new Error(APPEARANCE_FAILURE);
+        if (await session.evaluate(appearanceEditorExpression("resolve", binding, resolution), 1500) !== true) {
+          throw new Error(APPEARANCE_FAILURE);
+        }
+        protocol.check();
+        if (saved) break;
+        acknowledgement = null;
+        acknowledgementReady = null;
+        awaitingSave = false;
+      }
+      if (!acknowledgement) {
+        const delay = new Promise((resolve) => setTimeout(resolve, pollMs));
+        await (acknowledgementReady ? Promise.race([delay, acknowledgementReady]) : delay);
+      }
+    }
+    await protocol.write({ kind: "finishing" });
+  } catch {
+    failure = true;
+  } finally {
+    clearTimeout(lifetime);
+    if (session && binding && !session.closed) {
+      try { await session.evaluate(appearanceEditorExpression("close", binding), 1500); } catch {}
+    }
+    for (const candidate of sessions) candidate.close();
+    try {
+      if (failure) {
+        const line = `${JSON.stringify({ kind: "error", message: APPEARANCE_FAILURE })}\n`;
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          output.write(line, () => { clearTimeout(timer); resolve(); });
+        });
+      } else await protocol.write({ kind: "finished" });
+    } catch { failure = true; }
+    protocol.dispose();
+    signal?.removeEventListener("abort", stop);
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
+  return !failure;
+}
+
+// Resume only through the desktop's own Continue button. Never type into a
+// draft or simulate Enter. Navigation and loading are not proof of delivery.
+async function resumeInDesktop(session, id, checkTurn) {
+  if (!(await probeSession(session))?.codex) return "unavailable";
+  const prepare = await session.evaluate(`(async () => {
+    const id = ${JSON.stringify(id)};
+    const row = () => document.querySelector('[data-app-action-sidebar-thread-id="local:' + id + '"]');
+    const current = () => globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.();
+    const page = () => document.querySelector('[data-app-shell-active-page=true]');
+    const busy = () => document.hidden || !!document.querySelector('.codex-dialog,[aria-modal=true]') ||
+      !!page()?.querySelector('[data-composer-request-card],[data-request-input-other-row]') ||
+      !!page()?.querySelector('[data-codex-composer-root] .ProseMirror')?.textContent.trim();
+    if (!row() || busy() || row().getAttribute("data-sidebar-indicator") === "working") return false;
+    if (current() !== id) row().querySelector("[data-interactive-row-button]")?.click();
+    for (let i = 0; i < 30; i++) {
+      await new Promise(resolve => setTimeout(resolve, 125));
+      if (document.hidden) return false;
+      if (current() !== id || !row()?.matches('[aria-current=page]')) continue;
+      if (busy()) return false;
+      if ([...page().querySelectorAll("[data-codex-composer-root] button")].some(b =>
+        b.offsetWidth && !b.disabled && /^(继续|Continue|Resume)$/i.test(b.getAttribute("aria-label")))) return true;
+    }
+    return false;
+  })()`);
+  if (!prepare) return "pending";
+  if (!await checkTurn()) return "changed";
+  return session.evaluate(`(() => {
+    const id = ${JSON.stringify(id)};
+    const row = document.querySelector('[data-app-action-sidebar-thread-id="local:' + id + '"][aria-current=page]');
+    const page = document.querySelector('[data-app-shell-active-page=true]');
+    const field = page?.querySelector('[data-codex-composer-root] .ProseMirror[contenteditable=true]');
+    if (!row || document.hidden || document.querySelector(".codex-dialog,[aria-modal=true]") ||
+        globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() !== id ||
+        row.getAttribute("data-sidebar-indicator") === "working" || !field?.offsetWidth ||
+        field.textContent.trim() || page.querySelector('[data-composer-request-card],[data-request-input-other-row]')) return "pending";
+    const button = [...field.closest("[data-codex-composer-root]").querySelectorAll("button")].find(b =>
+      b.offsetWidth && !b.disabled && /^(继续|Continue|Resume)$/i.test(b.getAttribute("aria-label")));
+    if (!button) return "pending";
+    button.click();
+    return "clicked";
+  })()`);
+}
+
+export function desktopRecovery(file, browserId, bridge) {
+  let loaded = false, pending = [], tracked = [], last = "", lastSaved = 0;
+  const validId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  const validRows = rows => Array.isArray(rows) && rows.length <= 160 &&
+    rows.every(r => validId.test(r?.id) && validId.test(r.turn));
+  const save = async (closed = false) => {
+    const at = Date.now();
+    const signature = JSON.stringify({ rows: tracked, pending, closed });
+    if (signature === last && at - lastSaved < 60000) return;
+    const temp = file + "." + randomUUID() + ".tmp";
+    await fs.writeFile(temp, JSON.stringify({ version: 2, browserId, at, closed, rows: tracked, pending }),
+      { flag: "wx", mode: 0o600 });
+    await fs.rename(temp, file);
+    lastSaved = at;
+    last = signature;
+  };
+  const load = async () => {
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.size > 131072 || stat.isSymbolicLink()) throw new Error("Invalid recovery file");
+      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      if (![1, 2].includes(saved.version) || typeof saved.browserId !== "string" ||
+          !Number.isFinite(saved.at) || saved.at > Date.now() || !validRows(saved.rows) ||
+          (saved.version === 2 && !validRows(saved.pending))) throw new Error("Invalid recovery state");
+      if (Date.now() - saved.at > 86400000) return;
+      const candidates = saved.pending || [];
+      if (saved.browserId !== browserId) candidates.push(...saved.rows);
+      else tracked = saved.rows;
+      const unique = new Map();
+      for (const item of candidates) {
+        const since = Number.isFinite(item.since) ? item.since : saved.at;
+        if (since <= Date.now() && Date.now() - since <= 86400000)
+          unique.set(item.id, { id: item.id, turn: item.turn, since, retry: Number(item.retry) || 0 });
+      }
+      pending = [...unique.values()].slice(0, 160);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  };
+  return {
+    async tick(session, ids) {
+      if (!loaded) { await load(); loaded = true; }
+      const next = new Map();
+      for (const id of new Set([...ids, ...tracked.map(r => r.id)])) {
+        const prior = tracked.find(r => r.id === id);
+        const turn = await bridge.recoveryTurn(id);
+        if (turn && (ids.has(id) || prior?.turn === turn)) next.set(id, { id, turn });
+        else if (prior && ids.has(id)) next.set(id, prior);
+      }
+      tracked = [...next.values()].slice(0, 160);
+      await save();
+      if (!pending.length) return;
+      const ready = await session.evaluate('!document.hidden && !!document.querySelector("[data-app-action-sidebar-thread-row]")');
+      if (!ready) return;
+      const original = await session.evaluate('globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()');
+      let lastId, resumed = 0;
+      for (const row of [...pending]) {
+        if (Date.now() < row.retry) continue;
+        const current = await bridge.recoveryTurn(row.id);
+        if (!current && (!bridge.hasSession(row.id) || ids.has(row.id)) && Date.now() - row.since <= 86400000) continue;
+        if (current !== row.turn || Date.now() - row.since > 86400000) {
+          pending = pending.filter(p => p !== row);
+          await save();
+          continue;
+        }
+        if (ids.has(row.id)) continue;
+        row.retry = Date.now() + 30000;
+        await save();
+        lastId = row.id;
+        const result = await resumeInDesktop(session, row.id, async () => await bridge.recoveryTurn(row.id) === row.turn);
+        if (result !== "clicked") continue;
+        for (let i = 0; i < 16; i++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const started = await bridge.recoveryTurn(row.id);
+          if (started && started !== row.turn) {
+            pending = pending.filter(p => p !== row);
+            tracked = tracked.filter(r => r.id !== row.id);
+            tracked.push({ id: row.id, turn: started });
+            await save();
+            resumed++;
+            break;
+          }
+        }
+      }
+      if (lastId && validId.test(original) && original !== lastId) {
+        await session.evaluate(`if (globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() === ${JSON.stringify(lastId)} &&
+            !document.querySelector('[data-app-shell-active-page=true] .ProseMirror')?.textContent.trim())
+          document.querySelector('[data-app-action-sidebar-thread-id="local:${original}"] [data-interactive-row-button]')?.click()`);
+      }
+      if (lastId) console.log("[dream-skin] confirmed " + resumed + " new turns, " + pending.length + " pending");
+    },
+    async close() { if (loaded) await save(true); },
+  };
+}
+
 async function runWatch(options) {
   const identityAnchor = await connectBrowserIdentityAnchor(options.port, options.browserId);
   let localBridge = null;
@@ -1446,27 +2121,48 @@ async function runWatch(options) {
   let lastListErrorLogAt = 0;
   let lastThemeErrorLogAt = 0;
   let lastStrongThemeAuditAt = 0;
+  let lastUsageRefreshAt = 0;
+  let recovery, turnTimer, readingTurn = false, recovering = false;
+  const lastTurns = new WeakMap();
+  const pushSelectedTurn = async () => {
+    if (readingTurn || paused || stopping || identityAnchor.closed || !sessions.size) return;
+    readingTurn = true;
+    try {
+      for (const session of sessions.values()) {
+        const id = await session.evaluate(`location.protocol === 'app:' && !document.hidden &&
+          !document.documentElement.hasAttribute("data-dream-viewing-image") &&
+          !document.documentElement.hasAttribute("data-dream-idle") &&
+          globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()`);
+        if (!id || typeof id !== "string") continue;
+        const turn = await localBridge.turnUsage(id);
+        const label = JSON.stringify([id, turn?.startedAt, turn?.tps?.toFixed(1), turn?.tokens, turn?.usd, turn?.quota, turn?.ended]);
+        if (lastTurns.get(session) === label || paused || stopping) continue;
+        if (!(await probeSession(session))?.codex) continue;
+        const applied = await session.evaluate(`(() => {
+          const control = globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter;
+          if (!control?.updateTurn || control.threadId() !== ${JSON.stringify(id)}) return false;
+          control.updateTurn(${JSON.stringify(id)}, ${JSON.stringify(turn)});
+          return true;
+        })()`);
+        if (applied) lastTurns.set(session, label);
+      }
+    } catch {
+      if (!stopping && Date.now() - lastUsageErrorLogAt > 30000) {
+        lastUsageErrorLogAt = Date.now();
+        console.warn("[dream-skin] selected turn refresh unavailable");
+      }
+    } finally { readingTurn = false; }
+  };
+  let lastUsageErrorLogAt = 0;
   let loadedPayload = null;
   let paused = false;
-  let lastUsageRefreshAt = 0;
   let pauseMarkerWrite = null;
   const stop = () => { stopping = true; };
   const requestEmergencyPause = () => {
     if (pauseMarkerWrite || paused) return;
     pauseMarkerWrite = writePauseMarker(options.pauseFile)
-      .catch((error) => {
-        console.error(`[dream-skin] emergency pause request failed: ${error.message}`);
-      })
+      .catch(() => console.error("[dream-skin] emergency pause request failed"))
       .finally(() => { pauseMarkerWrite = null; });
-  };
-  const attachEmergencyPauseBinding = async (session) => {
-    const pauseBinding = localBridge?.config?.control?.pauseBinding;
-    if (!pauseBinding) throw new Error("Emergency pause binding is unavailable");
-    await session.send("Runtime.enable");
-    await session.send("Runtime.addBinding", { name: pauseBinding });
-    session.on("Runtime.bindingCalled", ({ name }) => {
-      if (name === pauseBinding) requestEmergencyPause();
-    });
   };
   const rejectTarget = (target, baseDelayMs, error = null) => {
     const previous = targetFailures.get(target.id) ?? { failures: 0, lastLogAt: 0 };
@@ -1501,6 +2197,11 @@ async function runWatch(options) {
 
   try {
     localBridge = await createLocalRuntimeBridge();
+    turnTimer = setInterval(pushSelectedTurn, 500);
+    if (options.pauseFile && process.platform === "win32") {
+      recovery = desktopRecovery(path.join(path.dirname(options.pauseFile), "desktop-turns.json"), options.browserId, localBridge);
+    }
+    if (!options.pauseFile) delete localBridge.config.control.pauseBinding;
     loadedPayload = await loadPayload(options.themeDir, null, localBridge.config);
     lastStrongThemeAuditAt = Date.now();
     paused = await fileExists(options.pauseFile);
@@ -1532,6 +2233,12 @@ async function runWatch(options) {
           const now = Date.now();
           let shouldAudit = !loadedPayload || now - lastStrongThemeAuditAt >= STRONG_THEME_AUDIT_MS;
           if (!shouldAudit) {
+            const preferences = await readThemePreferences(loadedPayload.theme.id, {
+              preferencesPath: themePreferencesPath("win32"),
+            });
+            shouldAudit = JSON.stringify(preferences) !== JSON.stringify(loadedPayload.preferences);
+          }
+          if (!shouldAudit) {
             try {
               shouldAudit = await readThemeSourceStamp(loadedPayload) !== loadedPayload.sourceStamp;
             } catch {
@@ -1562,19 +2269,35 @@ async function runWatch(options) {
       if (!paused && Date.now() - lastUsageRefreshAt >= 5000) {
         lastUsageRefreshAt = Date.now();
         try {
-          const usage = await localBridge.refreshUsage();
+          const visibleIds = await Promise.allSettled([...sessions.values()].map((session) =>
+            session.evaluate(`document.querySelector('[data-app-action-sidebar-thread-row]') && Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="working"]'), row => row.getAttribute('data-app-action-sidebar-thread-id'))`)));
+          const activeIds = new Set(visibleIds.flatMap(result => result.status === "fulfilled" && Array.isArray(result.value)
+            ? result.value.map(value => /^local:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(value)?.[1]?.toLowerCase()).filter(Boolean)
+            : []));
+          const usage = await localBridge.refreshUsage(activeIds);
           localBridge.config.usage = usage;
-          await Promise.all([...sessions.values()].map((session) =>
-            updateUsageInSession(session, usage).catch(() => false)));
-        } catch (error) {
-          if (Date.now() - lastThemeErrorLogAt >= 30000) {
-            console.error(`[dream-skin] local usage snapshot unavailable: ${error.message}`);
-            lastThemeErrorLogAt = Date.now();
+          const primary = [...sessions.values()].find((_, i) => visibleIds[i]?.status === "fulfilled" &&
+            Array.isArray(visibleIds[i].value));
+          if (recovery && primary && !recovering && (await probeSession(primary))?.codex) {
+            recovering = true;
+            recovery.tick(primary, activeIds).catch(() => {
+              console.warn("[dream-skin] interruption recovery could not complete");
+            }).finally(() => { recovering = false; });
+          }
+          const updates = await Promise.allSettled([...sessions.values()].map((session) =>
+            updateUsageInSession(session, usage, localBridge)));
+          const failed = updates.find((result) => result.status === "rejected");
+          if (failed) throw failed.reason;
+        } catch {
+          if (Date.now() - lastUsageErrorLogAt >= 30000) {
+            console.error("[dream-skin] local usage refresh or renderer update failed");
+            lastUsageErrorLogAt = Date.now();
           }
         }
       }
 
       if (pauseChanged || payloadChanged) {
+        let verifiedTargets = 0;
         for (const [id, session] of sessions) {
           try {
             const previousEarlyScript = earlyScripts.get(id);
@@ -1603,6 +2326,12 @@ async function runWatch(options) {
               else earlyScripts.delete(id);
               await removeEarlyPayload(session, previousEarlyScript);
               await applyToSession(session, loadedPayload.payload);
+              const verification = await waitForVerifiedSession(
+                session, id, Math.min(options.timeoutMs, 8000),
+                loadedPayload.theme.id, loadedPayload.revision,
+              );
+              if (!verification?.pass) throw new Error("Theme refresh verification failed");
+              verifiedTargets += 1;
             }
           } catch (error) {
             console.error(`[dream-skin] live theme update failed for ${id}: ${error.message}`);
@@ -1614,7 +2343,8 @@ async function runWatch(options) {
             sessions.delete(id);
           }
         }
-        console.log(paused ? "[dream-skin] paused" : `[dream-skin] active theme ${loadedPayload.theme.id}`);
+        if (paused) console.log("[dream-skin] paused");
+        else if (verifiedTargets > 0) console.log(`[dream-skin] active theme ${loadedPayload.theme.id} (${verifiedTargets} verified renderers)`);
       }
 
       const activeIds = new Set(targets.map((target) => target.id));
@@ -1642,7 +2372,6 @@ async function runWatch(options) {
         try {
           session = await connectTarget(target, options.port);
           if (identityAnchor.closed) throw new CdpIdentityMismatchError("Original CDP browser identity closed");
-          await attachEmergencyPauseBinding(session);
           let earlyInjectionFallback = false;
           if (!paused) {
             try {
@@ -1663,10 +2392,18 @@ async function runWatch(options) {
           const probe = await waitForCodexProbe(session);
           if (!probe?.codex) {
             await removeEarlyPayload(session, earlyScriptId);
+            if (probe?.excludedPetSurface && !await cleanupExcludedSurface(session)) {
+              throw new Error("Excluded Pet surface cleanup did not verify");
+            }
             rejectTarget(target, 5000);
             session.close();
             continue;
           }
+          await attachEmergencyPauseBinding(session, localBridge.config.control?.pauseBinding, () => {
+            probeSession(session).then((currentProbe) => {
+              if (currentProbe?.codex && !identityAnchor.closed) requestEmergencyPause();
+            }).catch(() => console.error("[dream-skin] emergency pause target verification failed"));
+          });
           fallbackTargets.set(target.id, earlyInjectionFallback);
           if (earlyInjectionFallback) attachLoadFallback(target.id, target, session);
           if (identityAnchor.closed) throw new CdpIdentityMismatchError("Original CDP browser identity closed");
@@ -1678,6 +2415,13 @@ async function runWatch(options) {
           }
           if (paused) await removeFromSession(session);
           else if (!earlyApplied) await applyToSession(session, loadedPayload.payload);
+          if (!paused) {
+            const verification = await waitForVerifiedSession(
+              session, target.id, Math.min(options.timeoutMs, 8000),
+              loadedPayload.theme.id, loadedPayload.revision,
+            );
+            if (!verification?.pass) throw new Error("Initial theme verification failed");
+          }
           sessions.set(target.id, session);
           if (earlyScriptId) earlyScripts.set(target.id, earlyScriptId);
           targetFailures.delete(target.id);
@@ -1694,6 +2438,8 @@ async function runWatch(options) {
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   } finally {
+    clearInterval(turnTimer);
+    if (identityAnchor.closed && !paused) await recovery?.close().catch(() => console.warn("[dream-skin] recovery checkpoint unavailable"));
     identityAnchor.close();
     for (const [id, session] of sessions) {
       await removeEarlyPayload(session, earlyScripts.get(id));
@@ -1702,9 +2448,12 @@ async function runWatch(options) {
     earlyScripts.clear();
     fallbackTargets.clear();
     fallbackListeners.clear();
-    await localBridge?.close().catch(() => {});
+    await localBridge?.close();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
   }
 }
+
 
 if (path.resolve(process.argv[1] || "") === path.resolve(scriptPath)) {
   const options = parseArgs(process.argv.slice(2));
@@ -1774,10 +2523,17 @@ if (path.resolve(process.argv[1] || "") === path.resolve(scriptPath)) {
       payloadBytes: Buffer.byteLength(loaded.payload),
       themeId: loaded.theme.id,
       appearance: loaded.theme.appearance,
+      colorMode: loaded.theme.colorMode,
+      explicitColorKeys: loaded.theme.explicitColorKeys,
+      hasColors: !!loaded.theme.colors && typeof loaded.theme.colors === "object",
+      hasPalette: Object.hasOwn(loaded.theme, "palette"),
       art: loaded.theme.art,
       artMetadata: loaded.theme.artMetadata ?? null,
       safeCssStatus: loaded.safeCssStatus,
     }));
+  } else if (options.mode === "edit-appearance") {
+    if (!options.browserId) throw new Error("Native appearance editing requires the managed browser identity");
+    if (!(await runAppearanceEditor(options))) process.exitCode = 1;
   } else if (options.mode === "begin-operation") await runBeginOperation(options);
   else if (options.mode === "finish-operation") await runFinishOperation(options);
   else if (options.mode === "watch") await runWatch(options);
