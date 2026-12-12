@@ -572,7 +572,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const effect = EFFECTS.has(settings.effects[range]) ? settings.effects[range] : "inherit";
       setAttr(`data-dream-effect-${range}`, effect);
       const tokens = effect === "inherit" ? globalEffect : (effectTokens[effect] || globalEffect);
-      setVar(`--dream-filter-${range}`, tokens.filter);
+      const followSidebar = effect === "inherit" && range !== "global" && range !== "sidebar";
+      setVar(`--dream-filter-${range}`, followSidebar ? "var(--dream-filter-sidebar)" : tokens.filter);
       setVar(`--dream-fill-${range}`, tokens.fill);
     }
     for (const range of FONT_RANGES) {
@@ -1506,9 +1507,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <feFuncR type="linear" slope="1.65" intercept=".04"/>
           <feFuncG type="linear" slope="1.65" intercept=".08"/>
           <feFuncB type="linear" slope="1.65" intercept=".12"/>
-          <feFuncA type="linear" slope=".95"/>
+          <feFuncA type="linear" slope=".46"/>
         </feComponentTransfer>
-        <feGaussianBlur stdDeviation="3.2" result="halo"/>
+        <feGaussianBlur stdDeviation="1.65" result="softInk"/>
+        <feMorphology in="SourceAlpha" operator="dilate" radius="2" result="outline"/>
+        <feComposite in="softInk" in2="outline" operator="in" result="halo"/>
         <feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>
       </filter></defs>
     </svg>`;
