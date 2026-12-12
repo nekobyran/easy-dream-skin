@@ -2115,7 +2115,7 @@ html[data-dream-skin="active"][data-dream-effect-cards] #codex-dream-capability-
   backdrop-filter: var(--dream-filter-cards) !important;
 }
 html[data-dream-skin="active"][data-dream-effect-right]
-  [data-app-shell-focus-area="right-panel"] {
+  :is(aside, div)[data-app-shell-focus-area="right-panel"] {
   -webkit-backdrop-filter: var(--dream-filter-right) !important;
   backdrop-filter: var(--dream-filter-right) !important;
 }
@@ -2556,7 +2556,7 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
 @layer properties {
   html[data-dream-skin="active"] [data-settings-panel] > [class~="electron:bg-surface"],
   html[data-dream-skin="active"] [data-app-shell-focus-area="right-panel"][data-dream-split],
-  html[data-dream-skin="active"] [data-dream-split] :is([data-includes-composer], .thread-scroll-container, [class~="bg-surface"]) {
+  html[data-dream-skin="active"] [data-dream-split] :is([data-includes-composer], .thread-scroll-container, [class~="bg-surface"], [class*="--app-shell-panel-background"]) {
     background: transparent !important;
     box-shadow: none !important;
     backdrop-filter: none !important;
