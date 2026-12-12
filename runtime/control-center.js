@@ -973,11 +973,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   let recentCompletions = usageSnapshot?.analytics?.completed || [];
   const readKey = "codex-dream-skin/read-completions/v1";
   const readCompletions = safeJson(localStorage.getItem(readKey), {}) || {};
-  const markCompletionRead = (id, clickedAt) => {
-    const index = notices.findIndex(n => n.id === id && n.kind === "done" && n.receivedAt <= clickedAt);
+  let readableNotices = new Set();
+  const markNoticeRead = (id, clickedAt) => {
+    const matches = n => n.id === id && (n.kind === "done" || n.kind === "failed") && n.receivedAt <= clickedAt;
+    const index = notices.findIndex(matches);
     if (index >= 0) notices.splice(index, 1);
-    const queued = pendingNotices.findIndex(n => n.id === id && n.kind === "done" && n.receivedAt <= clickedAt);
+    const queued = pendingNotices.findIndex(matches);
     if (queued >= 0) pendingNotices.splice(queued, 1);
+    if (shownNotice && matches(shownNotice)) {
+      if (pendingNotices.length) showNotice(pendingNotices.shift());
+      else foldIsland();
+    }
     readCompletions[id] = clickedAt;
     for (const [key, time] of Object.entries(readCompletions)) {
       if (time < clickedAt - 86400000) delete readCompletions[key];
@@ -987,6 +993,29 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     renderIslandBoard();
   };
   const islandRow = id => document.querySelector('[data-app-action-sidebar-thread-id="local:' + CSS.escape(id) + '"]');
+  const readAfterNavigation = async id => {
+    if (!readableNotices.has(id) || waiting.has(id)) return;
+    const clickedAt = Date.now();
+    for (let attempt = 0; attempt < 30 && !destroyed; attempt++) {
+      if (threadId() === id || islandRow(id)?.matches('[aria-current="page"]')) {
+        markNoticeRead(id, clickedAt);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  };
+  const onSidebarVisit = event => {
+    if (!event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const row = event.target.closest?.("[data-app-action-sidebar-thread-row]");
+    if (!row || event.target.closest("button,a,[role=button]")?.matches(":not([data-interactive-row-button])")) return;
+    const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
+    if (!id) return;
+    if (row.dataset.sidebarIndicator === "input") {
+      if (!waiting.has(id)) waiting.set(id, "input");
+      return;
+    }
+    void readAfterNavigation(id);
+  };
   const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
   const foldIsland = () => {
     clearTimeout(islandTimer);
@@ -1037,6 +1066,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (!recent.has(id) && !active.has(id) && !questions.has(id) && islandRow(id)) done.push({ id, kind:"done" });
     }
     const running = rows.filter(r => !recent.has(r.id) && !questions.has(r.id));
+    readableNotices = new Set([...done, ...failed].map(n => n.id));
     for (const [name, count] of [["running", running.length], ["done", done.length], ["input", questions.size], ["failed", failed.length]]) {
       const circle = island.querySelector('[data-count="' + name + '"]');
       if (circle.textContent !== String(count)) circle.textContent = String(count);
@@ -1070,6 +1100,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const flags = params.status?.activeFlags || [];
       if (flags.includes("waitingOnApproval")) kind = "approval";
       else if (flags.includes("waitingOnUserInput")) kind = "input";
+      else if (waiting.has(id) && (params.status?.type !== "active" || !Array.isArray(params.status.activeFlags))) return;
     } else if (method === "turn/completed") {
       if (params.turn?.status === "completed") kind = "done";
       if (params.turn?.status === "failed") kind = "failed";
@@ -1144,7 +1175,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     island.querySelector(".island-trigger").addEventListener("click", () => setIslandOpen(true));
     island.querySelector(".island-close").addEventListener("click", () => setIslandOpen(false));
     document.addEventListener("pointerdown", outsideIsland, true);
-    islandBoard.addEventListener("click", async event => {
+    document.addEventListener("click", onSidebarVisit, true);
+    islandBoard.addEventListener("click", event => {
       const card = event.target.closest("[data-thread]");
       const id = card?.dataset.thread;
       if (!id) return;
@@ -1153,18 +1185,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         islandBoard.querySelector("[role=status]").textContent = "侧栏未加载这条对话，请先展开对应项目";
         return;
       }
-      const clickedAt = Date.now();
+      if (card.dataset.kind === "input" || card.dataset.kind === "approval") waiting.set(id, card.dataset.kind);
       setIslandOpen(false);
       if (threadId() !== id) target.click();
-      foldIsland();
-      if (card.dataset.kind !== "done") return;
-      for (let attempt = 0; attempt < 30 && !destroyed; attempt++) {
-        if (threadId() === id || islandRow(id)?.matches('[aria-current="page"]')) {
-          markCompletionRead(id, clickedAt);
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
+      void readAfterNavigation(id);
     });
     island.addEventListener("keydown", e => {
       if (e.key === "Escape") { setIslandOpen(false); pendingNotices.length = 0; foldIsland(); }
@@ -2225,6 +2249,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     clearTimeout(islandTimer);
     islandResize?.disconnect();
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);
+    if (island) document.removeEventListener("click", onSidebarVisit, true);
     window.removeEventListener("message", onTaskEvent);
     tabFade?.cancel();
     tabFade = null;
