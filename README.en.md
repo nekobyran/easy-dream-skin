@@ -31,7 +31,7 @@ This edition supports **Windows 10 and 11 x64 only**. Install the official Codex
 
 The installer includes the runtime. See the [Windows guide](./docs/install-windows.md) for first-run approval, updates and removal.
 
-This build attempts to continue interrupted desktop conversations by default. Resumed tasks can run tools and consume quota. The weekly panel also supports OpenCode Go allowances via Magpie. See the [release notes](docs/releases/v1.6.0-beta.2-en.md).
+This build attempts to continue interrupted desktop conversations by default. Resumed tasks can run tools and consume quota. The weekly panel also supports OpenCode Go allowances via Magpie. See the [release notes](docs/releases/v1.6.0-beta.3-en.md).
 
 ## Theme library and appearance editor
 

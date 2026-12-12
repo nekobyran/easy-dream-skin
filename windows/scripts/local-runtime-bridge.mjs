@@ -699,6 +699,7 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
   const start = Number.isFinite(reset) && duration > 0 ? reset - duration : null;
   const byModel = new Map();
   const threads = [];
+  const completed = [];
   const quota = [];
   const childParents = new Map();
   const activeChildren = [];
@@ -710,7 +711,7 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
     if (parentId && file.id) childParents.set(file.id, parentId);
     if (file.truncated && file.mtimeMs >= start && (!file.events.length || file.events[0].time > start)) complete = false;
     let active = file.visibleActive && file.truncated ? { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0, partial: true } : null;
-    let model = file.initialModel ?? null, previous = null;
+    let model = file.initialModel ?? null, previous = null, finishedAt = null;
     if (active) Object.assign(active, { model, effort: file.initialEffort });
     for (const event of file.events) {
       const data = event.data;
@@ -722,10 +723,13 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
       }
       if (event.type !== "event_msg") continue;
       if (data.type === "task_started") {
+        finishedAt = null;
         active = { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0 };
         model = null;
-      } else if (data.type === "task_complete" || data.type === "turn_aborted") active = null;
-      else if (data.type === "token_count") {
+      } else if (data.type === "task_complete" || data.type === "turn_aborted") {
+        finishedAt = data.type === "task_complete" ? event.time : null;
+        active = null;
+      } else if (data.type === "token_count") {
         const current = data.info?.total_token_usage?.total_tokens;
         const usage = data.info?.last_token_usage;
         const window = [data.rate_limits?.primary, data.rate_limits?.secondary]
@@ -754,6 +758,9 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
     if (parentId) {
       if (active && file.mtimeMs >= now - 1800000) activeChildren.push(active);
       continue;
+    }
+    if (file.id && file.source === "vscode" && !file.visibleActive && finishedAt && finishedAt >= now - 86400000) {
+      completed.push({ id: file.id, finishedAt });
     }
     if (active && file.id && (file.visibleActive || (typeof file.source === "string" && file.mtimeMs >= now - 1800000))) {
       if (!/^(minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(active.effort)) active.effort = null;
@@ -798,7 +805,8 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
         (sample?.usd != null ? sample.usd * 100 / delta : null),
     };
   });
-  return { threads, childIds: [...childParents.keys()], etaSeconds, models, complete, weekStart: start, weekReset: reset,
+  return { threads, completed: completed.sort((a, b) => b.finishedAt - a.finishedAt).slice(0, 20),
+    childIds: [...childParents.keys()], etaSeconds, models, complete, weekStart: start, weekReset: reset,
     sample: delta > 0 ? { start: first.time, end: last.time, quotaPercent: delta, complete: false } : null,
     basis: "Local token_count snapshots. Incomplete weekly estimates extrapolate attributable model usage in the observed quota interval; omitted files or truncated logs can reduce the sample. ETA uses quota change over up to six hours." };
 
