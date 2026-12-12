@@ -31,6 +31,8 @@ This edition supports **Windows 10 and 11 x64 only**. Install the official Codex
 
 The installer includes the runtime. See the [Windows guide](./docs/install-windows.md) for first-run approval, updates and removal.
 
+This build attempts to continue interrupted desktop conversations by default. Resumed tasks can run tools and consume quota. The weekly panel also supports OpenCode Go allowances via Magpie. See the [release notes](docs/releases/v1.6.0-beta.2-en.md).
+
 ## Theme library and appearance editor
 
 This source tree tracks [Codex Dream Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258), a prerelease. For regular use, choose the [latest stable build](https://github.com/nekobyran/easy-dream-skin/releases/latest). Browse saved themes in the native library and apply a selection explicitly. Customize 19 parts, including the sidebar, messages and composer, without rewriting the original ZIP.

@@ -600,20 +600,26 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
 
 /* Embedded messaging uses nested opaque panes outside the Codex transcript. */
 @layer properties {
+  html[data-dream-skin="active"] [data-app-shell-surface-backing]::after {
+    box-shadow: none !important;
+  }
   html[data-dream-skin="active"] .messaging-root.messaging-embedded,
   html[data-dream-skin="active"] .messaging-root.messaging-embedded .thread-pane,
-  html[data-dream-skin="active"] .messaging-root.messaging-embedded article[data-dot-message] {
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded article.message-row[data-message-id],
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded .composer-wrap,
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded .composer-wrap .pointer-events-none.absolute.inset-x-0.from-surface,
+  html[data-dream-skin="active"] [aria-hidden="true"].pointer-events-none[class*="anchor-size(width)"][class*="--app-shell-content-fade"] {
     background: transparent !important;
     backdrop-filter: none !important;
     box-shadow: none !important;
     border-color: transparent !important;
   }
-  html[data-dream-skin="active"] .messaging-root.messaging-embedded [data-dot-message] .message-bubble {
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded article.message-row[data-message-id] .message-bubble {
     background: rgb(var(--ds-panel-rgb) / .28) !important;
     color: var(--ds-text) !important;
     backdrop-filter: var(--dream-filter-sidebar) !important;
   }
-  html[data-dream-skin="active"] .messaging-root.messaging-embedded [data-dot-message] .attachment-list .message-surface {
+  html[data-dream-skin="active"] .messaging-root.messaging-embedded article.message-row[data-message-id] .attachment-list .message-surface {
     border-radius: 16px;
     backdrop-filter: var(--dream-filter-sidebar) !important;
   }
