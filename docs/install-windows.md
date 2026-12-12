@@ -7,7 +7,7 @@ Node.js 或执行 PowerShell 脚本。
 
 先从 Microsoft Store 安装官方 ChatGPT / Codex 桌面应用，至少启动一次后退出。
 
-1. 在 GitHub 的 [Releases](https://github.com/nekobyran/easy-dream-skin/releases) 下载最新的
+1. 在 GitHub 的 [Releases](https://github.com/nekobyran/easy-dream-skin/releases/latest) 下载最新的
    `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。`SHA256SUMS.txt` 是可选的完整性校验文件。
 2. 双击安装器，按向导完成安装。默认安装到当前用户的 LocalAppData，不需要管理员权限；安装前
    请先退出 Codex。
@@ -65,7 +65,7 @@ SmartScreen 的决定针对下载到本机的具体文件。你对某个安装�
 启动已安装快捷方式时再弹一次；但每次下载新的未签名 Setup.exe 都可能重新出现一次警告，不能把
 “只安装一次”理解为所有未来版本都自动获得信任。更新不需要再次运行 PowerShell 放行命令。
 
-主题管理器默认在打开时和运行期间每 6 小时检查一次 GitHub Releases。发现较新的正式版后会下载并校验安装包，点击“重启并安装”才会启动安装程序。可在设置的“版本与更新”中关闭后台下载。
+主题管理器默认在打开时和运行期间每 6 小时检查一次 [nekobyran/easy-dream-skin 的最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。发现较新的正式版后会下载并校验安装包，点击“重启并安装”才会启动安装程序。可在设置的“版本与更新”中关闭后台下载。
 
 ## 卸载与恢复
 

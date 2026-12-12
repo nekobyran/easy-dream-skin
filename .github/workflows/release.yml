@@ -157,7 +157,7 @@ jobs:
           fi
           release_state=""
           if release_json="$(gh release view "$tag" --json isDraft 2>/dev/null)"; then
-            release_state="$(jq -r '.isDraft | if . then "draft" else "published" end' <<<"$release_json")"
+            release_state="$(node -e 'const {isDraft}=JSON.parse(require("fs").readFileSync(0,"utf8")); if(typeof isDraft!=="boolean") process.exit(1); console.log(isDraft?"draft":"published")' <<<"$release_json")"
           fi
           if [[ "$release_state" == "published" ]]; then
             if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -465,7 +465,9 @@ jobs:
           test -s "dist/NahidaCodexDreamSkin-Setup-v${VERSION}.exe"
           (
             cd dist
-            sha256sum "NahidaCodexDreamSkin-Setup-v${VERSION}.exe" > SHA256SUMS.txt
+            setup="NahidaCodexDreamSkin-Setup-v${VERSION}.exe"
+            digest="$(sha256sum "$setup")"
+            printf '%s  %s\n' "${digest%% *}" "$setup" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
           test -s "docs/releases/v${VERSION}.md"

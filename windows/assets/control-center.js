@@ -1352,8 +1352,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       : "暂无足够的周额度变化样本";
     const oc = usageSnapshot?.openCode;
     return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
-      + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}${row.active ? " · 最近" : ""}</b>
-        ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "暂无额度"}</div>`).join("") : oc ? "未发现可用账户" : "暂未取得 Magpie 数据")
+      + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
+        ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
+      + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
       + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
         <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
       + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>

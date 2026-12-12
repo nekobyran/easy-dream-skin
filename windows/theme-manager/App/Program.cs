@@ -6,8 +6,13 @@ namespace DreamSkin.ThemeManager;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args is ["--opencode-quota"])
+        {
+            Environment.ExitCode = OpenCodeGo.WriteQuotaAsync().GetAwaiter().GetResult();
+            return;
+        }
         using var instance = new SingleInstance();
         if (!instance.IsPrimary) return;
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -429,6 +434,55 @@ internal sealed class ManagerForm : Form
             combo.SelectedIndexChanged += (_, _) => { var selected = combo.SelectedIndex <= 0 ? null : choices[combo.SelectedIndex - 1].Id; settings = dark ? settings with { DarkThemeID = selected } : settings with { LightThemeID = selected }; SaveSettings(); }; PageRow(automatic, combo);
         }
         ThemeChoice(false); ThemeChoice(true);
+        var quota = Group(T("OpenCode Go accounts", "OpenCode Go 账户"));
+        PageRow(quota, NativeUi.Label(T("Keys are encrypted for this Windows user. Only OpenCode receives them.", "密钥由当前 Windows 用户加密保存，仅发送给 OpenCode 查询额度。")));
+        var accounts = new ComboBox { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };
+        var secret = new TextBox { Width = 300, UseSystemPasswordChar = true, MaxLength = 512, PlaceholderText = T("Enter API key", "输入 API 密钥") };
+        var saveKey = NativeUi.ActionButton(T("Verify and save", "验证并保存"));
+        var removeKey = NativeUi.ActionButton(T("Remove account", "移除账户"));
+        var keyStatus = NativeUi.Label("");
+        foreach (var field in new Control[] { accounts, secret, saveKey, removeKey, keyStatus }) PageRow(quota, field);
+        void ReloadAccounts()
+        {
+            accounts.Items.Clear();
+            accounts.Items.Add(T("Add account", "新增账户"));
+            var count = OpenCodeGo.Load().Length;
+            for (int i = 1; i <= count; i++) accounts.Items.Add(T("Account ", "账户 ") + i);
+            accounts.SelectedIndex = 0;
+        }
+        accounts.SelectedIndexChanged += (_, _) => { secret.Clear(); removeKey.Enabled = accounts.SelectedIndex > 0; };
+        try { ReloadAccounts(); }
+        catch { saveKey.Enabled = removeKey.Enabled = false; keyStatus.Text = T("Cannot read encrypted accounts.", "无法读取本机加密账户。"); }
+        saveKey.Click += async (_, _) =>
+        {
+            var key = secret.Text.Trim();
+            var index = accounts.SelectedIndex - 1;
+            secret.Clear();
+            accounts.Enabled = secret.Enabled = saveKey.Enabled = removeKey.Enabled = false;
+            keyStatus.Text = T("Verifying…", "正在验证…");
+            try
+            {
+                await OpenCodeGo.SaveVerifiedAsync(index, key, lifetime.Token);
+                if (quota.IsDisposed) return;
+                ReloadAccounts();
+                keyStatus.Text = T("Saved. Quota refreshes within a minute.", "已保存，额度将在一分钟内更新。");
+            }
+            catch { if (!quota.IsDisposed) keyStatus.Text = T("Not saved. Check key, network, duplicates or the 8-account limit.", "未保存，请检查密钥、网络、重复账户或 8 个账户上限。"); }
+            finally
+            {
+                if (!quota.IsDisposed)
+                {
+                    accounts.Enabled = secret.Enabled = saveKey.Enabled = true;
+                    removeKey.Enabled = accounts.SelectedIndex > 0;
+                }
+            }
+        };
+        removeKey.Click += (_, _) =>
+        {
+            if (accounts.SelectedIndex < 1 || MessageBox.Show(this, T("Remove the selected key from this device?", "从本机移除选中的密钥？"), "OpenCode Go", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            try { OpenCodeGo.Remove(accounts.SelectedIndex - 1); ReloadAccounts(); keyStatus.Text = T("Removed.", "已从本机移除。"); }
+            catch { keyStatus.Text = T("Could not remove account.", "无法移除账户。"); }
+        };
         var updates = Group(T("Version & Updates", "版本与更新")); PageRow(updates, NativeUi.Label("DreamSkin v" + engine.Version));
         var background = new CheckBox { AutoSize = true, Checked = settings.BackgroundUpdates, Text = T("Download verified updates in the background", "后台自动下载并校验更新") };
         background.CheckedChanged += async (_, _) => { settings = settings with { BackgroundUpdates = background.Checked }; SaveSettings(); if (background.Checked) await CheckUpdatesAsync(false); else updateCancellation?.Cancel(); }; PageRow(updates, background);

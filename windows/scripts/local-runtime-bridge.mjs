@@ -942,29 +942,25 @@ const serveFile = async (request, response, filePath) => {
   stream.pipe(response);
 };
 
-// Magpie owns provider authentication. Only export numeric allowance windows.
+// Keys never enter the renderer or Node process. The native manager returns
+// only bounded, numeric quota windows from the fixed OpenCode Go endpoint.
 async function openCodeAllowances() {
-  if (process.platform !== "win32" || !await exists(path.join(os.homedir(), ".config", "magpie"), "directory")) return [];
-  const labels = new Map([["5 hours", "5h"], ["7 days", "7d"], ["Month", "月"]]);
-  for (const directory of (process.env.PATH || "").split(path.delimiter)) {
-    if (!/^[A-Za-z]:[\\\\/]/.test(directory)) continue;
-    const exe = path.join(directory, "magpie.exe");
-    if (!await exists(exe)) continue;
-    if ((await fs.realpath(exe)).toLowerCase() !== path.resolve(exe).toLowerCase()) continue;
-    const { stdout } = await execFileAsync(exe, ["quota", "opencode-go", "--json"],
-      { windowsHide: true, timeout: 15000, maxBuffer: 256 * 1024 });
-    const rows = JSON.parse(stdout);
-    if (!Array.isArray(rows) || rows.length > 256) throw new Error("Invalid Magpie allowance response");
-    return rows.filter(row => row?.provider === "opencode-go").map(row => ({
-      active: row.last === true,
-      windows: (Array.isArray(row.windows) ? row.windows : []).flatMap(w => {
-        const label = labels.get(w?.name);
-        return label && Number.isFinite(w.remaining) && w.remaining >= 0 && w.remaining <= 100
-          ? [{ label, remaining: w.remaining, resetsAt: Date.parse(w.resetsAt) || null }] : [];
-      }),
-    }));
-  }
-  return [];
+  if (process.platform !== "win32" || !process.env.LOCALAPPDATA ||
+      !await exists(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin", "opencode-go.dat"))) return [];
+  const manager = path.resolve(scriptsRoot, "../assets/theme-manager/DreamSkin.ThemeManager.exe");
+  if ((await fs.realpath(manager)).toLowerCase() !== manager.toLowerCase()) throw new Error("Invalid manager path");
+  const { stdout } = await execFileAsync(manager, ["--opencode-quota"],
+    { windowsHide: true, timeout: 20000, maxBuffer: 16384 });
+  const rows = JSON.parse(stdout);
+  if (!Array.isArray(rows) || rows.length > 8) throw new Error("Invalid account list");
+  return rows.map(windows => {
+    if (!Array.isArray(windows) || windows.length > 3) throw new Error("Invalid quota windows");
+    return { windows: windows.map(({ label, remaining, resetsAt }) => {
+      if (!["5h", "7d", "月"].includes(label) || !Number.isFinite(remaining) || remaining < 0 || remaining > 100 ||
+          !(resetsAt === null || Number.isSafeInteger(resetsAt))) throw new Error("Invalid quota data");
+      return { label, remaining, resetsAt };
+    }) };
+  });
 }
 
 // Only persist IDs of desktop turns that were running at the last heartbeat.
@@ -1088,7 +1084,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       nextQuotaCheck = Date.now() + 60000;
       openCodeAllowances().then(rows => { openCode = rows; }, () => {
         openCode = null;
-        console.warn("[dream-skin] Magpie allowance unavailable");
+        console.warn("[dream-skin] OpenCode Go allowance unavailable");
       });
     }
     const nextSessions = new Map();
