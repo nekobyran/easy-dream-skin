@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn } from "../scripts/local-runtime-bridge.mjs";
+import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn,
+  weeklyMonitor, weeklyReading, weeklyRise } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
@@ -188,6 +189,28 @@ const previousSteamPath = process.env.STEAM_PATH;
 process.env.STEAM_PATH = steamRoot;
 let bridge;
 try {
+  const week = (usedPercent, accountId = "one") => weeklyReading({
+    accountId, rateLimits:{ limitId:"codex", primary:{ windowDurationMins:10080, usedPercent, resetsAt:2000000000 } },
+  });
+  assert.equal(weeklyRise(null, week(0)), false);
+  assert.equal(weeklyRise(week(20), week(21)), false);
+  assert.equal(weeklyRise(week(20), week(0, "other")), false);
+  assert.equal(weeklyRise(week(20), week(10)), true);
+  assert.equal(weeklyRise(week(0.4), week(0)), true);
+  let quota = week(20), probes = 0;
+  const connect = async (_, dir, run) => run(async () => quota, async () => { probes++; return week(1); });
+  const watch = () => weeklyMonitor(root, "fixture", () => true, connect);
+  const monitor = watch();
+  await monitor.tick(80);
+  assert.equal(monitor.status, null);
+  await fs.writeFile(path.join(root, "weekly-probe.enabled"), Buffer.from([1]));
+  await monitor.tick(80);
+  assert.equal(probes, 0);
+  quota = week(0);
+  await Promise.all([monitor.tick(100), monitor.tick(100)]);
+  assert.equal(monitor.status.result, "decreased");
+  await watch().tick(100);
+  assert.equal(probes, 1);
   const checkpoint = path.join(root, "desktop-turns.json");
   const id = "019abcde-1234-4567-8abc-0123456789ab";
   const turn = "019abcde-1234-4567-8abc-0123456789ac";

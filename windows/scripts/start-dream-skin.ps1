@@ -573,6 +573,11 @@ try {
       '--browser-id', $cdpIdentity.BrowserId, '--theme-dir',
       (ConvertTo-DreamSkinProcessArgument -Value $themePaths.Active), '--pause-file',
       (ConvertTo-DreamSkinProcessArgument -Value $themePaths.PauseFile))
+    $quotaClient = Join-Path (Split-Path -Parent $codex.Executable) 'resources\codex.exe'
+    if (Test-Path -LiteralPath $quotaClient -PathType Leaf) {
+      Assert-DreamSkinNoReparseComponents -Path $quotaClient
+      $injectorArgs += @('--quota-client', (ConvertTo-DreamSkinProcessArgument -Value $quotaClient))
+    }
     $daemon = Start-Process -FilePath $node.Path -ArgumentList $injectorArgs -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput $StdoutPath -RedirectStandardError $StderrPath
     Start-Sleep -Milliseconds 500

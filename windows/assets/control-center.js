@@ -1134,9 +1134,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (focused) grid.querySelector('[data-thread="' + CSS.escape(focused) + '"]')?.focus({ preventScroll:true });
   };
   let islandMarkup;
+  let weeklyHint = null;
   const onTaskEvent = event => {
     if (event.origin !== window.location.origin || event.source !== window) return;
     const { type, method, params } = event.data || {};
+    if (type === "mcp-notification" && method === "account/rateLimits/updated") {
+      const limits = params?.rateLimits;
+      const week = [limits?.primary, limits?.secondary].find(w => w?.windowDurationMins === 10080);
+      if (limits?.limitId === "codex" && Number.isFinite(week?.usedPercent)) weeklyHint = 100 - week.usedPercent;
+      return;
+    }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
@@ -1351,11 +1358,18 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       ? `按最近 ${((sample.end - sample.start) / 3600000).toFixed(1)} 小时消耗的 ${sample.quotaPercent.toFixed(1)}% 外推，记录不全可能低估`
       : "暂无足够的周额度变化样本";
     const oc = usageSnapshot?.openCode;
+    const check = usageSnapshot?.weeklyProbe;
+    const checkMessage = {
+      baseline:"已监测周额度", sending:"正在发送临时消息", decreased:"临时消息已完成，额度已下降",
+      completed:"临时消息已完成，暂未确认百分比下降", failed:"未确认临时消息完成，不重复发送",
+      unavailable:"暂时无法核对周额度",
+    }[check?.result];
     return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
       + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
         ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
       + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
+        ${checkMessage ? '<div class="basis">' + checkMessage + (Number.isFinite(check.remaining) ? ' · 剩余 ' + check.remaining + '%' : '') + '</div>' : ''}
         <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
       + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>
         <div>已记录　${numeric(m.total)} Token　${dollars(m.usd)}</div>
@@ -2392,6 +2406,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     cleanup,
     updateUsage,
     updateTurn,
+    weeklyHint: () => weeklyHint,
     apply: applyRangeSettings,
     threadId,
     reconcile() {

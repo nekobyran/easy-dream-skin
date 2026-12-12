@@ -434,6 +434,18 @@ internal sealed class ManagerForm : Form
             combo.SelectedIndexChanged += (_, _) => { var selected = combo.SelectedIndex <= 0 ? null : choices[combo.SelectedIndex - 1].Id; settings = dark ? settings with { DarkThemeID = selected } : settings with { LightThemeID = selected }; SaveSettings(); }; PageRow(automatic, combo);
         }
         ThemeChoice(false); ThemeChoice(true);
+        var weekly = Group(T("Codex weekly quota", "Codex 周额度"));
+        var checkPreference = Path.Combine(store.Root, "weekly-probe.enabled");
+        SafeFiles.CheckPath(checkPreference);
+        var probe = new CheckBox { AutoSize = true, Text = T("Send one temporary message when weekly quota rises", "周额度上涨时发送一条临时消息"),
+            Checked = File.Exists(checkPreference) && new FileInfo(checkPreference).Length == 1 && File.ReadAllBytes(checkPreference)[0] == 1 };
+        probe.Click += (_, _) =>
+        {
+            try { ThemeSafeCSSStore.AtomicWrite(checkPreference, [(byte)(probe.Checked ? 1 : 0)]); }
+            catch { probe.Checked = !probe.Checked; ShowError(T("Could not save quota preference.", "无法保存周额度设置。")); }
+        };
+        PageRow(weekly, probe);
+        PageRow(weekly, NativeUi.Label(T("Uses quota. No saved conversation. Reset timing is set by the service.", "会消耗额度，不保留对话。重置时间由服务端决定。")));
         var quota = Group(T("OpenCode Go accounts", "OpenCode Go 账户"));
         PageRow(quota, NativeUi.Label(T("Keys are encrypted for this Windows user. Only OpenCode receives them.", "密钥由当前 Windows 用户加密保存，仅发送给 OpenCode 查询额度。")));
         var accounts = new ComboBox { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };

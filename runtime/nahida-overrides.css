@@ -328,7 +328,8 @@ html[data-dream-skin="active"] .thread-scroll-container
       --nahida-ink: var(--nahida-start), #ffbe80, #ffeb78, #71fca3, #70ebff, #8fbaff, #d3a4ff;
     }
     html[data-dream-skin="active"]:not([data-dream-color-sidebar="custom"]) [data-ds-part="sidebar"]
-      [data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content] {
+      :is([data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content],
+        [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]) .text-fade-truncate) {
       background-image: linear-gradient(90deg, var(--nahida-ink), var(--nahida-start));
       background-size: 160px 100%;
       background-clip: text;
@@ -388,7 +389,13 @@ html[data-dream-skin="active"] .thread-scroll-container
 }
 @media screen and (forced-colors: none) {
   html[data-dream-skin="active"] [data-ds-part="sidebar"]
-    [data-app-action-sidebar-thread-row][aria-current="page"]::after {
+    [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]) {
+    position: relative;
+    border-color: transparent !important;
+  }
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    :is([data-app-action-sidebar-thread-row][aria-current="page"],
+      [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]))::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -401,7 +408,8 @@ html[data-dream-skin="active"] .thread-scroll-container
     animation: var(--nahida-orbit, none);
   }
   html[data-dream-skin="active"] [data-ds-part="sidebar"]
-    [data-app-action-sidebar-thread-row][aria-current="page"]::before {
+    :is([data-app-action-sidebar-thread-row][aria-current="page"],
+      [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]))::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -603,9 +611,11 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
     [data-loading-indicator],
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
-    [data-app-action-sidebar-thread-row][aria-current="page"]::after,
+    :is([data-app-action-sidebar-thread-row][aria-current="page"],
+      [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]))::after,
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
-    [data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content],
+    :is([data-app-action-sidebar-thread-row][aria-current="page"] [data-thread-title] [data-marquee-content],
+        [data-sidebar-nav-list] button.sidebar-item[aria-current="page"]:not([data-interactive-row-button]) .text-fade-truncate),
   html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image]) [data-dream-split]::before {
     animation-name: none !important;
   }
