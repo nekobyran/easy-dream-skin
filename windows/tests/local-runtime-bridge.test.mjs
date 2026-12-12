@@ -2,8 +2,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createLocalRuntimeBridge, readLatestCodexUsage } from "../scripts/local-runtime-bridge.mjs";
+import { createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
+
+const turnEvent = (second, type, extra = {}) => JSON.stringify({
+  type: type === "turn_context" ? type : "event_msg", timestamp: new Date(second * 1000).toISOString(),
+  payload: { type, ...extra },
+});
+const sample = (second, total, used) => turnEvent(second, "token_count", {
+  info: { total_token_usage: { total_tokens: total }, last_token_usage: {
+    input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100, reasoning_output_tokens: 30, total_tokens: 1100,
+  } },
+  rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: 12000 } },
+});
+const log = [sample(1, 1100, 8), turnEvent(2, "task_started"), turnEvent(2, "turn_context", { model: "gpt-6.3-astra" }),
+  sample(4, 2200, 8), sample(5, 2200, 8), sample(11, 3300, 9), turnEvent(12, "task_complete")].join("\n");
+assert.deepEqual(summarizeTurn(log), { tokens: 2200, tps: 20, usd: 0.01184, quota: [{ label: "5h", percent: 1 }] });
+assert.equal(summarizeTurn(log.replace("gpt-6.3-astra", "unknown")).usd, null);
+assert.equal(summarizeTurn(log + "\n" + turnEvent(15, "task_started")), null);
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-local-bridge-"));
 const steamRoot = path.join(root, "Steam");

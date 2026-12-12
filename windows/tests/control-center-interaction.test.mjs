@@ -198,3 +198,36 @@ assert.equal(guest.style.visibility, "hidden");
 assert.equal(document.getElementById("dream-skin-control-host"), null);
 assert.equal(windowListeners.has("resize"), false);
 console.log("PASS: control center interactions, media layering, lifecycle and native input");
+
+// The meter belongs to the skin's shadow root, never to the native button tree.
+const thread = "12345678-1234-1234-1234-123456789012";
+window.location = { hash: "#/thread/" + thread };
+const access = node("button"), model = node("button"), toolbar = node("footer");
+access.textContent = "完全访问";
+model.textContent = "GPT-6.3 Astra";
+for (const button of [access, model, toolbar]) {
+  button.isConnected = true;
+  button.getClientRects = () => [1];
+}
+access.getBoundingClientRect = () => ({ width: 100, top: 400, height: 30, right: 140 });
+model.getBoundingClientRect = () => ({ width: 120, top: 400, height: 30, left: 500 });
+toolbar.querySelectorAll = () => [access, model];
+const queryAll = document.querySelectorAll;
+document.querySelectorAll = selector => selector.includes("composer-toolbar") ? [toolbar] : queryAll(selector);
+const create = document.createElement;
+const meterHost = node("div");
+document.createElement = tag => {
+  const item = create(tag);
+  if (item.attachShadow) item.attachShadow = () => meterHost;
+  return item;
+};
+const live = context.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__({ runtime, root });
+await new Promise(resolve => setImmediate(resolve));
+live.updateUsage({ turn: { id: thread, tps: 25, tokens: 4000, usd: 0.125, quota: [{ label: "5h", percent: 2 }] } });
+const meter = meterHost.children.find(child => child.className === "turn-meter");
+assert.equal(meter.style.left, "320px");
+assert.equal(meter.textContent, "25.0 TPS  ·  本轮 5h ≈2%  ·  API ≈$0.13");
+window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
+live.reconcile();
+assert.doesNotMatch(meter.textContent, /25\.0|0\.13/);
+live.cleanup();

@@ -396,8 +396,8 @@ const usageFiles = async (codexHome) => {
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 };
 
-const readTail = async (entry) => {
-  const length = Math.min(entry.size, MAX_USAGE_TAIL_BYTES);
+const readTail = async (entry, limit = MAX_USAGE_TAIL_BYTES) => {
+  const length = Math.min(entry.size, limit);
   if (length < 1) return "";
   const handle = await fs.open(entry.path, "r");
   try {
@@ -468,6 +468,84 @@ const subtractTokenTotals = (latest, baseline) => {
   return result;
 };
 
+// Standard USD per million tokens (input, cache hit, output).
+// https://developers.openai.com/api/docs/pricing — 2026-12-12
+const standardRates = new Map([
+  ["gpt-6.3-astra", [8, 0.4, 40]], ["gpt-6.2-astra", [8, 0.4, 40]],
+  ["gpt-6.2-sol", [2, 0.1, 10]], ["gpt-6.1-sol", [2, 0.1, 10]],
+  ["gpt-6.1-terra", [1, 0.05, 5]], ["gpt-6-luna", [0.1, 0.01, 0.5]],
+  ["gpt-6-astra", [10, 1, 50]], ["gpt-6-sol", [2, 0.2, 10]],
+  ["gpt-5.6-sol", [5, 0.5, 30]], ["gpt-5.6-terra", [2, 0.2, 12]],
+  ["gpt-5.6-luna", [0.2, 0.02, 1.2]], ["gpt-5.5", [5, 0.5, 30]],
+  ["gpt-5.4", [2.5, 0.25, 15]], ["gpt-5.4-mini", [0.75, 0.075, 4.5]],
+]);
+
+function requestCost(model, usage) {
+  const rate = standardRates.get(model);
+  if (!rate) return null;
+  const [input, hit, output] = rate;
+  const long = usage.input_tokens > 272000;
+  const cached = usage.cached_input_tokens ?? 0;
+  const written = usage.cache_write_input_tokens ?? 0;
+  const normal = usage.input_tokens - cached - written;
+  if (![normal, cached, written, usage.output_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  return ((normal * input + cached * hit + written * input * 1.25) * (long ? 2 : 1)
+    + usage.output_tokens * output * (long ? 1.5 : 1)) / 1e6;
+}
+
+export function summarizeTurn(text) {
+  let turn, model, previous, limits;
+  for (const line of text.split("\n")) {
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    let record;
+    try { record = JSON.parse(line); } catch { continue; } // Partial boundary lines.
+    const data = record.payload;
+    const time = Date.parse(record.timestamp);
+    if (!data || !Number.isFinite(time)) continue;
+    if (record.type === "turn_context") {
+      model = data.model;
+      continue;
+    }
+    if (record.type !== "event_msg") continue;
+    if (data.type === "task_started") {
+      turn = { start: time, baseline: limits, output: 0, tokens: 0, usd: 0 };
+      model = null;
+    } else if (turn && ["task_complete", "turn_aborted"].includes(data.type)) {
+      turn.end = time;
+    } else if (data.type === "token_count") {
+      const total = data.info?.total_token_usage?.total_tokens;
+      const usage = data.info?.last_token_usage;
+      if (data.rate_limits) limits = data.rate_limits;
+      if (!turn || turn.end) {
+        if (Number.isFinite(total)) previous = total;
+        continue;
+      }
+      if (limits) {
+        turn.baseline ??= limits;
+        turn.limits = limits;
+      }
+      if (!usage || (Number.isFinite(total) && total === previous)) continue;
+      previous = total;
+      const cost = requestCost(model, usage);
+      turn.usd = cost === null || turn.usd === null ? null : turn.usd + cost;
+      turn.output += usage.output_tokens || 0;
+      turn.tokens += usage.total_tokens ?? (usage.input_tokens + usage.output_tokens);
+      turn.sample = time;
+    }
+  }
+  if (!turn?.sample) return null;
+  const seconds = ((turn.end ?? turn.sample) - turn.start) / 1000;
+  const quota = [];
+  for (const key of ["primary", "secondary"]) {
+    const first = normalizeWindow(turn.baseline?.[key], key);
+    const last = normalizeWindow(turn.limits?.[key], key);
+    if (!first || !last || first.resetsAt !== last.resetsAt || first.windowMinutes !== last.windowMinutes ||
+        turn.baseline.limit_id !== turn.limits.limit_id || last.usedPercent < first.usedPercent) continue;
+    quota.push({ label: last.label, percent: +(last.usedPercent - first.usedPercent).toFixed(2) });
+  }
+  return { tps: seconds > 0 ? turn.output / seconds : null, tokens: turn.tokens, usd: turn.usd, quota };
+}
+
 const readUsageRecords = async (entry) => {
   const cacheKey = `${entry.mtimeMs}:${entry.size}`;
   const cached = usageRecordCache.get(entry.path);
@@ -488,7 +566,7 @@ const readUsageRecords = async (entry) => {
   return records;
 };
 
-export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions) {
   const today = localDayKey(new Date());
   const aggregate = { input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0 };
   const seenDeltas = new Set();
@@ -497,6 +575,8 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   let contextWindow = null;
 
   for (const entry of await usageFiles(codexHome)) {
+    const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(entry.path)?.[1];
+    if (sessions && id) sessions.set(id.toLowerCase(), entry);
     const records = await readUsageRecords(entry);
     if (!records.length) continue;
     const sorted = [...records].sort((a, b) => a.timestampMs - b.timestampMs);
@@ -608,9 +688,15 @@ const serveFile = async (request, response, filePath) => {
 
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
+  const sessions = new Map();
+  const summaries = new WeakMap();
+  const refreshUsage = () => {
+    sessions.clear();
+    return readLatestCodexUsage(options.codexHome, sessions);
+  };
   let usage = null;
   try {
-    usage = await readLatestCodexUsage(options.codexHome);
+    usage = await refreshUsage();
   } catch {
     console.error("[dream-skin] local usage snapshot unavailable during startup");
   }
@@ -658,7 +744,18 @@ export async function createLocalRuntimeBridge(options = {}) {
       },
       usage,
     },
-    refreshUsage: () => readLatestCodexUsage(options.codexHome),
+    refreshUsage,
+    async turnUsage(id) {
+      const entry = sessions.get(id);
+      if (!entry) return null;
+      // Only inspect the selected thread. No conversation text leaves the bridge.
+      const source = usageRecordCache.get(entry.path);
+      if (!source) return null;
+      if (!summaries.has(source)) {
+        summaries.set(source, summarizeTurn(await readTail(entry, 16 * MAX_USAGE_TAIL_BYTES)));
+      }
+      return summaries.get(source);
+    },
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

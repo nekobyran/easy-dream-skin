@@ -945,10 +945,12 @@ export async function writePauseMarker(pauseFile) {
   }
 }
 
-async function updateUsageInSession(session, usage) {
+async function updateUsageInSession(session, usage, bridge) {
   const probe = await probeSession(session);
   if (!probe?.codex) throw new Error("Renderer usage target is not verified");
-  const serialized = JSON.stringify(usage && typeof usage === "object" ? usage : {});
+  const id = await session.evaluate("globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.() ?? null");
+  const turn = typeof id === "string" ? await bridge.turnUsage(id) : null;
+  const serialized = JSON.stringify({ ...usage, turn: turn && { ...turn, id } });
   const updated = await session.evaluate(`(() => {
     if (typeof globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ !== "function") return false;
     globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__(${serialized});
@@ -2092,7 +2094,7 @@ async function runWatch(options) {
           const usage = await localBridge.refreshUsage();
           localBridge.config.usage = usage;
           const updates = await Promise.allSettled([...sessions.values()].map((session) =>
-            updateUsageInSession(session, usage)));
+            updateUsageInSession(session, usage, localBridge)));
           const failed = updates.find((result) => result.status === "rejected");
           if (failed) throw failed.reason;
         } catch {

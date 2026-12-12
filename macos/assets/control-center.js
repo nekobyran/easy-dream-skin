@@ -621,7 +621,98 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
       </div>`).join("");
   };
+  const threadId = () => {
+    const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
+    const location = window.location;
+    const route = (location?.pathname || "") + (location?.hash || "");
+    const active = document.querySelector('[aria-current="page"][href], [aria-current="page"][data-thread-id], [aria-current="page"][data-conversation-id]');
+    const state = window.history?.state?.usr;
+    const selected = document.querySelector('[data-ds-part="sidebar"] [aria-current="page"]');
+    const values = [
+      route, state?.threadId, state?.conversationId, state?.thread?.id,
+      selected?.getAttribute("data-testid"), selected?.querySelector("a[href]")?.getAttribute("href"),
+      active?.getAttribute("data-thread-id"),
+      active?.getAttribute("data-conversation-id"), active?.getAttribute("href"),
+      document.querySelector('main[data-thread-id], main [data-thread-id]')?.getAttribute("data-thread-id"),
+    ];
+    for (const value of values) {
+      const id = typeof value === "string" && value.match(uuid)?.[0];
+      if (id) return id.toLowerCase();
+    }
+    return null;
+  };
+  let turnMeter, accessButton, modelButton, turnResize;
+  const positionTurnMeter = () => {
+    if (!turnMeter) return;
+    if (!accessButton?.isConnected || !modelButton?.isConnected) {
+      turnMeter.hidden = true;
+      return;
+    }
+    const left = accessButton.getBoundingClientRect();
+    const right = modelButton.getBoundingClientRect();
+    const width = right.left - left.right - 8;
+    const turn = usageSnapshot?.turn;
+    const current = turn && turn.id === threadId() ? turn : null;
+    const speed = Number.isFinite(current?.tps) ? current.tps.toFixed(1) : "—";
+    const cost = Number.isFinite(current?.usd)
+      ? "$" + current.usd.toFixed(current.usd < 0.01 ? 4 : 2) : "—";
+    const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
+    const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
+    const amount = quotas[0] || tokens;
+    const full = speed + " TPS  ·  本轮 " + amount + "  ·  API ≈" + cost;
+    turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
+    if (turnMeter.hidden) return;
+    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
+    turnMeter.style.top = (left.top + left.height / 2) + "px";
+    turnMeter.style.maxWidth = width + "px";
+    const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
+    const label = width >= 254 ? full : width >= 154
+      ? speed + " TPS · " + shortQuota + " · " + cost
+      : speed + "t/s " + shortQuota + " " + cost;
+    if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    turnMeter.title = current
+      ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+        "TPS 为本轮平均输出速度，包含工具等待时间",
+        quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
+        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].join("\n")
+      : "等待当前会话的本轮用量快照";
+    turnMeter.setAttribute("aria-label", turnMeter.title);
+    turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
+  };
+  const reconcileTurnMeter = () => {
+    if (!shadow || !runtime.control || destroyed) return;
+    const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
+      .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
+      .filter(el => el.getClientRects().length);
+    const label = el => [el.textContent, el.getAttribute("aria-label"), el.getAttribute("data-testid"), el.title].join(" ");
+    const access = buttons.find(el => /完全访问|完整访问|默认权限|权限|只读|自动审查|full access|permissions?|read.only|auto.review/i.test(label(el)));
+    const next = access ? buttons.slice(buttons.indexOf(access) + 1) : [];
+    const model = next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
+      || next.find(el => el.querySelector("[data-composer-dropdown-foreground]"));
+    if (!access || !model) {
+      if (turnMeter) turnMeter.hidden = true;
+      return;
+    }
+    if (!turnMeter) {
+      turnMeter = document.createElement("span");
+      turnMeter.className = "turn-meter";
+      turnMeter.setAttribute("role", "status");
+      shadow.appendChild(turnMeter);
+      turnResize = new ResizeObserver(positionTurnMeter);
+      window.addEventListener("scroll", positionTurnMeter, true);
+      window.addEventListener("resize", positionTurnMeter);
+    }
+    if (access !== accessButton || model !== modelButton) {
+      accessButton = access;
+      modelButton = model;
+      turnResize.disconnect();
+      for (const el of [toolbar, access, model]) turnResize.observe(el);
+    }
+    positionTurnMeter();
+  };
   const renderUsage = () => {
+    reconcileTurnMeter();
     if (!shadow) return;
     const compact = shadow.querySelector(".usage-compact");
     const detail = shadow.querySelector(".usage-detail");
@@ -861,6 +952,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher:hover { background:rgba(255,255,255,.28); }
     .launcher-mark { width:20px; height:20px; display:grid; place-items:center; overflow:hidden; border-radius:7px; color:#17351c; background:transparent; font-size:12px; font-weight:700; }
     .launcher-mark img { display:block; width:100%; height:100%; object-fit:cover; }
+    .turn-meter { position:fixed; transform:translate(-50%,-50%); pointer-events:auto;
+      color:var(--ds-text, var(--color-text-secondary, currentColor)); font:500 11px/18px system-ui,sans-serif;
+      font-variant-numeric:tabular-nums; white-space:pre; overflow:hidden; text-overflow:ellipsis;
+      cursor:help; user-select:none; z-index:718; }
     .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:280px; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
     .usage-compact { display:flex; align-items:center; gap:7px; height:100%; }
     .usage-window { display:grid; grid-template-columns:28px 1fr 36px; align-items:center; gap:7px; min-height:29px; font-size:12px; }
@@ -1386,6 +1481,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     window.removeEventListener("blur", onPrimaryPointerRelease);
     window.removeEventListener("resize", onBrowserResize);
     if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    turnResize?.disconnect();
+    window.removeEventListener("scroll", positionTurnMeter, true);
+    window.removeEventListener("resize", positionTurnMeter);
     browserObserver?.disconnect();
     root.removeAttribute("data-dream-browser-reflow");
     for (const node of document.querySelectorAll('[data-dream-browser-host]')) {
@@ -1445,7 +1543,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     cleanup,
     updateUsage,
     apply: applyRangeSettings,
-    reconcile: reconcileCapabilityCards,
+    threadId,
+    reconcile() {
+      reconcileCapabilityCards();
+      reconcileTurnMeter();
+    },
     open: () => setPanelOpen(true),
     close: () => setPanelOpen(false),
     isOpen: () => panelOpen,
