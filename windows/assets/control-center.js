@@ -528,7 +528,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
 
   const animationLoop = (timestamp) => {
     animationFrame = 0;
-    if (destroyed || !mediaLayer) return;
+    if (destroyed || !mediaLayer || root.hasAttribute("data-dream-idle") || root.hasAttribute("data-dream-viewing-image")) return;
     const fpsSetting = settings.performance.animationFps;
     const fps = fpsSetting === "system" ? 0 : clamp(Number(fpsSetting) || 60, 24, 165);
     const interval = fps ? 1000 / fps : 0;
@@ -540,7 +540,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (settings.ripples || settings.leaves) animationFrame = requestAnimationFrame(animationLoop);
   };
   const ensureAnimation = () => {
-    if ((settings.ripples || settings.leaves) && !animationFrame &&
+    if (!root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image") &&
+      (settings.ripples || settings.leaves) && !animationFrame &&
       !(settings.performance.pauseHidden && document.hidden)) {
       animationFrame = requestAnimationFrame(animationLoop);
     }
@@ -711,7 +712,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
   const burstText = (element, start, end) => {
-    if (document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (document.hidden || root.hasAttribute("data-dream-idle") || root.hasAttribute("data-dream-viewing-image") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const text = element.textContent || "";
     const parts = graphemes ? Array.from(graphemes.segment(text.slice(start, end)), part => part.segment) : Array.from(text.slice(start, end));
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -1000,9 +1001,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       profileShell = profile;
     }
     const button = document.querySelector('[data-ds-part="sidebar"] button[aria-description*="%"] [data-transition-phase]')?.closest("button");
-    const viewer = document.querySelector(".codex-dialog [data-image-text-overflow], .codex-dialog [data-viewer-toolbar-drag-handle]");
-    if (viewer) setAttr("data-dream-viewing-image", "true");
-    else root.removeAttribute("data-dream-viewing-image");
+
     if (button !== allowanceButton) {
       allowanceButton?.removeAttribute("data-dream-allowance");
       allowanceButton = button;
@@ -1337,6 +1336,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .usage-unavailable { color:rgba(17,17,17,.62); font-size:11px; white-space:nowrap; }
     .panel { position:fixed; z-index:1600; top:45px; right:14px; bottom:14px; width:min(430px,calc(100vw - 28px)); min-width:0; max-width:calc(100vw - 28px); overflow:hidden; border:1px solid rgba(255,255,255,.5); border-radius:24px; color:#111; background:rgba(255,255,255,.08); -webkit-backdrop-filter:blur(34px) saturate(1.48); backdrop-filter:blur(34px) saturate(1.48); box-shadow:inset 0 1px rgba(255,255,255,.72),0 22px 70px rgba(22,45,31,.2); transform-origin:top right; animation:panel-in .2s cubic-bezier(.2,.8,.2,1); }
     @keyframes panel-in { from { opacity:0; transform:translateY(-5px) scale(.985); } }
+    @media (prefers-reduced-motion:no-preference) {
+      .panel { transition: width 220ms cubic-bezier(.2,.75,.25,1); }
+    }
     .panel>header { height:54px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
     .panel>header strong { font-size:17px; font-weight:700; }
     .panel>header button { width:32px; height:32px; border:0; border-radius:10px; background:transparent; font-size:24px; cursor:pointer; }
@@ -1719,6 +1721,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!activeResizeGesture) releaseStaleDragOverlays();
   };
   const onPrimaryPointerRelease = (event) => {
+    if (event?.type === "blur") onVisibility();
     if (event?.type === "blur" || event?.type === "pointercancel") clearPointer();
     if (event?.isPrimary === false) return;
     primaryPointerDown = false;
@@ -1729,13 +1732,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!event.relatedTarget) clearPointer();
   };
   const onVisibility = () => {
-    if (document.hidden) clearPointer();
-    if (document.hidden && settings.performance.pauseHidden) {
+    const idle = document.hidden || document.hasFocus?.() === false;
+    if (idle) setAttr("data-dream-idle", "true");
+    else root.removeAttribute("data-dream-idle");
+    if (idle || root.hasAttribute("data-dream-viewing-image")) {
+      clearPointer();
+      clearTimeout(typingTimer);
+      typingEffects.clear();
+      advanceTyping();
+      for (const piece of confettiNodes) piece.remove();
+      confettiNodes.clear();
       if (animationFrame) cancelAnimationFrame(animationFrame);
       animationFrame = 0;
       videoNode?.pause();
     } else {
       videoNode?.play().catch(() => {});
+      renderUsage();
       ensureAnimation();
     }
   };
@@ -1830,7 +1842,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     resizeObserver.observe(document.documentElement);
     observeInk();
     syncBrowserHosts();
+    const viewerSelector = ".codex-dialog [data-image-text-overflow], .codex-dialog [data-viewer-toolbar-drag-handle]";
+    const syncViewer = () => {
+      const viewing = !!document.querySelector(viewerSelector);
+      if (viewing === root.hasAttribute("data-dream-viewing-image")) return;
+      if (viewing) setAttr("data-dream-viewing-image", "true");
+      else root.removeAttribute("data-dream-viewing-image");
+      onVisibility();
+    };
+    syncViewer();
     browserObserver = new MutationObserver((records) => {
+      if (records.some(r => r.type === "childList" &&
+        [...r.addedNodes, ...r.removedNodes].some(n => n.nodeType === 1 &&
+          (n.matches(".codex-dialog, .codex-dialog-overlay, [data-image-text-overflow], [data-viewer-toolbar-drag-handle]") ||
+           n.querySelector(".codex-dialog, [data-image-text-overflow]"))))) syncViewer();
       if (records.some(browserMutationRelevant)) syncBrowserHosts();
     });
     browserObserver.observe(document.body, {
@@ -1848,6 +1873,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.addEventListener("pointerup", onPrimaryPointerRelease, true);
     document.addEventListener("pointercancel", onPrimaryPointerRelease, true);
     window.addEventListener("blur", onPrimaryPointerRelease);
+    window.addEventListener("focus", onVisibility);
+    onVisibility();
     document.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
     document.addEventListener("pointerout", onPointerOut, { passive: true, capture: true });
     document.addEventListener("visibilitychange", onVisibility);
@@ -1866,7 +1893,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       usageSnapshot = next;
       runtime.usage = next;
     }
-    renderUsage();
+    if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
   };
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
@@ -1886,6 +1913,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       document.removeEventListener("visibilitychange", onVisibility);
     }
     window.removeEventListener("blur", onPrimaryPointerRelease);
+    window.removeEventListener("focus", onVisibility);
+    root.removeAttribute("data-dream-idle");
     window.removeEventListener("resize", onBrowserResize);
     if (browserReflowTimer) clearTimeout(browserReflowTimer);
     root.removeAttribute("data-dream-viewing-image");

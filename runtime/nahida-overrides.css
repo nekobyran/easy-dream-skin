@@ -243,7 +243,7 @@ html[data-dream-skin="active"] [data-thread-scroll-footer="true"] > .pointer-eve
 
 /* A clipped main establishes a backdrop root, hiding the wallpaper from
    descendant glass. Overflow clipping preserves the shell's rounded edge. */
-html[data-dream-skin="active"] main[data-ds-part="main"][class~="[clip-path:border-box]"] {
+html[data-dream-skin="active"] main:is([data-app-shell-main-surface], [data-ds-part="main"])[class~="[clip-path:border-box]"] {
   clip-path: none !important;
   overflow: clip !important;
 }
@@ -286,7 +286,7 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-appea
     max-width: 100% !important;
     box-sizing: border-box;
   }
-  html[data-dream-skin="active"] [data-ds-part="composer"] {
+  html[data-dream-skin="active"] :is([data-ds-part="composer"],[data-composer-layout][data-composer-surface-variant]) {
     background: rgb(var(--ds-panel-rgb) / .32) !important;
     border: 0 !important;
     outline: none !important;
@@ -561,4 +561,34 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-dream-skin="active"] [data-dream-split]::before { animation: none !important; }
+}
+
+/* Native landmarks exist before the first scheduled part reconciliation. */
+@layer properties {
+  html[data-dream-skin="active"] main[data-app-shell-main-surface] {
+    background: transparent !important;
+  }
+  html[data-dream-skin="active"] :is([data-composer-layout][data-composer-surface-variant],
+    [data-markdown-text-style="assistant-message"], [data-user-message-bubble],
+    [data-composer-request-card], [data-summary-panel-variant]) {
+    transition-property: transform !important;
+  }
+  html[data-dream-skin="active"][data-dream-viewing-image] :is(.codex-dialog, .codex-dialog-overlay) {
+    backdrop-filter: none !important;
+    filter: none !important;
+    box-shadow: none !important;
+  }
+  html[data-dream-skin="active"][data-dream-viewing-image] .codex-dialog {
+    background: rgb(var(--ds-panel-rgb) / .96) !important;
+  }
+  html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
+    :is([data-dream-ink-visible], [data-markdown-animated], [data-activity-text-slot])
+      :is(p, h1, h2, h3, h4, h5, h6, li, th, td, span.block.truncate.flex-1, [data-activity-text-slot], [class*="cadencedShimmer-"], pre > code),
+  html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
+    [data-loading-indicator],
+  html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image])
+    [data-app-action-sidebar-thread-row][aria-current="page"]::after,
+  html[data-dream-skin="active"]:is([data-dream-idle],[data-dream-viewing-image]) [data-dream-split]::before {
+    animation-name: none !important;
+  }
 }

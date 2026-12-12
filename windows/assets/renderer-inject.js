@@ -1158,6 +1158,8 @@
     if (bodyReadyHandler && typeof document.removeEventListener === "function") {
       document.removeEventListener("DOMContentLoaded", bodyReadyHandler);
     }
+    document.removeEventListener?.("visibilitychange", resumeParts);
+    window.removeEventListener?.("focus", resumeParts);
     if (state?.timer) clearInterval(state.timer);
     if (state?.scheduler?.timeout) clearTimeout(state.scheduler.timeout);
     if (analysisTimer) clearTimeout(analysisTimer);
@@ -1182,6 +1184,11 @@
     return true;
   };
 
+  const resumeParts = () => {
+    if (!document.hidden) scheduleEnsure({ scope: true, parts: true }, 0);
+  };
+  document.addEventListener?.("visibilitychange", resumeParts);
+  window.addEventListener?.("focus", resumeParts);
   const scheduler = { timeout: null, root: false, scope: false, parts: false };
   const flushScheduledEnsure = () => {
     if (scheduler.timeout) clearTimeout(scheduler.timeout);
@@ -1206,8 +1213,14 @@
     // derived from the same post-mutation tree.
     const predicateClass = /main-surface|_MainContentSurface_|home-banners|_homeUtilityBar_|_ComposerHomeUtilityBar_|horizontal-scroll-fade-mask|group\/project-selector/;
     partObserver = new MutationObserver((records) => {
+      if (document.hidden || document.documentElement?.hasAttribute?.("data-dream-viewing-image")) return;
+      if (document.documentElement?.hasAttribute?.("data-dream-idle") &&
+          !records.some(record => record.attributeName === "data-app-shell-active-page")) return;
       const changed = records.some((record) => {
-        if (record.type !== "attributes") return true;
+        if (record.type !== "attributes") {
+          if (record.target?.closest?.(".ProseMirror, [data-markdown-animated], [data-activity-text-slot], [data-loading-indicator]")) return false;
+          return !record.addedNodes || [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1);
+        }
         const current = record.target.getAttribute(record.attributeName);
         if (record.oldValue === current) return false;
         if (record.attributeName !== "class") return true;

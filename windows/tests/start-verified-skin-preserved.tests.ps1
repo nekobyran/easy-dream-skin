@@ -338,7 +338,10 @@ $malformedPayload = '{not-json'
 
 $rendered = Invoke-DreamSkinStartupFixture `
   -VerifyPayloads @($renderedPayload, $malformedPayload) -OncePayload $malformedPayload
-foreach ($argument in @('--disable-frame-rate-limit', '--disable-gpu-vsync', '--enable-gpu-rasterization', '--enable-zero-copy')) {
+foreach ($argument in @('--disable-frame-rate-limit', '--disable-gpu-vsync')) {
+  if ($rendered.DebugArguments -ccontains $argument) { throw "Codex must retain native display pacing: $argument" }
+}
+foreach ($argument in @('--enable-gpu-rasterization', '--enable-zero-copy')) {
   if ($rendered.DebugArguments -cnotcontains $argument) { throw "High-frame-rate debug launch argument is missing: $argument" }
 }
 if (-not $rendered.Failed) {

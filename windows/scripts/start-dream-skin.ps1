@@ -114,7 +114,7 @@ try {
   if ($OpenDesktop) {
     # Do not activate the Store package a second time with a different profile.
     if (-not (Test-DreamSkinTrayActive)) {
-      $trayPath = Join-Path $PSScriptRoot 'tray-dream-skin.ps1'
+      $trayPath = Join-Path (Split-Path -Parent $Injector) 'tray-dream-skin.ps1'
       Assert-DreamSkinNoReparseComponents -Path $trayPath
       $trayArgs = '-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File ' +
         (ConvertTo-DreamSkinProcessArgument -Value $trayPath)
@@ -330,8 +330,6 @@ try {
       $arguments = @(
         '--remote-debugging-address=127.0.0.1'
         "--remote-debugging-port=$Port"
-        '--disable-frame-rate-limit'
-        '--disable-gpu-vsync'
         '--enable-gpu-rasterization'
         '--enable-zero-copy'
       )
