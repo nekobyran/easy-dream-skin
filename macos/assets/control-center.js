@@ -1022,11 +1022,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
       const cards = rows.map(row => {
         const rank = levels.indexOf(row.effort) + 1;
+        const modelName = row.model?.split("/").at(-1) || "等待模型记录";
         const percent = total && Number.isFinite(row.total) ? row.total / total * 100 : null;
         return `<section class="usage-item thread-card" data-level="${rank}">
           <div class="thread-heading"><strong>${escapeHtml(row.title || "对话 " + row.id.slice(0, 8))}</strong>
+          ${row.partial ? "<small>部分记录</small>" : ""}</div>
+          <div class="model-line"><span class="model" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
           <span class="level">${rank ? levels[rank-1] : "未记录"}</span></div>
-          <div class="model">${escapeHtml(row.model || "等待模型记录")}${row.partial ? " · 部分记录" : ""}</div>
           <div class="thread-heading"><b>${numeric(row.total)} Token</b><b>${percent === null ? "—" : percent.toFixed(1) + "%"}</b></div>
           <div class="usage-track"><i style="width:${percent || 0}%"></i></div>
           <div class="counters"><span>输入 ${numeric(row.input)}</span><span>缓存 ${numeric(row.cachedInput)}</span>
@@ -1312,7 +1314,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .thread-card[data-level="8"] { --tone:#1f102f; }
     .thread-heading,.counters { display:flex; justify-content:space-between; align-items:center; gap:6px; }
     .thread-heading strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .thread-card .model { color:#41505a; font-size:11px; }
+    .thread-heading small { flex:none; }
+    .model-line { display:flex; align-items:center; gap:7px; min-width:0; }
+    .thread-card .model { color:#344655; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .thread-card .usage-track i,.level { background:var(--tone); }
     .level { color:white; font-weight:650; padding:1px 9px; font-size:11px; border-radius:12px; flex:none; }
     .thread-card:is([data-level="1"],[data-level="2"],[data-level="3"]) .level { color:#0d3137; }
