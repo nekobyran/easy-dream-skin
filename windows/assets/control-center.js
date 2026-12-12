@@ -633,8 +633,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const graphemes = typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
   const typingEffects = new Set();
+  const maxAnimatedGlyphs = 48;
+  const maxAnimatedInsert = 512;
   const typingBuckets = Array.from({ length: 8 }, (_, i) => "ds-typing-" + i);
   const glyphInterval = text => {
+    if (text.length > 4096) return 960 / (30 + text.length);
     const visible = text.replace(/\s/gu, "");
     let count = visible.length;
     if (/[\u{10000}-\u{10FFFF}\p{Mark}\u200D]/u.test(visible)) {
@@ -665,10 +668,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const step = elapsed < 0 ? 0 : 1 + Math.floor(elapsed / 24);
       if (step >= buckets.length) { typingEffects.delete(effect); continue; }
       if (input) buckets[step].push(range);
+      let rect;
       if (!input && block) {
         if (!masks.has(block)) masks.set(block, { box: block.getBoundingClientRect(), layers: [] });
         const { box, layers } = masks.get(block);
-        const rect = range.getBoundingClientRect();
+        rect = range.getBoundingClientRect();
         const alpha = (1 - step / 8).toFixed(3);
         const x = Math.round(rect.left - box.left);
         const y = Math.floor(rect.top - box.top);
@@ -676,7 +680,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
       if (elapsed >= 0 && !effect.fired) {
         effect.fired = true;
-        bursts.push(range.getBoundingClientRect());
+        if (bursts.length < 2) bursts.push(rect || range.getBoundingClientRect());
       }
     }
     for (const block of maskedLines) if (!masks.has(block)) clearTypingMask(block);
@@ -690,18 +694,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (buckets[i].length) CSS.highlights.set(name, new Highlight(...buckets[i]));
       else CSS.highlights.delete(name);
     });
-    typingTimer = typingEffects.size ? setTimeout(advanceTyping, 16) : null;
+    typingTimer = typingEffects.size ? requestAnimationFrame(advanceTyping) : null;
   };
   const burstAt = (rect) => {
     if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
         rect.right < 0 || rect.left > innerWidth || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (confettiNodes.size >= 112) return;
     for (let i = 0; i < confettiColors.length; i++) {
-      if (confettiNodes.size >= 210) {
-        const oldest = confettiNodes.values().next().value;
-        oldest.getAnimations().forEach(animation => animation.finish());
-        confettiNodes.delete(oldest);
-        oldest.remove();
-      }
       const piece = document.createElement("i");
       piece.setAttribute("aria-hidden", "true");
       piece.style.cssText = `position:fixed;left:${rect.left + rect.width / 2}px;top:${rect.top + rect.height / 2}px;width:4px;height:7px;background:${confettiColors[i]};pointer-events:none;z-index:2147483647;border-radius:1px`;
@@ -716,21 +715,31 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       animation.onfinish = () => { confettiNodes.delete(piece); piece.remove(); };
     }
   };
-  const burstText = (element, start, end) => {
+  const burstText = (element, start, end, text) => {
     if (document.hidden || root.hasAttribute("data-dream-idle") || root.hasAttribute("data-dream-viewing-image") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const text = element.textContent || "";
+    const input = element.matches(composerSelector);
+    // Bulk inserts paint natively, before segmentation, ranges or layout.
+    if (end - start > maxAnimatedInsert || text.length > 16384) {
+      for (const effect of typingEffects) if (effect.input === input) typingEffects.delete(effect);
+      return;
+    }
     const parts = graphemes ? Array.from(graphemes.segment(text.slice(start, end)), part => part.segment) : Array.from(text.slice(start, end));
+    if (parts.length > maxAnimatedGlyphs) {
+      for (const part of parts.splice(0, parts.length - maxAnimatedGlyphs)) start += part.length;
+    }
+    const lane = [...typingEffects].filter(effect => effect.input === input);
+    for (let i = 0; i < lane.length + parts.length - maxAnimatedGlyphs; i++) typingEffects.delete(lane[i]);
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const nodes = [];
     let node, length = 0;
     while ((node = walker.nextNode())) {
       nodes.push({ node, start: length, end: length + node.length });
       length += node.length;
+      if (length >= end) break;
     }
     let offset = start, nodeIndex = 0;
-    const input = element.matches(composerSelector);
     const scope = input ? element : element.closest("[data-response-update-host]") || element;
-    const interval = glyphInterval(scope.textContent);
+    const interval = glyphInterval(scope === element ? text : scope.textContent);
     const block = input ? null : element.closest("p,li,h1,h2,h3,h4,h5,h6,th,td");
     const now = performance.now();
     // Retiming only the pending tail keeps streaming chunks in order.
@@ -755,10 +764,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
       offset = next;
     }
-    if (typingEffects.size) {
-      clearTimeout(typingTimer);
-      advanceTyping();
-    }
+    if (typingEffects.size && typingTimer == null) typingTimer = requestAnimationFrame(advanceTyping);
   };
   const updateConfettiText = (element, emit) => {
     const current = element.textContent || "";
@@ -769,11 +775,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
     }
     if (!emit || previous === undefined || current === previous) return;
+    if (current.length - previous.length > maxAnimatedInsert || current.length > 16384) {
+      burstText(element, 0, current.length, current);
+      return;
+    }
     let start = 0;
     while (start < previous.length && start < current.length && previous[start] === current[start]) start++;
     let oldEnd = previous.length, newEnd = current.length;
     while (oldEnd > start && newEnd > start && previous[oldEnd - 1] === current[newEnd - 1]) { oldEnd--; newEnd--; }
-    if (newEnd > start) burstText(element, start, newEnd);
+    if (newEnd > start) burstText(element, start, newEnd, current);
   };
   const composerBaseline = event => {
     const element = event.target.closest?.(composerSelector);
@@ -802,7 +812,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.removeEventListener("compositionstart", composerBaseline, true);
     document.removeEventListener("compositionend", composerCommit, true);
     document.removeEventListener("input", composerInput, true);
-    clearTimeout(typingTimer);
+    cancelAnimationFrame(typingTimer);
+    typingTimer = null;
     typingEffects.clear();
     for (const block of maskedLines) clearTypingMask(block);
     for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
@@ -875,10 +886,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         const element = parent?.closest(animatedSelector);
         if (element) animated.add(element);
       }
+      // Markdown may arrive as thousands of tiny spans in one mutation batch.
+      const animateFrom = Math.max(0, animated.size - maxAnimatedGlyphs);
+      let position = 0;
       for (const element of animated) {
+        const emit = position++ >= animateFrom;
         if (!element.isConnected) continue;
         if (!confettiText.has(element)) confettiText.set(element, "");
-        updateConfettiText(element, true);
+        updateConfettiText(element, emit);
       }
     });
     inkObserver.observe(thread, { childList: true, characterData: true, subtree: true });
@@ -2114,7 +2129,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     else root.removeAttribute("data-dream-idle");
     if (idle || root.hasAttribute("data-dream-viewing-image")) {
       clearPointer();
-      clearTimeout(typingTimer);
+      cancelAnimationFrame(typingTimer);
+      typingTimer = null;
       typingEffects.clear();
       advanceTyping();
       for (const piece of confettiNodes) piece.remove();
