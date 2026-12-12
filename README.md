@@ -31,7 +31,7 @@
 
 安装包包含运行时。首次运行、更新和卸载见 [Windows 安装说明](./docs/install-windows.md)。
 
-本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。使用 Magpie 的用户可在周额度面板查看 OpenCode Go 余额。详见[版本说明](docs/releases/v1.6.0-beta.3.md)。
+本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。使用 Magpie 的用户可在周额度面板查看 OpenCode Go 余额。详见[版本说明](docs/releases/v1.6.0-beta.4.md)。
 
 ## 主题库和外观编辑
 
