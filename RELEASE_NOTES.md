@@ -1,6 +1,10 @@
-# Easy Dream Skin · Nahida Edition v1.6.0-beta.5
+# Easy Dream Skin · Nahida Edition v1.6.0-beta.6
 
 Windows 10 / 11 x64 预发布版。
+
+## 1.6.0-beta.6 · 逐字入场
+
+输入框和回复各自按总字数调速，文字越多间隔越短。追加文字时只加快还没出现的字，已显示的文字不会重播。
 
 ## 1.6.0-beta.5 · 问题卡片
 

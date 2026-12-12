@@ -634,8 +634,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
   const typingEffects = new Set();
   const typingBuckets = Array.from({ length: 8 }, (_, i) => "ds-typing-" + i);
-  const nextGlyph = { input: 0, reply: 0 };
-  const glyphInterval = 32;
+  const glyphInterval = text => {
+    const visible = text.replace(/\s/gu, "");
+    let count = visible.length;
+    if (/[\u{10000}-\u{10FFFF}\p{Mark}\u200D]/u.test(visible)) {
+      count = 0;
+      for (const _ of graphemes ? graphemes.segment(visible) : visible) count++;
+    }
+    return 960 / (30 + count);
+  };
   const maskedLines = new Set();
   let typingTimer;
   const clearTypingMask = block => {
@@ -683,8 +690,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (buckets[i].length) CSS.highlights.set(name, new Highlight(...buckets[i]));
       else CSS.highlights.delete(name);
     });
-    if (![...typingEffects].some(e => e.input)) nextGlyph.input = 0;
-    if (![...typingEffects].some(e => !e.input)) nextGlyph.reply = 0;
     typingTimer = typingEffects.size ? setTimeout(advanceTyping, 16) : null;
   };
   const burstAt = (rect) => {
@@ -724,9 +729,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     let offset = start, nodeIndex = 0;
     const input = element.matches(composerSelector);
-    const lane = input ? "input" : "reply";
+    const scope = input ? element : element.closest("[data-response-update-host]") || element;
+    const interval = glyphInterval(scope.textContent);
     const block = input ? null : element.closest("p,li,h1,h2,h3,h4,h5,h6,th,td");
     const now = performance.now();
+    // Retiming only the pending tail keeps streaming chunks in order.
+    let nextStart = now;
+    for (const effect of typingEffects) {
+      if (effect.scope !== scope || effect.range.collapsed || !effect.range.startContainer.isConnected) continue;
+      if (effect.start > now && !effect.fired) effect.start = Math.min(effect.start, nextStart);
+      nextStart = Math.max(now, effect.start + interval);
+    }
     for (const part of parts) {
       const next = offset + part.length;
       while (nodes[nodeIndex]?.end <= offset) nodeIndex++;
@@ -737,9 +750,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         const range = document.createRange();
         range.setStart(first.node, offset - first.start);
         range.setEnd(last.node, next - last.start);
-        const time = Math.max(now, nextGlyph[lane]);
-        typingEffects.add({ range, input, block, start: time, fired: false });
-        nextGlyph[lane] = time + glyphInterval;
+        typingEffects.add({ range, input, block, scope, start: nextStart, fired: false });
+        nextStart += interval;
       }
       offset = next;
     }
@@ -753,8 +765,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const previous = confettiText.get(element);
     confettiText.set(element, current);
     if (!current && element.matches(composerSelector)) {
-      for (const effect of typingEffects) if (effect.input) typingEffects.delete(effect);
-      nextGlyph.input = 0;
+      for (const effect of typingEffects) if (effect.scope === element) typingEffects.delete(effect);
       for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
     }
     if (!emit || previous === undefined || current === previous) return;
@@ -794,7 +805,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     clearTimeout(typingTimer);
     typingEffects.clear();
     for (const block of maskedLines) clearTypingMask(block);
-    nextGlyph.input = nextGlyph.reply = 0;
     for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
     confettiListening = false;
     confettiText = new WeakMap();
