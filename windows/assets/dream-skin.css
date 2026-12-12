@@ -2521,12 +2521,17 @@ html[data-dream-skin="active"] [data-dream-allowance] path[stroke-dashoffset] {
     backdrop-filter: none !important;
   }
   html[data-dream-skin="active"] [data-codex-composer-root]
-    :is([data-composer-request-card],[data-composer-goal-card],[data-goal-banner],
+    :is([data-composer-request-card],[data-composer-rail][data-composer-rail-placement="above"],
+      [data-composer-goal-card],[data-goal-banner],
       [class*="goalBanner-"], [class*="goalCard-"], [class*="rounded-2xl"][class*="bg-surface"]) {
     background: rgb(var(--ds-panel-rgb) / .32) !important;
     backdrop-filter: var(--dream-filter-sidebar) !important;
     box-shadow: none !important;
     border-color: transparent !important;
+  }
+  html[data-dream-skin="active"] [data-composer-rail][data-composer-rail-placement="above"] [data-composer-rail-item] {
+    background: transparent !important;
+    backdrop-filter: none !important;
   }
   html[data-dream-skin="active"] [data-ds-part="composer"] .ProseMirror {
     font-weight: 400 !important;
