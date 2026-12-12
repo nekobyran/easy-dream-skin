@@ -45,7 +45,7 @@ const before = await evaluate(`(() => {
   const rect = launcher?.getBoundingClientRect();
   const composer = document.querySelector(".composer-surface-chrome");
   return {
-    legacyVisual: state?.legacyVisual === true,
+    installed: document.documentElement.getAttribute("data-dream-skin") === "active",
     customized: state?.controlCenter?.settings?.().customized,
     open: state?.controlCenter?.isOpen?.(),
     launcher: rect && { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
@@ -54,7 +54,7 @@ const before = await evaluate(`(() => {
     composerBackdrop: composer && getComputedStyle(composer).backdropFilter,
   };
 })()`);
-if (!before.legacyVisual || before.customized !== false || before.open !== false ||
+if (!before.installed || before.customized !== false || before.open !== false ||
     !before.launcher || before.hostPointer !== "none" || before.launcherPointer !== "auto") {
   throw new Error(`Unexpected initial control state: ${JSON.stringify(before)}`);
 }
@@ -125,7 +125,7 @@ const restored = await evaluate(`(() => {
 })()`);
 if (restored.customized !== "off" || restored.effect !== "gaussian" ||
     restored.blur !== "" || restored.composerBackdrop === "none" || restored.open !== false) {
-  throw new Error(`Reset did not restore the legacy default: ${JSON.stringify(restored)}`);
+  throw new Error(`Reset did not restore the default glass effect: ${JSON.stringify(restored)}`);
 }
 
 console.log(JSON.stringify({ pass: true, before, afterClick, changed, restored }, null, 2));

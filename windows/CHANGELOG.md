@@ -1,13 +1,160 @@
 # Windows Changelog
 
-## 1.5.6 — 2026-07-29
+## 未发布 · 本版同步
+
+- 合入上游 1.6.0-beta.2 的原生主题管理器和运行时，同时保留纳西妲默认主题、图标、控制中心及调试启动参数。
+- 更新检查使用本版仓库的正式发行版，预发布版本不会被较旧的正式版覆盖。托盘和原生管理器不会擅自重启已运行的 Codex。
+
+以下上游版本记录描述对应上游版本，具体预设和发行仓库以本版说明为准。
+
+## 1.6.0-beta.2 (Pre-release)
+
+- Windows 无运行时行为变更，仅同步版本号以配合 macOS 预发布版本号解析热修复；完整说明见 [v1.6.0-beta.2 发布说明](../docs/releases/v1.6.0-beta.2.md)。
+
+## 1.6.0-beta.1 (Pre-release)
+
+- Windows 原生主题管理器升级为 Fluent 风格侧栏主题工作台，对齐 macOS 的壁纸卡片、快速预览、浅/暗色主题切换、ZIP 导入与主题管理体验。
+- 新增内嵌 19 部件 Safe CSS 外观编辑器，支持三态样式调节、纯内存实时预览、未保存草稿保护、SHA-256 冲突校验与原生 Codex 窗口点选拾取 / 点击高亮。
+- 新增内置使用指南、内嵌设置页与校验型后台自动更新（GitHub Releases HTTPS 白名单 + `SHA256SUMS.txt` 校验 + 租约锁定启动安装器）。
+- 完整预发布说明与演示视频见 [v1.6.0-beta.1 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.6.0-beta.1/docs/releases/v1.6.0-beta.1.md)。
+
+## 1.5.26
+
+- 修复选中文字操作条和注释输入卡片透出后方正文的问题，保留原生选区与输入（[#493](https://github.com/Fei-Away/Codex-Dream-Skin/pull/493)，感谢 @X-Immortal 的 #465）。
+- 新增原生“外观…”编辑器，支持侧栏、会话、输入框及焦点状态的区域透明度、七套玻璃预设、小数输入、实时预览与按主题保存的命名方案；打开时保留原设置，取消撤销本次预览（[#483](https://github.com/Fei-Away/Codex-Dream-Skin/pull/483)，感谢 @pretendhigh 在 #434、#474 中的贡献）。
+- 诊断 DOM 采集仅保留登记的结构信息，写入前移除任意属性、ID、类名哈希、私人路由及错误内容（[#492](https://github.com/Fei-Away/Codex-Dream-Skin/pull/492)）。
+- 修复设置区域菜单模糊后会话预览卡片再次偏到窗口左上角的问题；保留原生定位、卡片模糊和主题透明度（[#469](https://github.com/Fei-Away/Codex-Dream-Skin/issues/469)）。
+- 在解析本地 CDP 发现响应前限制读取大小、目标数量和字段长度，拒绝损坏或重定向响应，保留现有身份验证（[#280](https://github.com/Fei-Away/Codex-Dream-Skin/issues/280)，JavaScript 注入器部分）。
+- macOS 与 Windows 的渲染就绪判断改用同一共享实现，并以相同场景保护已有平台差异；本次不调整启动、重试或窗口可见性策略（[#277](https://github.com/Fei-Away/Codex-Dream-Skin/issues/277)，第一阶段）。
+- 修复附件移除按钮被主题覆盖原生实色配色、悬停时对比度下降的问题，保留原生焦点与点击行为（[#468](https://github.com/Fei-Away/Codex-Dream-Skin/pull/468)，感谢 @X-Immortal）。
+- 限制最终回复中的图片宽块，避免宽图超出主题消息卡片；保留小图尺寸和表格横向滚动（[#463](https://github.com/Fei-Away/Codex-Dream-Skin/pull/463)，感谢 @X-Immortal）。
+- 修复执行摘要的旧文字无法淡出和侧栏会话标题重复选中边框的问题，保留原生过渡与整行选中状态（[#466](https://github.com/Fei-Away/Codex-Dream-Skin/pull/466)、[#467](https://github.com/Fei-Away/Codex-Dream-Skin/pull/467)，感谢 @X-Immortal）。
+- 修复纯注释消息被社区主题画成横跨对话区的空气泡；保留注释按钮、正文气泡和旧版消息样式（[#461](https://github.com/Fei-Away/Codex-Dream-Skin/pull/461)，感谢 @X-Immortal）。
+- 双端共享修复通过 [#487](https://github.com/Fei-Away/Codex-Dream-Skin/pull/487) 集成。完整说明见 [v1.5.26 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.26/docs/releases/v1.5.26.md)。
+
+## 1.5.25
+
+- 后续 GitHub Release 默认展示完整英文说明，顶部保留对应版本的中文入口，下载与安装信息英文在前。
+- Windows 无运行时行为变更，仅同步版本号；本版 TOML 多行字符串修复仅适用于 macOS。完整说明见 [v1.5.25 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.25/docs/releases/v1.5.25.md)。
+
+## 1.5.24
+
+- 修复托盘清理仅凭脚本路径子串误认其他 PowerShell 进程的问题；现在核对生成的启动前缀及完整首个 `-File` 目标，保留严格停止失败和互斥检查（[#479](https://github.com/Fei-Away/Codex-Dream-Skin/pull/479)；感谢 @TokinoChanshi 在 [#148](https://github.com/Fei-Away/Codex-Dream-Skin/pull/148) 中提出身份识别问题）。
+- 同步锚定预览卡片的局部滤镜修复，保留社区主题样式（[#469](https://github.com/Fei-Away/Codex-Dream-Skin/issues/469)、[#480](https://github.com/Fei-Away/Codex-Dream-Skin/pull/480)）。完整说明见 [v1.5.24 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.24/docs/releases/v1.5.24.md)。
+
+## 1.5.23
+
+- 修复 PowerShell 7 读取状态文件时自动转换时间类型，导致重新应用或恢复时误拒绝正确注入进程的问题；保留精确启动时间校验（[#447](https://github.com/Fei-Away/Codex-Dream-Skin/pull/447)、[#477](https://github.com/Fei-Away/Codex-Dream-Skin/pull/477)，感谢 @K-ON99）。Windows PowerShell 5.1 默认入口不变。完整说明见 [v1.5.23 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.23/docs/releases/v1.5.23.md)。
+
+## 1.5.22
+
+- 适配当前 Codex 标题栏，修复皮肤短暂显示后因“显示校验失败”恢复原外观的问题（#453、#473）。
+- 同步 Work 首页、输入框、对话样式及连续壁纸修复，保留原生控件和主题透明度。Windows 官方 Store 26.1201.5006.0 已实测启动、ZIP 导入、手动切换、透明度、社区一键换肤、真实对话及完整恢复后重新应用。完整说明见 [v1.5.22 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.22/docs/releases/v1.5.22.md)。
+
+## 1.5.21
+
+- 修复启用 `NODE_USE_ENV_PROXY` 时，Node 的无害 stderr 警告被 Windows PowerShell 5.1 升级为终止错误、导致安装或主题操作失败的问题；图片、Safe CSS、主题 ZIP 和 payload 校验统一通过原生命令封装执行。
+- 将启动和主题包验证的 JSON 输出与 stderr 分开处理，保留真实失败退出码和诊断信息；不修改用户代理设置，也不全局关闭 Node 警告。
+
+## 1.5.20
+
+- 修复首页副文案不跟随 `home-hero` 的 Safe CSS 字号和颜色的问题（[#427](https://github.com/Fei-Away/Codex-Dream-Skin/issues/427)）：支持 12–20px 合法字号，保留 76% 不透明度；未指定字号时仍为桌面 13px、窄窗口 11px。
+- 安装、启动和恢复遵循已有的 `CODEX_HOME`，未设置或为空时使用默认 `.codex`；无效路径明确报错。配置备份绑定来源目录，拒绝跨目录恢复；切换前需先在原目录完成恢复（[#428](https://github.com/Fei-Away/Codex-Dream-Skin/issues/428)、[#431](https://github.com/Fei-Away/Codex-Dream-Skin/pull/431)）。
+- 自定义目录要求安装器、托盘与官方 Codex 获得同一个已有的 `CODEX_HOME`；终端变量可能无法传给 Store 激活的应用，需确认用户级设置对新进程生效。新目录可能要求登录或首次设置。换肤仍备份并调整外观配置，不自动改写 API Key、Base URL 或模型供应商设置。完整说明见 [v1.5.20 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.20/docs/releases/v1.5.20.md)。
+
+## 1.5.19
+
+- 修复 Windows 26.930 首页输入框裁切、顶栏重复底色和停靠侧栏内侧圆角漏底；保留作者主题色及透明度，适配仅生成到 Windows 资产。
+- Windows 的“减少动态效果”模式直接禁用过渡，避免全元素 0.01ms 过渡造成额外样式重算；保留动画完成事件和正常动态效果模式。
+- 桌面、开始菜单及托盘双击统一打开 C# 原生主题管理窗口：按主题保存 0–100% 透明度、跟随主题，以及确认后移到回收站（#422）。使用中的主题需先切换；原 PowerShell 主题选择窗口已移除。
+- 托盘应用结果以子进程的渲染验证为准。关闭最后一个窗口后的隐藏会话可经确认恢复，取消或失败的主题选择安全回滚。
+- 修复回收站 COM 接口类型，保留中文目录及嵌套文件；升级／卸载前正常关闭原生管理器，避免旧进程阻止运行时替换。
+
+## 1.5.18
+
+- 同步首页建议卡新旧文字类的共享主题色规则；macOS 26.901.41123 提供实际类名证据，Windows 原生表现仍由对应平台验收。
+- 发布候选：原生字体保留（#399 / #403）、首页圆角（#394 / #396，感谢 @chenzhaoxuan0），以及此前未发布的横向溢出校验（#386）和受管 CDP profile（#390）。首次使用受管 profile 需要重新登录；发布前必须验证第二次启动保留登录且 runtime 交接后 CDP 可用。完整说明见 [v1.5.17 发布说明](https://github.com/Fei-Away/Codex-Dream-Skin/blob/v1.5.17/docs/releases/v1.5.17.md)。
+
+## Unreleased
+
+### 新增
+
+- 托盘新增 System / English / 中文语言选择，选择会持久保存，并覆盖状态、主题操作、更新、恢复/卸载和一键换肤流程；System 会根据系统 UI 语言自动选择中文或英文（#351）。
 
 ### 修复
 
-- 修复侧边浏览器打开、窗口缩放和批注场景中的 WebView 层叠错位及渲染器冻结；MutationObserver 只处理相关变化且跳过未变化的宿主类写入。
-- 修复首页建议卡偶发闪现、右侧启动按钮玻璃效果和 Wallpaper Engine 低清预览误用。
-- 控制面板新增“立即取消皮肤”，并提升为不被原生弹窗/侧边浏览器遮挡的独立顶层宿主；系统托盘增加“紧急取消皮肤（无需重启）”外部兜底。
-- 旧交互启动参数不再自动重启 Codex，当前无皮肤会话可保持运行并仅更新空闲运行时。
+- 保留 Codex 自定义界面字体和代码字体，基础皮肤不再强制覆盖 body 字体（#399）。
+- 完整补齐 Codex 26.818 主题兼容（#373，感谢 @QingYe-05 的 Windows 实机源码证据）：托盘“更换背景图”现在保留当前 `theme.json`、颜色、构图参数和已验证的 `theme.css`；共享 renderer 同时清除 sticky composer 的两层原生渐变、约束 Markdown 宽表、映射真实用户气泡，并改善流式思考、命令详情、新版动作按钮、横向壁纸和顶部栏的可读性；固定品牌/状态伪文案不再覆盖原生界面。
+- 修复新版 Codex 把输入框壳迁移到 `_ComposerLayoutRoot_` 后，Dream Skin 误把 `_ComposerLayoutFooter_` 标记为 composer、导致主题输入框样式只落在底部工具栏的问题；同时排除 `/avatar-overlay` 与 Pet composition surface，并在发现旧注入时执行移除与验证，避免主题壁纸污染透明 Pet 窗口形成矩形背景。
+- 修复 Chromium 136 及更高版本上 Dream Skin 完全打不开 CDP、主题一点都不生效的问题（#235、#363）：Chromium 会忽略指向默认数据目录的 `--remote-debugging-port`，而 Windows 启动器此前只在显式传入 `-ProfilePath` 时才追加 `--user-data-dir`，而出厂路径里没有任何调用方传过它——这个分支恒为假。现在默认创建并复用 `%LOCALAPPDATA%\CodexDreamSkin\cdp-profile`，与官方 Codex profile 隔离，不修改 WindowsApps；显式 `-ProfilePath` 仍可覆盖。注意首次使用受管 profile 需要在该 profile 内重新登录一次 Codex，之后会持久保留。
+- 修复 Windows 首次或冷启动状态下从 DreamSkin.cc 一键换肤被错误拒绝的问题。客户端现在会在下载主题包前安全启动并验证当前主题；如果官方 Codex 未提供可用 CDP 端点，则在任何主题库或活动主题写入前返回明确失败。
+- 修复透明或极端显式强调色下按钮文字对比度不稳定的问题：共享渲染器现在按真实 composer 面板表面和最坏背景计算前景色，并正确处理 alpha 与 RGB 夹取（#351）。
+- 修复 Windows 启动失败后只留下颜色、背景等部分外观状态的问题（#354、#357）：新增有界持久 journal 和三方恢复，保留较新的用户编辑；一键换肤在慢启动、超时或渲染未确认时不强杀仍运行的子进程，也不留下混合的活动主题文件，并提供可区分的有界失败原因。该修复处理本地失败启动的状态一致性，不改变官方 Codex 的 CDP 能力。
+- 修复 Windows PowerShell 5.1 在中文、日文等非 ASCII 临时目录下读取
+  bundled Node.js `process.execPath` 时受控制台代码页影响，导致安装器错误
+  报告「Node.js executable path could not be validated」的问题。路径探针现在
+  通过 ASCII Base64 传输原始 UTF-8 字节并严格解码，仍保留签名、版本和文件
+  存在性校验；无效探针不会回退到未经确认的候选路径（#337）。
+
+- Windows 路径穿越校验此前会把合法的、以 `.` 开头的主题文件名也当作可疑路径拒绝；现在能正确区分它们与真正的 `..` 路径穿越（#296）。
+- Windows 运行时加载主题前强制校验 `schemaVersion` 必须是数字 `1`，拒绝缺失或未来版本的 schema（#299）。
+- 主题包 manifest 时间戳校验拒绝不合法的 RFC 3339 值（#297），双平台共享。
+
+### 内部
+
+- 同步 v1.5.16 版本号，发布 #373 在 v1.5.15 中遗漏的完整 Codex 26.818 兼容修复。
+- 同步 v1.5.15 版本号，发布 Codex 26.814-26.818 composer 根节点与 Pet 透明 surface 兼容修复、原生侧栏图标颜色保留，以及受限 Safe CSS composer 边框桥接（#372、#368、#366）。
+- 同步 v1.5.14 版本号，发布 Windows 一键换肤冷启动会话基线修复（#352、#360）。
+- 同步 v1.5.13 版本号，发布本轮双端语言、对比度和 Windows 失败启动外观回滚修复。
+- 同步 v1.5.12 版本号，发布上述修复。
+- README / SECURITY.md 补充说明换肤期间本机回环 CDP 调试口未做身份验证这一既有安全边界（#18）。
+- CI 新增对 shared runtime 与 tools 目录的测试覆盖（#300）。
+- 修复共享的 `image-metadata.mjs` 生成源与 macOS 产物不同步的问题：Windows 一侧此前完全没有拿到 `readRawDimensions` 拆分后的能力，现已随双端产物重新生成补上。
+
+- 修复 Codex Desktop 26.727 设置页改用新版导航标记后，被注入器误判为非 ChatGPT 页面并报 `No page matched the expected ChatGPT shell markers` 的问题。双端共享契约现识别 `data-settings-panel-slug="general-settings"`，同时保留旧版外观设置锚点和严格的 `app:` 来源校验；首页与任务页的 L1 校验边界不变。
+- 修复 Codex Desktop 26.727 更新后主区域、顶栏和顶部渐隐仍保持原生白底，或注入被错误报告为成功的问题（#320、#322、#326、#330）。共享选择器现同时识别旧结构与新版 app-shell 标记，首页和普通任务页必须达到完整 L1 可见性后才会提交成功。
+- 同 ID 社区主题再次导入时原地升级，不再生成重复的 `id-2` / `id-3` 目录；仅在身份与完整语义指纹都匹配时清理旧后缀副本，缺失或非法 ID 使用双端一致的稳定映射（#318）。
+- 主题目录替换增加持久化 journal 与 commit marker。PowerShell 进程被强制终止或系统重启后，托盘启动和下一次导入会恢复未提交的旧主题；只有已持久提交且指纹匹配的新主题会被保留，损坏或冲突证据 fail-closed。
+- 社区 Safe CSS 与网站合同对齐：保留注册壁纸、支持有界组合玻璃滤镜，并修复搜索框出现在输入框前时漏标真实 composer 的问题。
+- 修复 Windows 上从 Chrome/Edge 点击 DreamSkin.cc「一键换肤」无法稳定唤起或完成的问题（#307）。安装器持久注册项不再把 64 位浏览器不可访问的 `{sysnative}` 写入 HKCU `dreamskin://` handler；handler 同时接受网页规范链接和 Windows/浏览器归一化后的 `dreamskin://apply/?version=...` 形式；应用阶段与 macOS 对齐为 `colors` 合同、可见首页验证和首次失败后的激活 + `--once` 重试，并加固 watcher 进程关闭与成功提示。
+- 修复安装器遇到 Codex `config.toml` 中合法多行数组时直接拒绝写入的问题（#313）。配置编辑器现在按 TOML 结构扫描 table header，安全跨过普通多行数组并保持原字节风格；未闭合数组、括号不匹配，以及 Dream Skin 需要改写的目标 key 自身为多行值时仍会在写入前 fail-closed。
+- 修复 v1.5.6 安装器在部分 Windows 10/11 环境中校验自带 Node.js 签名时，PowerShell 自动加载 `Microsoft.PowerShell.Security` / `Get-AuthenticodeSignature` 失败而中止安装的问题（#313、#314）。签名校验现在会在执行 `node.exe` 前显式加载安全模块，并在模块名加载失败时回退到 `$PSHOME` 下的系统模块清单路径；签名状态和发行者校验仍保持 fail-closed。
+- 修复社区主题一键换肤和 ZIP 导入拒绝 `backdrop-filter: blur(var(--ds-theme-surface-blur))` 的问题（#307、#312）。Safe CSS 仍只允许 `none`、0-20px blur 或注册的主题 blur 变量，不放宽到任意 filter 函数。
+- 修复 Codex Desktop 26.721.x 首页在 `home-icon` 延迟渲染时被误判为注入校验失败的问题（#307）。Windows 校验现在与 macOS 一样复用已由首页内容信号解析出的 `[role="main"]` 容器；严格的 `home-icon` 路径仍优先，旧版行为不变。
+
+### 内部
+
+- 同步 v1.5.11 版本号，发布 Codex 26.727 设置页识别修复。
+
+## 1.5.6 — 2026-07-26
+
+### 安全
+
+- 修复 Node.js 运行时可被环境变量重定向、导致全部校验器被整体旁路的问题。`Get-DreamSkinNodeRuntime` 接受 `$env:CODEX_DREAM_SKIN_NODE` 指定的任意路径,而"校验"方式是执行候选二进制读取版本号——恶意程序在任何检查发生之前就已运行,校验本身即是执行。该运行时承载本项目全部校验逻辑:Safe CSS 白名单、主题包 manifest 与 SHA-256 校验、图片尺寸与解码炸弹限制,以及注入器。任何能写入 `HKCU\Environment` 的进程(无需管理员权限)都可让四者全部跑在自己的 `node.exe` 上,社区主题赖以把关的 Safe CSS 白名单随之失效。现已移除环境变量覆盖;新增 Authenticode 签名校验,在候选二进制被执行**之前**验证签名状态与签发者;已安装的引擎始终优先使用自带的、经引擎清单哈希校验的运行时。macOS 侧从来没有这个问题——它钉死 ChatGPT 包内路径、做代码签名校验并比对 team ID,不接受任何覆盖。此前的回归测试断言该环境变量**必须存在**,反而把不安全形态锁定在原地;现改为断言相反的性质,并额外锁定"自带运行时优先于 PATH"与"验签先于执行"两项顺序。
+- 修复主题展示文案里的 `$` 破坏注入载荷的问题,与 macOS 同源同修:六处占位符替换改为函数形式,新增载荷完整性断言。详见 macOS changelog 同批条目。
+
+### 修复
+
+- 修复皮肤已正常显示、却在约 90 秒后被强制关闭并重启 Codex 的问题(#267)。启动脚本在自己拉起 Codex 的情况下,把**任何**验证失败都当作重启 Codex 的理由;而 `verifySession` 是整体判定,`Browser.getWindowForTarget` 在部分 Codex 版本上对真实、可见的窗口也返回无用结果。用户看到的是:主题应用成功、界面正常、可交互,一分多钟后 Codex 突然自己重启并恢复官方外观。把用户正在使用的、工作正常的窗口杀掉,比保持"未验证"状态糟糕得多。现在验证循环会记录渲染器是否报告皮肤已安装、有样式、文档可见、视口正常且外壳结构完整;若是,回滚照常停止注入器并删除状态文件(不会有任何东西声称该会话已验证),但**保留 Codex 继续运行**并说明原因。文档隐藏、结构缺失、样式未注入等真正损坏的会话仍然会回滚重启。macOS 从来不做强制重启,本次修复使 Windows 与之对齐。注意这条不依赖 CDP 错误码分类——即使遇到未被识别的错误(如报告中的 `This operation was aborted`),损害面同样被限制。
+- 修复 Codex 26.721.x 上换肤永远失败的问题。CDP `Browser.getWindowForTarget` 在 Chrome/150 上对真实、聚焦、可见的窗口也返回 `-32000`,而 Windows 侧仅识别 `-32601`、且原生窗口检查没有降级通道,导致校验永久报错。macOS 已于 1.5.4 修正(#256),Windows 未同步。现与 macOS 采用同一分类语义,并把 CDP 数字错误码传播到分类器,不再仅依赖错误文案匹配。`documentVisible`、视口尺寸与结构检查仍是硬性条件,真正隐藏的窗口依旧拒绝通过——被豁免的只是这个本就无信息量的原生窗口信号。原有回归测试把 `-32000` 判负当作正确行为锁定,已一并修正。
+
+## 1.5.5 — 2026-07-25
+
+### 修复
+
+- 随 macOS 版本号推进,Windows 侧仅更新版本常量与对应断言,无功能改动。该版修复的是 macOS 菜单栏应用的焦点竞态(`LSUIElement` 弹窗关闭后系统不归还焦点),Windows 托盘的焦点语义不同,不适用。
+
+## 1.5.4 — 2026-07-25
+
+### 修复
+
+- 随 macOS 版本号推进,Windows 侧仅更新版本常量与对应断言,无功能改动。该版的 CDP `-32000` 修复当时只落在 macOS,Windows 上同一个缺陷一直存在到本次修复(见上方未发布条目)。
+
+## 1.5.3 — 2026-07-25
+
+### 修复
+
+- 随 macOS 版本号推进,Windows 侧仅更新版本常量与对应断言,无功能改动。该版修复的是 macOS shell 脚本中裸变量紧邻全角标点在 `set -u` 下崩溃的问题,PowerShell 的变量展开规则不同,不受同类影响。
 
 ## 1.5.2 — 2026-07-25
 

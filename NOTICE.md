@@ -5,9 +5,10 @@ Easy Dream Skin · Nahida Edition is a downstream distribution of
 Codex Dream Skin Studio is an **unofficial** customization project and is
 **not affiliated with, endorsed by, or sponsored by OpenAI**.
 
-The application icon in `windows/assets/nahida-dream-skin.png` and its packaged
-`.ico` derivative are maintainer-supplied branding assets. They are distributed
-with this edition but are not relicensed as MIT software.
+The Windows icon, its packaged `.ico` derivative, and the Nahida wallpaper in
+`windows/assets/dream-reference.jpg` and `windows/presets/preset-nahida-forest-bloom/`
+are not covered by the MIT software license. Rights in third-party artwork
+remain with the respective owners.
 
 ## Software license
 
@@ -20,28 +21,58 @@ It does **not** grant rights to:
 - Any user-supplied images or third-party artwork you drop into a theme
 - Character likenesses, franchise art, or celebrity imagery
 
+## DSH Wallpaper Engine appearance presets
+
+The built-in appearance palettes adapt preset settings from
+[DSH Wallpaper Engine](https://github.com/elysia395/dsh-wallpaper-engine/tree/260dd0b8975b968dc51f6163f2141a14af3863fd/lib/glass-presets).
+Dream Skin uses its own renderer. The adapted presets include color, tint and
+glass settings for the current wallpaper.
+
+```text
+MIT License
+
+Copyright (c) 2026 elysia395
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Demo artwork
 
-`assets/portal-hero.png` is original abstract geometric art generated for this open-source repository (no characters). Replace it with your own image before shipping a branded theme to customers.
+`macos/assets/portal-hero.png` is original abstract geometric art generated for this open-source repository (no characters). Replace it with your own image before shipping a branded theme to customers.
 
 ## Gothic Void Crusade
 
-`presets/preset-gothic-void-crusade/background.jpg` was created and contributed
+`macos/presets/preset-gothic-void-crusade/background.jpg` was created and contributed
 by [seansong-ideogram](https://github.com/seansong-ideogram) through pull request
 [#134](https://github.com/Fei-Away/Codex-Dream-Skin/pull/134) for inclusion in
 this MIT-licensed project. It is the redistributable default artwork included in
-the public macOS and Windows installers. Its name and artwork do not imply
+the macOS installer. Its name and artwork do not imply
 OpenAI/Codex affiliation or endorsement.
 
 ## Arina Hashimoto reference material
 
 The following user/maintainer-supplied files are excluded from the MIT software license:
 
-- `presets/preset-arina-hashimoto/background.jpg`
-- `../windows/assets/dream-reference.jpg`
-- `../docs/images/presets/arina-hashimoto-source.png`
-- `../docs/images/presets/arina-hashimoto-light.jpg`
-- `../docs/images/presets/arina-hashimoto-dark.jpg`
+- `macos/presets/preset-arina-hashimoto/background.jpg`
+- `docs/images/presets/arina-hashimoto-source.png`
+- `docs/images/presets/arina-hashimoto-light.jpg`
+- `docs/images/presets/arina-hashimoto-dark.jpg`
 
 They are included in the source repository at the maintainer's direction as a
 local reference preset, source archive, and real runtime previews. They are

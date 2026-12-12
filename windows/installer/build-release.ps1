@@ -3,6 +3,7 @@ param(
   [string]$OutputDirectory,
   [string]$IsccPath,
   [string]$NodeArchivePath,
+  [int]$DownloadTimeoutSeconds = 120,
   [string]$WorkingDirectory,
   [switch]$KeepWorkingDirectory
 )
@@ -137,134 +138,11 @@ function Copy-ZipEntry {
   }
 }
 
-function Write-DreamSkinIcon {
-  param([Parameter(Mandatory = $true)][string]$Path)
-  $sizes = @(16, 24, 32, 48, 64, 256)
-  $images = New-Object System.Collections.Generic.List[byte[]]
-
-  foreach ($size in $sizes) {
-    $pixelBytes = $size * $size * 4
-    $maskStride = [int]([Math]::Ceiling($size / 32.0) * 4)
-    $stream = [System.IO.MemoryStream]::new()
-    $writer = [System.IO.BinaryWriter]::new($stream)
-    try {
-      $writer.Write([uint32]40)
-      $writer.Write([int32]$size)
-      $writer.Write([int32]($size * 2))
-      $writer.Write([uint16]1)
-      $writer.Write([uint16]32)
-      $writer.Write([uint32]0)
-      $writer.Write([uint32]$pixelBytes)
-      $writer.Write([int32]3780)
-      $writer.Write([int32]3780)
-      $writer.Write([uint32]0)
-      $writer.Write([uint32]0)
-
-      $alphaRows = New-Object 'byte[][]' $size
-      for ($row = $size - 1; $row -ge 0; $row--) {
-        $alphaRow = New-Object byte[] $size
-        for ($column = 0; $column -lt $size; $column++) {
-          $coverage = 0
-          $darkCoverage = 0
-          $dotCoverage = 0
-          $edgeCoverage = 0
-          foreach ($sampleY in @(0.125, 0.375, 0.625, 0.875)) {
-            foreach ($sampleX in @(0.125, 0.375, 0.625, 0.875)) {
-              # DreamSkin 品牌 mark（与网站 favicon 同源）：白圆角方 +
-              # 墨色对角半区（x+y>=1）+ 青点 + 14% 发丝描边环。
-              $x = ($column + $sampleX) / $size
-              $y = ($row + $sampleY) / $size
-              $dx = [Math]::Max([Math]::Abs($x - 0.5) - 0.16, 0.0)
-              $dy = [Math]::Max([Math]::Abs($y - 0.5) - 0.16, 0.0)
-              $edgeDistance = [Math]::Sqrt($dx * $dx + $dy * $dy)
-              if ($edgeDistance -le 0.285) {
-                $coverage++
-                if (($x + $y) -ge 1.0) { $darkCoverage++ }
-                $ddx = $x - 0.719
-                $ddy = $y - 0.281
-                if (($ddx * $ddx + $ddy * $ddy) -le (0.08 * 0.08)) { $dotCoverage++ }
-                if ($edgeDistance -gt (0.285 - [Math]::Max(0.028, 1.1 / $size))) { $edgeCoverage++ }
-              }
-            }
-          }
-
-          $alpha = [int][Math]::Round(255.0 * $coverage / 16.0)
-          $alphaRow[$column] = [byte]$alpha
-          $darkBlend = $darkCoverage / 16.0
-          $dotBlend = $dotCoverage / 16.0
-          $edgeBlend = 0.14 * ($edgeCoverage / 16.0)
-          $red = 253.0 * (1.0 - $darkBlend) + 23.0 * $darkBlend
-          $green = 253.0 * (1.0 - $darkBlend) + 24.0 * $darkBlend
-          $blue = 252.0 * (1.0 - $darkBlend) + 28.0 * $darkBlend
-          $red = $red * (1.0 - $dotBlend) + 45.0 * $dotBlend
-          $green = $green * (1.0 - $dotBlend) + 225.0 * $dotBlend
-          $blue = $blue * (1.0 - $dotBlend) + 194.0 * $dotBlend
-          $red = [int][Math]::Round($red * (1.0 - $edgeBlend) + 23.0 * $edgeBlend)
-          $green = [int][Math]::Round($green * (1.0 - $edgeBlend) + 24.0 * $edgeBlend)
-          $blue = [int][Math]::Round($blue * (1.0 - $edgeBlend) + 28.0 * $edgeBlend)
-          $writer.Write([byte]$blue)
-          $writer.Write([byte]$green)
-          $writer.Write([byte]$red)
-          $writer.Write([byte]$alpha)
-        }
-        $alphaRows[$row] = $alphaRow
-      }
-
-      for ($row = $size - 1; $row -ge 0; $row--) {
-        $maskRow = New-Object byte[] $maskStride
-        for ($column = 0; $column -lt $size; $column++) {
-          if ($alphaRows[$row][$column] -eq 0) {
-            $byteIndex = [int][Math]::Floor($column / 8.0)
-            $maskRow[$byteIndex] = $maskRow[$byteIndex] -bor (0x80 -shr ($column % 8))
-          }
-        }
-        $writer.Write($maskRow)
-      }
-      $writer.Flush()
-      $images.Add($stream.ToArray())
-    } finally {
-      $writer.Dispose()
-      $stream.Dispose()
-    }
-  }
-
-  $parent = Split-Path -Parent $Path
-  New-Item -ItemType Directory -Path $parent -Force | Out-Null
-  $iconStream = [System.IO.File]::Open(
-    $Path,
-    [System.IO.FileMode]::Create,
-    [System.IO.FileAccess]::Write,
-    [System.IO.FileShare]::None
-  )
-  $iconWriter = [System.IO.BinaryWriter]::new($iconStream)
-  try {
-    $iconWriter.Write([uint16]0)
-    $iconWriter.Write([uint16]1)
-    $iconWriter.Write([uint16]$sizes.Count)
-    $offset = 6 + (16 * $sizes.Count)
-    for ($index = 0; $index -lt $sizes.Count; $index++) {
-      $dimension = if ($sizes[$index] -eq 256) { 0 } else { $sizes[$index] }
-      $iconWriter.Write([byte]$dimension)
-      $iconWriter.Write([byte]$dimension)
-      $iconWriter.Write([byte]0)
-      $iconWriter.Write([byte]0)
-      $iconWriter.Write([uint16]1)
-      $iconWriter.Write([uint16]32)
-      $iconWriter.Write([uint32]$images[$index].Length)
-      $iconWriter.Write([uint32]$offset)
-      $offset += $images[$index].Length
-    }
-    foreach ($image in $images) { $iconWriter.Write($image) }
-  } finally {
-    $iconWriter.Dispose()
-    $iconStream.Dispose()
-  }
-}
-
 $version = (Read-ReleaseTextFile -Path $versionPath).Trim()
-if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-  throw "windows/VERSION must contain a three-part semantic version: $version"
+if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(0|[1-9][0-9]*))?$') {
+  throw "windows/VERSION must contain a semantic version: $version"
 }
+$numericVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
 $macosVersion = (Read-ReleaseTextFile -Path $macosVersionPath).Trim()
 $macosPackage = (Read-ReleaseTextFile -Path $macosPackagePath) | ConvertFrom-Json
 if ($macosVersion -cne $version -or "$($macosPackage.version)" -cne $version) {
@@ -287,15 +165,15 @@ $innoSetupLicenseHash = (Get-FileHash -LiteralPath $innoSetupLicensePath -Algori
 if ($innoSetupLicenseHash -cne $innoSetupLicenseSha256) {
   throw "The pinned Inno Setup license changed. Expected $innoSetupLicenseSha256, found $innoSetupLicenseHash."
 }
-$publicPresetTheme = (Read-ReleaseTextFile -Path $publicPresetThemePath) | ConvertFrom-Json
-if ("$($publicPresetTheme.id)" -cne 'preset-nahida-forest-bloom' -or
-  "$($publicPresetTheme.image)" -cne 'background.jpg') {
-  throw 'The public Windows release preset metadata is unexpected.'
-}
 $brandIconPath = Join-Path (Join-Path $windowsRoot 'assets') 'codex-dream-skin.ico'
 $brandIconHash = (Get-FileHash -LiteralPath $brandIconPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($brandIconHash -cne $brandIconSha256) {
   throw "The reviewed Nahida installer icon changed. Expected $brandIconSha256, found $brandIconHash."
+}
+$publicPresetTheme = (Read-ReleaseTextFile -Path $publicPresetThemePath) | ConvertFrom-Json
+if ("$($publicPresetTheme.id)" -cne 'preset-nahida-forest-bloom' -or
+  "$($publicPresetTheme.image)" -cne 'background.jpg') {
+  throw 'The public Windows release preset metadata is unexpected.'
 }
 if (-not (Test-Path -LiteralPath $publicPresetImagePath -PathType Leaf)) {
   throw "The public Windows release preset image is missing: $publicPresetImagePath"
@@ -338,7 +216,7 @@ try {
     try {
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Write-Host "Downloading pinned Node.js v$($manifest.version) runtime..."
-      Invoke-WebRequest -UseBasicParsing -Uri "$($manifest.url)" -OutFile $archivePath
+      Invoke-WebRequest -UseBasicParsing -Uri "$($manifest.url)" -OutFile $archivePath -TimeoutSec $DownloadTimeoutSeconds
     } finally {
       [Net.ServicePointManager]::SecurityProtocol = $previousProtocol
     }
@@ -396,14 +274,18 @@ try {
     'assets\dream-reference.jpg',
     'assets\dream-skin.css',
     'assets\control-center.js',
+    'assets\nahida-dream-skin.png',
+    'assets\cdp-json.mjs',
+    'assets\renderer-readiness.mjs',
     'assets\renderer-inject.js',
     'assets\safe-css-policy.json',
     'assets\safe-css-validator.mjs',
     'assets\selectors.json',
     'assets\theme-package-validator.mjs',
+    'assets\theme-preferences.mjs',
+    'assets\appearance-presets.json',
     'assets\theme.json',
     'assets\codex-dream-skin.ico',
-    'assets\nahida-dream-skin.png',
     'presets\preset-nahida-forest-bloom\background.jpg',
     'presets\preset-nahida-forest-bloom\theme.json',
     'scripts\apply-community-theme.ps1',
@@ -414,10 +296,14 @@ try {
     'scripts\injector.mjs',
     'scripts\local-runtime-bridge.mjs',
     'scripts\install-dream-skin.ps1',
+    'scripts\localization-windows.ps1',
+    'scripts\native-manager.ps1',
     'scripts\restore-dream-skin.ps1',
     'scripts\start-dream-skin.ps1',
     'scripts\theme-windows.ps1',
     'scripts\tray-dream-skin.ps1',
+    'assets\theme-manager\DreamSkin.ThemeManager.exe',
+    'scripts\validate-native-css.mjs',
     'scripts\validate-safe-css-file.mjs',
     'scripts\verify-dream-skin.ps1',
     'runtime\node\node.exe',
@@ -444,6 +330,7 @@ try {
 
   $arguments = @(
     "/DAppVersion=$version",
+    "/DNumericVersion=$numericVersion",
     "/DStageRoot=$stageRoot",
     "/DOutputDir=$OutputDirectory",
     $definitionPath

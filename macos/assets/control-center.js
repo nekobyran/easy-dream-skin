@@ -6,6 +6,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     theme = {},
     runtime = {},
     root = document.documentElement,
+    refreshTheme = () => {},
   } = context || {};
   const STORAGE_KEY = "codex-dream-skin-control-center/v4";
   const DB_NAME = "codex-dream-skin-local-assets";
@@ -91,6 +92,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   let mediaGeneration = 0;
   let resizeObserver = null;
   let dragOverlayObserver = null;
+  let browserObserver = null;
+  let browserReflowTimer = 0;
+  const hiddenSuggestions = new Set();
   let dragOverlayReleaseTimer = 0;
   let primaryPointerDown = false;
   let activeResizeGesture = false;
@@ -252,19 +256,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     return { url: artUrl, type: "image", name: theme.name || "当前主题壁纸" };
   };
 
+  const setControlAccent = (value) => {
+    if (value) setVar("--ds-user-accent", value);
+    else removeVar("--ds-user-accent");
+    refreshTheme();
+  };
+
   const updateAccentFromMedia = async (node) => {
     if (!settings.autoAccent || !node) return;
-    if (settings.wallpaper.source === "default") {
-      const value = typeof theme?.palette?.accent === "string" ? theme.palette.accent.trim() : "";
-      if (/^#[\da-f]{6}$/i.test(value)) {
-        const number = Number.parseInt(value.slice(1), 16);
-        const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
-        setVar("--ds-user-accent", value);
-        setVar("--ds-accent-rgb", rgb);
-        setVar("--ds-green", value);
-      }
-      return;
-    }
     try {
       const canvas = document.createElement("canvas");
       canvas.width = 12;
@@ -281,32 +280,24 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         if (data[index + 3] < 96) continue;
         const max = Math.max(data[index], data[index + 1], data[index + 2]);
         const min = Math.min(data[index], data[index + 1], data[index + 2]);
-        const saturation = max - min;
-        const sampleWeight = 1 + saturation / 48;
+        const sampleWeight = 1 + (max - min) / 48;
         red += data[index] * sampleWeight;
         green += data[index + 1] * sampleWeight;
         blue += data[index + 2] * sampleWeight;
         weight += sampleWeight;
       }
-      if (weight < 1) return;
+      if (weight < 1 || destroyed || !settings.autoAccent) return;
       const rgb = [red, green, blue].map((value) => Math.round(value / weight));
-      setVar("--ds-user-accent", `rgb(${rgb.join(" ")})`);
-      setVar("--ds-accent-rgb", rgb.join(" "));
-      setVar("--ds-green", `rgb(${rgb.join(" ")})`);
+      setControlAccent(`rgb(${rgb.join(", ")})`);
     } catch {
-      // Canvas sampling may be unavailable for a remote media source. The
-      // selected custom/theme accent remains intact.
+      // A remote image can prohibit canvas sampling. Keep the previous accent.
     }
   };
 
   const applyCustomAccent = () => {
     if (settings.autoAccent) return;
     const value = /^#[\da-f]{6}$/i.test(settings.customAccent) ? settings.customAccent : "#78c95a";
-    setVar("--ds-user-accent", value);
-    const number = Number.parseInt(value.slice(1), 16);
-    const rgb = `${number >> 16} ${(number >> 8) & 255} ${number & 255}`;
-    setVar("--ds-accent-rgb", rgb);
-    setVar("--ds-green", value);
+    setControlAccent(value);
   };
 
   const configureMediaNode = async () => {
@@ -321,6 +312,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (settings.wallpaper.source === "default") {
       setAttr("data-dream-wallpaper-source", "default");
       settings.wallpaper.name = theme.name || "当前主题壁纸";
+      if (settings.autoAccent) setControlAccent(null);
+      else refreshTheme();
       renderWallpaperStatus();
       return;
     }
@@ -336,12 +329,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         };
         persist();
         setAttr("data-dream-wallpaper-source", "default");
+        if (settings.autoAccent) setControlAccent(null);
+        else refreshTheme();
         renderWallpaperStatus();
         return;
       }
     }
     setAttr("data-dream-wallpaper-source", "custom");
+    refreshTheme();
     const source = await sourceForWallpaper();
+    if (destroyed || generation !== mediaGeneration) return;
     const mountWallpaperBackdrop = (url) => {
       wallpaperBackdropNode?.remove();
       wallpaperBackdropNode = null;
@@ -427,6 +424,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
 
   const sizeCanvases = () => {
     if (!rippleCanvas || !leafCanvas) return;
+    const sidebar = document.querySelector('[data-ds-part="sidebar"]');
+    const sidebarRight = sidebar?.getBoundingClientRect?.().right;
+    setVar("--dream-sidebar-width", `${Math.max(0, Math.round(sidebarRight || 0))}px`);
     const scale = clamp(Number(settings.performance.effectResolution) || 1, 0.5, 1);
     const ratio = Math.min(devicePixelRatio || 1, 2) * scale;
     const width = Math.max(1, Math.round(innerWidth * ratio));
@@ -573,8 +573,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     for (const range of FONT_RANGES) {
       const font = String(settings.fonts[range] || "inherit").slice(0, 180);
       const color = String(settings.colors[range] || "inherit").slice(0, 64);
-      setVar(`--dream-font-${range}`, font === "inherit" ? "inherit" : font);
-      setVar(`--dream-color-${range}`, /^(?:inherit|#[\da-f]{6})$/i.test(color) ? color : "inherit");
+      const safeColor = /^(?:inherit|#[\da-f]{6})$/i.test(color) ? color : "inherit";
+      setVar(`--dream-font-${range}`, font);
+      setVar(`--dream-color-${range}`, safeColor);
+      setAttr(`data-dream-font-${range}`, font === "inherit" ? "inherit" : "custom");
+      setAttr(`data-dream-color-${range}`, safeColor === "inherit" ? "inherit" : "custom");
     }
     setVar("--dream-effect-resolution", String(settings.performance.effectResolution));
     setAttr("data-dream-antialias", settings.performance.antialias ? "on" : "off");
@@ -646,38 +649,58 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     );
     if (!editor) return false;
     editor.focus?.();
-    if ("value" in editor) editor.value = prompt;
-    else editor.textContent = prompt;
+    if (!("value" in editor)) {
+      const selection = window.getSelection?.();
+      const range = document.createRange?.();
+      if (selection && range) {
+        range.selectNodeContents(editor);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (document.execCommand?.("insertText", false, prompt)) return true;
+      }
+      editor.textContent = prompt;
+    } else {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor), "value")?.set;
+      if (setter) setter.call(editor, prompt);
+      else editor.value = prompt;
+    }
     const EventConstructor = globalThis.InputEvent || globalThis.Event;
     if (typeof EventConstructor === "function") {
       editor.dispatchEvent?.(new EventConstructor("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: prompt,
+        bubbles: true, inputType: "insertText", data: prompt,
       }));
     }
     return true;
   };
 
   const reconcileCapabilityCards = () => {
-    const source = document.querySelector?.('[data-feature="game-source"]');
-    if (!source?.parentElement) {
+    const home = document.querySelector?.('[data-ds-part="home"]');
+    const source = home?.querySelector?.('[data-feature="game-source"]');
+    const hostNode = source?.parentElement || home;
+    const currentSuggestions = new Set(home?.querySelectorAll?.('[class~="group/home-suggestions"]') || []);
+    for (const node of hiddenSuggestions) {
+      if (!currentSuggestions.has(node)) {
+        node.removeAttribute("data-dream-native-suggestions");
+        hiddenSuggestions.delete(node);
+      }
+    }
+    for (const node of currentSuggestions) {
+      if (node.getAttribute("data-dream-native-suggestions") !== "hidden") {
+        node.setAttribute("data-dream-native-suggestions", "hidden");
+      }
+      hiddenSuggestions.add(node);
+    }
+    if (!hostNode) {
       document.getElementById(CAPABILITY_GRID_ID)?.remove();
       return;
     }
-    for (const nativeGroup of source.parentElement.querySelectorAll?.(
-      '[class~="group/home-suggestions"]',
-    ) || []) {
-      nativeGroup.setAttribute("data-dream-native-suggestions", "hidden");
-      nativeGroup.style?.setProperty?.("display", "none", "important");
-    }
     let grid = document.getElementById(CAPABILITY_GRID_ID);
-    if (!grid || grid.parentElement !== source.parentElement) {
+    if (!grid || grid.parentElement !== hostNode) {
       grid?.remove();
       grid = document.createElement("div");
       grid.id = CAPABILITY_GRID_ID;
       grid.setAttribute("role", "list");
-      source.parentElement.appendChild(grid);
+      hostNode.appendChild(grid);
     }
     if (grid.children.length === CAPABILITIES.length) return;
     grid.replaceChildren();
@@ -1220,6 +1243,56 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
 
+  const browserHost = (webview) => {
+    let node = webview?.parentElement;
+    while (node?.parentElement && node.parentElement !== document.body) node = node.parentElement;
+    return node?.parentElement === document.body && node.id !== "root" ? node : null;
+  };
+  const browserActive = (webview) => {
+    let node = webview;
+    while (node && node !== document.body) {
+      const style = node.style;
+      if (style && (style.visibility === "hidden" || style.display === "none" ||
+        style.pointerEvents === "none" || style.opacity === "0")) return false;
+      node = node.parentElement;
+    }
+    return node === document.body;
+  };
+  const syncBrowserHosts = () => {
+    const hosts = new Map();
+    for (const webview of document.querySelectorAll("webview")) {
+      const hostNode = browserHost(webview);
+      if (hostNode) hosts.set(hostNode, Boolean(hosts.get(hostNode) || browserActive(webview)));
+    }
+    for (const node of document.querySelectorAll('[data-dream-browser-host]')) {
+      if (!hosts.has(node)) node.removeAttribute("data-dream-browser-host");
+    }
+    for (const [node, active] of hosts) {
+      const value = active ? "active" : "inactive";
+      if (node.getAttribute("data-dream-browser-host") !== value) {
+        node.setAttribute("data-dream-browser-host", value);
+      }
+    }
+  };
+  const browserMutationRelevant = (record) => {
+    const relevantNode = (node) => Boolean(node?.nodeType === 1 &&
+      node !== document.body && node !== document.documentElement && node.id !== "root" &&
+      (node.tagName === "WEBVIEW" || node.hasAttribute?.("data-dream-browser-host") ||
+        node.closest?.('[data-dream-browser-host]') || node.querySelector?.("webview")));
+    if (relevantNode(record.target)) return true;
+    return record.type === "childList" &&
+      [...record.addedNodes, ...record.removedNodes].some(relevantNode);
+  };
+  const onBrowserResize = () => {
+    setAttr("data-dream-browser-reflow", "true");
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    browserReflowTimer = setTimeout(() => {
+      browserReflowTimer = 0;
+      syncBrowserHosts();
+      root.removeAttribute("data-dream-browser-reflow");
+    }, 180);
+  };
+
   const install = async () => {
     if (destroyed || !document.body) return;
     document.getElementById(HOST_ID)?.remove();
@@ -1251,6 +1324,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.addEventListener("change", onShadowChange);
     resizeObserver = new ResizeObserver(sizeCanvases);
     resizeObserver.observe(document.documentElement);
+    syncBrowserHosts();
+    browserObserver = new MutationObserver((records) => {
+      if (records.some(browserMutationRelevant)) syncBrowserHosts();
+    });
+    browserObserver.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"],
+    });
+    window.addEventListener("resize", onBrowserResize);
     dragOverlayObserver = new MutationObserver(onDragOverlayMutations);
     dragOverlayObserver.observe(document.body, {
       childList: true,
@@ -1266,15 +1347,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.addEventListener("pointerout", onPointerOut, { passive: true });
     document.addEventListener("visibilitychange", onVisibility);
     await installImportedFont().catch(() => false);
+    if (destroyed) return;
     applyRangeSettings();
     await configureMediaNode();
+    if (destroyed) return;
     renderUsage();
     scheduleDragOverlayRelease();
     reconcileCapabilityCards();
   };
 
   const updateUsage = (next) => {
-    if (next && typeof next === "object") usageSnapshot = next;
+    if (next && typeof next === "object") {
+      usageSnapshot = next;
+      runtime.usage = next;
+    }
     renderUsage();
   };
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
@@ -1282,6 +1368,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const cleanup = () => {
     if (destroyed) return;
     destroyed = true;
+    mediaGeneration += 1;
     if (typeof document.removeEventListener === "function") {
       if (bodyReadyHandler) document.removeEventListener("DOMContentLoaded", bodyReadyHandler);
       document.removeEventListener("pointerdown", onPrimaryPointerDown, true);
@@ -1292,6 +1379,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       document.removeEventListener("visibilitychange", onVisibility);
     }
     window.removeEventListener("blur", onPrimaryPointerRelease);
+    window.removeEventListener("resize", onBrowserResize);
+    if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    browserObserver?.disconnect();
+    root.removeAttribute("data-dream-browser-reflow");
+    for (const node of document.querySelectorAll('[data-dream-browser-host]')) {
+      node.removeAttribute("data-dream-browser-host");
+    }
     if (dragOverlayReleaseTimer) clearTimeout(dragOverlayReleaseTimer);
     if (animationFrame) cancelAnimationFrame(animationFrame);
     if (pointerFrame) cancelAnimationFrame(pointerFrame);
@@ -1304,12 +1398,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     chromeGlassLayer = null;
     wallpaperBackdropNode = null;
     document.getElementById(CAPABILITY_GRID_ID)?.remove();
-    for (const nativeGroup of document.querySelectorAll?.(
-      '[data-dream-native-suggestions="hidden"]',
-    ) || []) {
+    for (const nativeGroup of hiddenSuggestions) {
       nativeGroup.removeAttribute("data-dream-native-suggestions");
-      nativeGroup.style?.removeProperty?.("display");
     }
+    hiddenSuggestions.clear();
     document.getElementById(LIGHT_ID)?.remove();
     if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
     if (importedFontUrl) URL.revokeObjectURL(importedFontUrl);
@@ -1319,6 +1411,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     for (const attribute of [...root.attributes]) {
       if (attribute.name.startsWith("data-dream-effect-") ||
           attribute.name.startsWith("data-dream-wallpaper-") ||
+          attribute.name.startsWith("data-dream-font-") ||
+          attribute.name.startsWith("data-dream-color-") ||
           ["data-dream-auto-accent", "data-dream-ripples", "data-dream-leaves",
             "data-dream-glass-motion", "data-dream-dom-optimization", "data-dream-gpu-hints",
             "data-dream-antialias", "data-dream-control-customized",
@@ -1334,9 +1428,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
   };
 
-  if (document.body) install();
+  const start = () => {
+    install().catch((error) => console.warn("[dream-skin] control center unavailable", error));
+  };
+  if (document.body) start();
   else if (typeof document.addEventListener === "function") {
-    bodyReadyHandler = () => install();
+    bodyReadyHandler = start;
     document.addEventListener("DOMContentLoaded", bodyReadyHandler, { once: true });
   }
   return {

@@ -34,6 +34,10 @@ the [macOS guide](./docs/install-macos.md) or
 [Windows guide](./docs/install-windows.md) for unsigned first-run approval,
 updates, and uninstall steps.
 
+## Theme library and appearance editor
+
+This source tree tracks [Codex Dream Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258), a prerelease. For regular use, choose the [latest stable build](https://github.com/nekobyran/easy-dream-skin/releases/latest). Browse saved themes in the native library and apply a selection explicitly. Customize 19 parts, including the sidebar, messages and composer, without rewriting the original ZIP.
+
 ## Sponsors
 
 <p align="center">
@@ -92,8 +96,7 @@ shown below are native Codex controls.
 </p>
 
 This portrait material remains in the source repository for reference and
-rights review; it is excluded from public DMG and Setup.exe assets. Public
-installers seed only the redistributable Gothic Void Crusade preset. Users can
+rights review and is excluded from both installers. The macOS default is Gothic Void Crusade. Windows uses Nahida Forest Bloom. See [NOTICE.md](./NOTICE.md) for artwork rights. Users can
 still choose **Change Background** to import UI-free artwork they are entitled
 to use and save it for one-click switching.
 
@@ -123,9 +126,7 @@ follow the graphical first-run guide:
 | macOS | `CodexDreamSkin-vX.Y.Z.dmg` | [`docs/install-macos.md`](./docs/install-macos.md) |
 | Windows | `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe` | [`docs/install-windows.md`](./docs/install-windows.md) |
 
-After installation, use the menu bar (macOS) or system tray (Windows). Updates
-are manual: download the new package and install over the existing one; themes
-and images are preserved. Because the public packages are unsigned, a new
+Open the library from the menu bar (macOS) or system tray (Windows). By default the client downloads and verifies updates in the background. You choose when to install. Manual upgrades also preserve themes and images. Because the public packages are unsigned, a new
 download may show a one-time OS security warning; the guides explain the safe
 GUI approval path.
 
@@ -139,7 +140,7 @@ official Studio pack contains `manifest.json`, `theme.json`, and exactly one
 reserved `manifest.sig`. Put these files at ZIP root or inside exactly one
 top-level theme folder. The importer verifies platform and minimum-client
 compatibility plus every declared payload file's byte length and SHA-256.
-`theme.css` must pass the local Safe CSS validator and can affect only the 12
+`theme.css` must pass the local Safe CSS validator and can affect only the 19
 registered parts. It is revalidated on every import and apply. `manifest.sig`
 is not used for signature verification.
 
@@ -148,8 +149,7 @@ The local simplified ZIP must contain exactly non-empty `theme.json`, non-empty
 manifest integrity or compatibility declaration and should come from a trusted
 source. Limits are 32 MiB per archive, 32 entries, and 64 MiB expanded. Import
 adds the pack to **Saved Themes** without changing the active theme. Identical
-content is not duplicated, and a distinct pack with an existing ID is
-preserved under a new safe ID.
+content is not duplicated. An update with the same ID replaces the saved copy only after the importer verifies the identity of the existing directory.
 
 For a manual fallback, extract the archive and move the complete directory
 containing `theme.json`, `theme.css`, and its image into the saved-theme folder:

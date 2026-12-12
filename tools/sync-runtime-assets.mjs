@@ -4,6 +4,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { cssPredicateManifest } from "./css-predicate-cache.mjs";
+import { adaptWindowsHomeCss } from "./windows-home-css.mjs";
+import { adaptWindowsReducedMotionCss } from "./windows-motion-css.mjs";
+import { validateAppearancePresets } from "../runtime/theme-preferences.mjs";
 
 const toolsRoot = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(toolsRoot, "..");
@@ -36,12 +40,16 @@ function compileSelectorTokens(source, sourceName) {
   return compiled;
 }
 
-function compileRuntime(source) {
+function compileRuntime(source, expandedCss, appearanceEditor) {
+  const editorToken = "/* __DREAM_SKIN_APPEARANCE_EDITOR_SOURCE__ */";
+  if (source.split(editorToken).length - 1 !== 1) {
+    throw new Error(`runtime/renderer-inject.js must contain exactly one ${editorToken} token`);
+  }
+  source = source.replace(editorToken, () => appearanceEditor);
   const token = "__DREAM_SKIN_SELECTORS_JSON__";
   const occurrences = source.split(token).length - 1;
-  if (occurrences === 0) return source;
   if (occurrences !== 1) {
-    throw new Error(`runtime/renderer-inject.js must contain at most one ${token} token`);
+    throw new Error(`runtime/renderer-inject.js must contain exactly one ${token} token`);
   }
   // The renderer needs only executable selector data. Keep the full
   // contract (including verification provenance and retired probes) in the
@@ -55,7 +63,12 @@ function compileRuntime(source) {
     })),
     stableTestids: Array.isArray(contract.stableTestids) ? [...contract.stableTestids] : [],
   };
-  return source.replace(token, JSON.stringify(runtimeContract));
+  const predicateToken = "__DREAM_SKIN_CSS_PREDICATES_JSON__";
+  if (source.split(predicateToken).length - 1 !== 1) {
+    throw new Error(`runtime/renderer-inject.js must contain exactly one ${predicateToken} token`);
+  }
+  return source.replace(token, () => JSON.stringify(runtimeContract))
+    .replace(predicateToken, () => JSON.stringify(cssPredicateManifest(expandedCss)));
 }
 
 function compileSafeCssFileValidator(source) {
@@ -67,20 +80,55 @@ function compileSafeCssFileValidator(source) {
   return source.replace(canonicalImport, 'from "../assets/safe-css-validator.mjs"');
 }
 
+// Both injectors enforce the 16384px / 50MP decode limits through this parser,
+// so the two platform copies must not drift. Windows additionally needs a tiny
+// CLI so theme-windows.ps1 can shell out to it; that entry point is appended
+// here instead of being maintained as a second hand-edited copy of the parser.
+const WINDOWS_IMAGE_METADATA_CLI = `
+// Keep the PowerShell theme store on the same strict parser as the injector.
+// The CLI is intentionally tiny: it only reads a user-selected file and emits
+// validated dimensions; it never writes or follows a caller-provided output.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [mode, imagePath] = process.argv.slice(2);
+  if (mode !== "--check" || !imagePath) {
+    console.error("Usage: image-metadata.mjs --check <image>");
+    process.exitCode = 2;
+  } else {
+    try {
+      const resolved = path.resolve(imagePath);
+      const bytes = await fs.readFile(resolved);
+      const metadata = readImageMetadata(bytes, path.extname(resolved));
+      if (!metadata) throw new Error("Image metadata is invalid or exceeds the 16384px / 50MP safety limit");
+      console.log(JSON.stringify(metadata));
+    } catch (error) {
+      console.error(error?.message ?? String(error));
+      process.exitCode = 2;
+    }
+  }
+}
+`;
+
+function compileWindowsImageMetadata(source) {
+  if (source.includes("process.argv")) {
+    throw new Error("runtime/image-metadata.mjs must stay a pure parser; the CLI is appended at sync time");
+  }
+  const imports = [
+    'import fs from "node:fs/promises";',
+    'import path from "node:path";',
+    'import { fileURLToPath } from "node:url";',
+    "",
+    "",
+  ].join("\n");
+  return `${imports}${source.trimEnd()}\n${WINDOWS_IMAGE_METADATA_CLI}`;
+}
+
 const sourceCss = await fs.readFile(path.join(projectRoot, "runtime", "dream-skin.css"), "utf8");
-const sourceNahidaOverrides = await fs.readFile(
-  path.join(projectRoot, "runtime", "nahida-overrides.css"),
-  "utf8",
-);
-const sourceLegacyNahidaVisual = await fs.readFile(
-  path.join(projectRoot, "runtime", "legacy-nahida-visual.css"),
-  "utf8",
-);
+const nahidaCss = await fs.readFile(path.join(projectRoot, "runtime", "nahida-overrides.css"), "utf8");
+const appearanceEditor = await fs.readFile(path.join(projectRoot, "runtime", "appearance-editor.js"), "utf8");
+const expandedCss = compileSelectorTokens(`${sourceCss}\n${nahidaCss}`, "runtime/dream-skin.css + runtime/nahida-overrides.css");
+const windowsShellCss = await fs.readFile(path.join(toolsRoot, "windows-shell.css"), "utf8");
+const windowsCss = compileSelectorTokens(`${adaptWindowsReducedMotionCss(adaptWindowsHomeCss(sourceCss))}\n${nahidaCss}`, "runtime/dream-skin.css (Windows)") + windowsShellCss;
 const sourceRuntime = await fs.readFile(path.join(projectRoot, "runtime", "renderer-inject.js"), "utf8");
-const sourceControlCenter = await fs.readFile(
-  path.join(projectRoot, "runtime", "control-center.js"),
-  "utf8",
-);
 const sourceThemePackageValidator = await fs.readFile(
   path.join(projectRoot, "runtime", "theme-package-validator.mjs"),
   "utf8",
@@ -97,7 +145,39 @@ const sourceSafeCssFileValidator = await fs.readFile(
   path.join(projectRoot, "runtime", "validate-safe-css-file.mjs"),
   "utf8",
 );
+const sourceImageMetadata = await fs.readFile(
+  path.join(projectRoot, "runtime", "image-metadata.mjs"),
+  "utf8",
+);
+const sourceAppearancePresets = await fs.readFile(
+  path.join(projectRoot, "runtime", "appearance-presets.json"),
+  "utf8",
+);
+if (Buffer.byteLength(sourceAppearancePresets, "utf8") > 64 * 1024) {
+  throw new Error("runtime/appearance-presets.json exceeds the catalog size limit");
+}
+validateAppearancePresets(JSON.parse(sourceAppearancePresets));
 const outputs = [
+  {
+    content: await fs.readFile(path.join(projectRoot, "runtime", "renderer-readiness.mjs"), "utf8"),
+    paths: ["macos/assets/renderer-readiness.mjs", "windows/assets/renderer-readiness.mjs"],
+  },
+  {
+    content: await fs.readFile(path.join(projectRoot, "runtime", "control-center.js"), "utf8"),
+    paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
+  },
+  {
+    content: sourceAppearancePresets,
+    paths: ["macos/assets/appearance-presets.json", "windows/assets/appearance-presets.json"],
+  },
+  {
+    content: await fs.readFile(path.join(projectRoot, "runtime", "cdp-json.mjs"), "utf8"),
+    paths: ["macos/assets/cdp-json.mjs", "windows/assets/cdp-json.mjs"],
+  },
+  {
+    content: await fs.readFile(path.join(projectRoot, "runtime", "theme-preferences.mjs"), "utf8"),
+    paths: ["macos/assets/theme-preferences.mjs", "windows/assets/theme-preferences.mjs"],
+  },
   {
     // The injector runs from a packaged platform tree, so stage the same
     // contract beside the renderer assets while keeping tools/selectors.json
@@ -106,19 +186,20 @@ const outputs = [
     paths: ["macos/assets/selectors.json", "windows/assets/selectors.json"],
   },
   {
-    content: compileSelectorTokens(
-      `${sourceCss}\n${sourceLegacyNahidaVisual}\n${sourceNahidaOverrides}\n`,
-      "runtime/dream-skin.css + runtime/legacy-nahida-visual.css + runtime/nahida-overrides.css",
-    ),
-    paths: ["macos/assets/dream-skin.css", "windows/assets/dream-skin.css"],
+    content: expandedCss,
+    paths: ["macos/assets/dream-skin.css"],
   },
   {
-    content: compileRuntime(sourceRuntime),
-    paths: ["macos/assets/renderer-inject.js", "windows/assets/renderer-inject.js"],
+    content: windowsCss,
+    paths: ["windows/assets/dream-skin.css"],
   },
   {
-    content: sourceControlCenter,
-    paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
+    content: compileRuntime(sourceRuntime, expandedCss, appearanceEditor),
+    paths: ["macos/assets/renderer-inject.js"],
+  },
+  {
+    content: compileRuntime(sourceRuntime, windowsCss, appearanceEditor),
+    paths: ["windows/assets/renderer-inject.js"],
   },
   {
     content: sourceThemePackageValidator,
@@ -147,6 +228,14 @@ const outputs = [
       "macos/scripts/validate-safe-css-file.mjs",
       "windows/scripts/validate-safe-css-file.mjs",
     ],
+  },
+  {
+    content: sourceImageMetadata,
+    paths: ["macos/scripts/image-metadata.mjs"],
+  },
+  {
+    content: compileWindowsImageMetadata(sourceImageMetadata),
+    paths: ["windows/scripts/image-metadata.mjs"],
   },
 ];
 

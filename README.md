@@ -32,6 +32,10 @@
 不需要 clone 源码、安装 Node.js 或手动运行 `.sh` / `.ps1`。首次未签名放行、更新和卸载步骤见
 [macOS 安装说明](./docs/install-macos.md) / [Windows 安装说明](./docs/install-windows.md)。
 
+## 主题库和外观编辑
+
+打开 Dream Skin 的原生主题库，导入 ZIP 后选中主题，再点击应用。外观编辑器可以分别调整侧栏、消息、输入框等 19 个部件。更改保存在本机，不会改写原始 ZIP。
+
 ## Nahida 增强功能
 
 - 顶栏控制中心：切换图片、视频与本机 Wallpaper Engine 壁纸，壁纸默认延伸到侧栏、顶栏、主区、右栏和终端。
@@ -40,8 +44,8 @@
 - 水波纹与落叶位于壁纸底层且默认关闭；FPS、渲染比例、抗锯齿等性能选项可独立调整，不会偷偷削弱高斯模糊。
 - 顶栏本地额度视图读取 Codex 会话中的 `token_count` 快照，显示 5 小时/7 天剩余额度、重置时间和 Token 用量；不读取或上传认证 Token。
 
-> 本仓库是 [Fei-Away/Codex-Dream-Skin](https://github.com/Fei-Away/Codex-Dream-Skin)
-> v1.5.6 的 Windows 定制发行版。上游软件许可与第三方素材边界见
+> 当前源码基于 [Fei-Away/Codex-Dream-Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258)。
+> 这是预发布版本。稳定版用户可继续使用 [最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。上游许可与素材使用范围见
 > [`macos/LICENSE`](./macos/LICENSE) 和 [`macos/NOTICE.md`](./macos/NOTICE.md)。
 
 ## 赞助商
@@ -95,8 +99,7 @@
   <sub>暗色 · 真实注入截图（未发送输入已在截图时遮蔽，仅预览）</sub>
 </p>
 
-这组人物素材留在源码仓库用于参考与权利核验，不进入公开 DMG / Setup.exe；公开安装包只预置已确认
-可分发的 Gothic Void Crusade。普通用户仍可从菜单里的「更换背景图」导入自己有权使用的纯背景，
+这组人物素材只在源码仓库中供参考和权利核验，未包含在安装包中。macOS 默认使用 Gothic Void Crusade，Windows 默认使用纳西妲·森之绽放。素材许可见 [NOTICE.md](./NOTICE.md)。普通用户仍可从菜单里的「更换背景图」导入自己有权使用的纯背景，
 保存后继续一键切换。
 
 > 可下载的用户源图是 [`docs/images/presets/arina-hashimoto-source.png`](./docs/images/presets/arina-hashimoto-source.png)（`1672 × 941`）；源码参考预设使用 [`macos/presets/preset-arina-hashimoto/background.jpg`](./macos/presets/preset-arina-hashimoto/background.jpg)（规范化派生 `2560 × 1440`）。上面两个效果图包含真实 UI，**只作预览，绝不能当背景导入**。背景为用户提供的 AI 生成示例，不代表 OpenAI/Codex 官方视觉或背书；未确认人物与素材权利前不得把它打进公开安装包。
@@ -124,8 +127,7 @@
 | macOS | `CodexDreamSkin-vX.Y.Z.dmg` | [`docs/install-macos.md`](./docs/install-macos.md) |
 | Windows | `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe` | [`docs/install-windows.md`](./docs/install-windows.md) |
 
-安装后从菜单栏（macOS）或系统托盘（Windows）使用。更新时下载新安装包覆盖安装，主题和图片会保留；
-未签名的新下载文件在个别系统上仍可能再次出现一次安全提示，文档列出了放行方法。
+安装后可从菜单栏（macOS）或系统托盘（Windows）打开主题库。客户端默认在后台下载并校验新版，安装前需要确认。也可手动覆盖安装，主题和图片会保留。
 
 ### 导入下载的主题
 
@@ -134,12 +136,11 @@
 `theme.json`、非空 `theme.css` 和恰好一张 `background.webp|jpg|png`；还可包含 `LICENSE.txt` 和预留的
 `manifest.sig`。这些文件可以位于 ZIP 根目录或唯一一层主题目录。导入器会核对适用平台、最低客户端
 版本，以及清单中每个负载文件的大小和 SHA-256。`theme.css` 必须通过本机 Safe CSS 校验，导入后只会
-作用于 12 个注册部件；每次切换/应用仍会重新校验。`manifest.sig` 当前不参与签名验证。
+作用于 19 个注册部件。每次切换或应用时都会重新校验。`manifest.sig` 当前不参与签名验证。
 
 本地简化 ZIP 也必须恰好包含非空 `theme.json`、非空 `theme.css` 和其引用图片；该格式没有正式清单的
 完整性与兼容性声明，只应从可信来源使用。压缩包最大 32 MiB、最多 32 个条目、解压后最多 64 MiB。
-导入成功后主题只会加入“已保存的主题”，不会自动替换当前主题；相同内容不会重复写入，同 ID 的不同
-主题会使用新的安全标识保存。
+导入只更新“已保存的主题”，不会切换当前主题。相同内容不会重复写入。同 ID 的新版主题会在确认旧目录身份后原地更新，无法确认时不会覆盖。
 
 也可以先手动解压，再把包含 `theme.json`、`theme.css` 和背景图的完整主题目录移动到本机主题库：
 

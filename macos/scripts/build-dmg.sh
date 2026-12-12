@@ -62,6 +62,17 @@ MOUNTED_APP="$MOUNT/Codex Dream Skin.app"
 [ -f "$MOUNTED_APP/Contents/Resources/LICENSE.txt" ] \
   && [ -f "$MOUNTED_APP/Contents/Resources/NOTICE.md" ] \
   || { printf 'Mounted app is missing license notices.\n' >&2; exit 1; }
+# The shipped DMG is the only artifact users ever see, so the icon contract is
+# verified here as well as at generation time: a trap that swallowed the icon
+# builder's exit code once shipped an iconless DMG (#220).
+MOUNTED_ICON_NAME="$(/usr/bin/plutil -extract CFBundleIconFile raw -o - \
+  "$MOUNTED_APP/Contents/Info.plist" 2>/dev/null)" \
+  || { printf 'Mounted app does not declare CFBundleIconFile.\n' >&2; exit 1; }
+[ -n "$MOUNTED_ICON_NAME" ] \
+  || { printf 'Mounted app declares an empty CFBundleIconFile.\n' >&2; exit 1; }
+MOUNTED_ICON="$MOUNTED_APP/Contents/Resources/${MOUNTED_ICON_NAME%.icns}.icns"
+[ -s "$MOUNTED_ICON" ] \
+  || { printf 'Mounted app icon is missing or empty: %s\n' "$MOUNTED_ICON" >&2; exit 1; }
 [ -f "$MOUNTED_APP/Contents/Resources/engine/presets/preset-gothic-void-crusade/theme.json" ] \
   || { printf 'Mounted app is missing the public release preset.\n' >&2; exit 1; }
 [ ! -e "$MOUNTED_APP/Contents/Resources/engine/presets/preset-arina-hashimoto" ] \
@@ -69,8 +80,11 @@ MOUNTED_APP="$MOUNT/Codex Dream Skin.app"
 MOUNTED_ENGINE="$MOUNTED_APP/Contents/Resources/engine"
 [ -f "$MOUNTED_ENGINE/assets/selectors.json" ] \
   || { printf 'Mounted app is missing the selector contract.\n' >&2; exit 1; }
+for asset in theme-preferences.mjs appearance-presets.json control-center.js cdp-json.mjs renderer-readiness.mjs; do
+  [ -s "$MOUNTED_ENGINE/assets/$asset" ] || { printf 'Mounted app is missing asset: %s\n' "$asset" >&2; exit 1; }
+done
 for runtime_script in apply-community-theme-macos.sh snapshot-active-theme-macos.sh \
-  theme-switch-lock-macos.sh; do
+  theme-switch-lock-macos.sh localization-macos.sh edit-appearance-macos.sh; do
   [ -x "$MOUNTED_ENGINE/scripts/$runtime_script" ] \
     || { printf 'Mounted runtime script is missing or not executable: %s\n' "$runtime_script" >&2; exit 1; }
 done

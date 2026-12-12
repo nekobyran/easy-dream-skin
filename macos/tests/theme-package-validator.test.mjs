@@ -172,6 +172,41 @@ try {
     "theme.json",
   ]);
 
+  for (const zoom of [1, 1.5, 2]) {
+    const composed = await makeOfficial(`composed-${zoom}`, { mutateTheme: theme => { theme.art.zoom = zoom; } });
+    for (const platform of ["macos", "windows"]) {
+      const checked = await validate(composed.source, platform, `composed-${zoom}-${platform}`);
+      const theme = JSON.parse(await fs.readFile(path.join(checked.stage, "theme.json"), "utf8"));
+      assert.equal(theme.art.zoom, zoom, "package keeps authored cover zoom");
+    }
+    assert.equal((await loadMacTheme(composed.source)).theme.art.zoom, zoom);
+    assert.equal((await loadWindowsTheme(composed.source)).theme.art.zoom, zoom);
+  }
+  for (const [index, zoom] of [0.99, 2.01, null, "1.5", true].entries()) {
+    const invalidZoom = await makeOfficial(`invalid-zoom-${index}`, { mutateTheme: theme => { theme.art.zoom = zoom; } });
+    for (const platform of ["macos", "windows"]) await expectRejected(invalidZoom.source, platform, /art.zoom/, `invalid-zoom-${index}-${platform}`);
+    await assert.rejects(loadMacTheme(invalidZoom.source), /art.zoom/);
+    await assert.rejects(loadWindowsTheme(invalidZoom.source), /art.zoom/);
+  }
+
+  const impossibleTimestamp = await makeOfficial("official-impossible-timestamp", {
+    mutateManifest: (manifest) => { manifest.createdAt = "2026-02-30T00:00:00Z"; },
+  });
+  await expectRejected(
+    impossibleTimestamp.source,
+    "macos",
+    /createdAt is not a valid date-time/,
+    "impossible-timestamp",
+  );
+
+  const leapTimestamp = await makeOfficial("official-valid-leap-timestamp", {
+    mutateManifest: (manifest) => {
+      manifest.createdAt = "2024-02-29T23:59:59.123456789+05:30";
+    },
+  });
+  const leapResult = await validate(leapTimestamp.source, "windows", "valid-leap-timestamp");
+  assert.equal(leapResult.output.format, "official");
+
   const legacyOfficial = await makeOfficial("legacy-official-no-css", { css: false });
   await expectRejected(
     legacyOfficial.source,
@@ -390,7 +425,8 @@ try {
       env: { ...process.env, HOME: importHome, LC_ALL: "C", LANG: "C" },
     })).stdout);
     assert.equal(licenseImport.status, "imported");
-    assert.equal(licenseImport.id, "studio.contract-theme-2");
+    assert.equal(licenseImport.id, "studio.contract-theme");
+    assert.equal(licenseImport.replaced, true);
     assert.equal(await fs.readFile(path.join(
       importHome,
       "Library",

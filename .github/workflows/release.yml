@@ -1,6 +1,18 @@
 name: Release
 
+# This workflow deliberately does NOT gate on `workflow_run: [CI]`.  The guard
+# job below decides whether a main push is a real version bump by diffing
+# macos/VERSION against `github.event.before`, and a `workflow_run` payload
+# carries no `before` field.  Chaining CI would therefore disable the gate that
+# AGENTS.md requires against rebuilding or overwriting a Release when the
+# version did not change, and would break the idempotent `workflow_dispatch`
+# retry of a single tag.  The checks CI performs are instead repeated by the
+# `regressions` job below, run against the exact release commit rather than
+# whatever CI last happened to observe.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -19,11 +31,14 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       release_sha: ${{ steps.version.outputs.release_sha }}
       should_release: ${{ steps.version.outputs.should_release }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
       - name: Check out source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: main
+          # Bind every release attempt to the commit that triggered it. A
+          # moving main checkout could otherwise package a later push.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -41,15 +56,16 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          main_sha="$(git rev-parse origin/main)"
+          event_sha="$(git rev-parse HEAD)"
           version="$(tr -d '[:space:]' < macos/VERSION)"
           windows_version="$(tr -d '[:space:]' < windows/VERSION)"
           package_version="$(node -p "JSON.parse(require('fs').readFileSync('macos/package.json', 'utf8')).version")"
           common_version="$(sed -n 's/^SKIN_VERSION=\"\([^\"]*\)\"$/\1/p' macos/scripts/common-macos.sh)"
           macos_injector_version="$(sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p' macos/scripts/injector.mjs)"
           windows_injector_version="$(sed -n 's/^const SKIN_VERSION = \"\([^\"]*\)\";$/\1/p' windows/scripts/injector.mjs)"
+          semver_regex='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
           for value in "$version" "$windows_version" "$package_version" "$common_version" "$macos_injector_version" "$windows_injector_version"; do
-            [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            [[ "$value" =~ $semver_regex ]] || {
               echo "A platform version is not semantic: $value" >&2
               exit 1
             }
@@ -61,10 +77,13 @@ jobs:
             exit 1
           fi
 
+          is_prerelease="false"
+          if [[ "$version" == *-* ]]; then
+            is_prerelease="true"
+          fi
           tag="v$version"
-          release_sha="$main_sha"
+          release_sha="$event_sha"
           should_release="true"
-          version_unchanged="false"
           if [[ "$EVENT_NAME" == "push" ]]; then
             [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] || {
               echo "A main push without a predecessor cannot publish." >&2
@@ -72,17 +91,33 @@ jobs:
             }
             previous_version="$(git show "$BEFORE_SHA:macos/VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
             if [[ "$previous_version" == "$version" ]]; then
-              version_unchanged="true"
+              {
+                echo "version=$version"
+                echo "tag=$tag"
+                echo "release_sha=$release_sha"
+                echo "should_release=false"
+                echo "is_prerelease=$is_prerelease"
+              } >> "$GITHUB_OUTPUT"
+              echo "Main version is unchanged; skipping release."
+              exit 0
             else
-              [[ "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              [[ "$previous_version" =~ $semver_regex ]] || {
                 echo "Previous main version is invalid: $previous_version" >&2
                 exit 1
               }
               CURRENT_VERSION="$version" PREVIOUS_VERSION="$previous_version" node <<'NODE'
-          const current = process.env.CURRENT_VERSION.split(".").map(Number);
-          const previous = process.env.PREVIOUS_VERSION.split(".").map(Number);
-          const comparison = current[0] - previous[0] || current[1] - previous[1] || current[2] - previous[2];
-          if (comparison <= 0) {
+          const rank = { alpha: 0, beta: 1, rc: 2 };
+          const re = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$/;
+          const parse = (v) => {
+            const m = re.exec(v);
+            if (!m) throw new Error(`Invalid semantic version: ${v}`);
+            return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? rank[m[4]] : 3, m[5] !== undefined ? Number(m[5]) : 0];
+          };
+          const cmp = (a, b) => {
+            for (let i = 0; i < 5; i++) if (a[i] !== b[i]) return a[i] - b[i];
+            return 0;
+          };
+          if (cmp(parse(process.env.CURRENT_VERSION), parse(process.env.PREVIOUS_VERSION)) <= 0) {
             console.error("Release version must increase.");
             process.exit(1);
           }
@@ -110,12 +145,22 @@ jobs:
               exit 1
             }
           fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ -n "$tag_sha" ]] || {
+              echo "Manual retries require an existing tag; publish a version bump through main first." >&2
+              exit 1
+            }
+            [[ "$tag_commit" == "$release_sha" ]] || {
+              echo "Existing $tag points at $tag_commit, not $release_sha; retry the tag ref." >&2
+              exit 1
+            }
+          fi
           release_state=""
           if release_json="$(gh release view "$tag" --json isDraft 2>/dev/null)"; then
             release_state="$(jq -r '.isDraft | if . then "draft" else "published" end' <<<"$release_json")"
           fi
           if [[ "$release_state" == "published" ]]; then
-            if [[ "$EVENT_NAME" == "workflow_dispatch" || "$version_unchanged" == "true" ]]; then
+            if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
               [[ -n "$tag_sha" ]] || {
                 echo "Published $tag has no corresponding remote tag." >&2
                 exit 1
@@ -130,26 +175,37 @@ jobs:
             fi
             should_release="false"
           elif [[ -n "$tag_sha" ]]; then
-            if [[ "$version_unchanged" == "true" ]]; then
-              release_sha="$tag_commit"
-              echo "Resuming incomplete $tag from its existing tagged commit."
-            else
-              [[ "$tag_commit" == "$release_sha" ]] || {
-                echo "Existing $tag points at $tag_sha, not $release_sha." >&2
-                exit 1
-              }
-            fi
+            [[ "$tag_commit" == "$release_sha" ]] || {
+              echo "Existing $tag points at $tag_sha, not $release_sha." >&2
+              exit 1
+            }
           elif [[ "$should_release" == "true" ]]; then
-            previous_tag="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1 || true)"
-            if [[ -n "$previous_tag" ]]; then
-              previous_version="${previous_tag#v}"
-              CURRENT_VERSION="$version" PREVIOUS_VERSION="$previous_version" node <<'NODE'
-          const current = process.env.CURRENT_VERSION.split(".").map(Number);
-          const previous = process.env.PREVIOUS_VERSION.split(".").map(Number);
-          const comparison = current[0] - previous[0] || current[1] - previous[1] || current[2] - previous[2];
-          if (comparison <= 0) {
-            console.error("Release version is not newer than the latest tag.");
-            process.exit(1);
+            all_tags="$(git tag --list 'v[0-9]*' || true)"
+            if [[ -n "$all_tags" ]]; then
+              CURRENT_VERSION="$version" ALL_TAGS="$all_tags" node <<'NODE'
+          const rank = { alpha: 0, beta: 1, rc: 2 };
+          const re = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$/;
+          const parse = (v) => {
+            const m = re.exec(v);
+            return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? rank[m[4]] : 3, m[5] !== undefined ? Number(m[5]) : 0] : null;
+          };
+          const cmp = (a, b) => {
+            for (let i = 0; i < 5; i++) if (a[i] !== b[i]) return a[i] - b[i];
+            return 0;
+          };
+          const current = parse(process.env.CURRENT_VERSION);
+          const parsedTags = process.env.ALL_TAGS.split(/\r?\n/)
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .map((t) => parse(t.replace(/^v/, "")))
+            .filter(Boolean);
+          if (parsedTags.length > 0) {
+            parsedTags.sort(cmp);
+            const highest = parsedTags[parsedTags.length - 1];
+            if (cmp(current, highest) <= 0) {
+              console.error("Release version is not newer than the latest tag.");
+              process.exit(1);
+            }
           }
           NODE
             fi
@@ -159,11 +215,115 @@ jobs:
             echo "tag=$tag"
             echo "release_sha=$release_sha"
             echo "should_release=$should_release"
+            echo "is_prerelease=$is_prerelease"
           } >> "$GITHUB_OUTPUT"
+
+  regressions:
+    name: Portable release regressions
+    needs: guard
+    if: needs.guard.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release candidate
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ needs.guard.outputs.release_sha }}
+          persist-credentials: false
+
+      - name: Require version-specific release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          for notes in "docs/releases/v${VERSION}.md" "docs/releases/v${VERSION}-en.md"; do
+            test -s "$notes" || {
+              echo "Missing release notes: $notes (see docs/releases/README.md)." >&2
+              exit 1
+            }
+          done
+
+      - name: Set up Node.js for portable regressions
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Check shell syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            bash -n "$file"
+          done < <(
+            find macos -type f \( -name '*.sh' -o -name '*.command' \) \
+              ! -path '*/release/*' -print
+          )
+
+      - name: Check Node.js syntax on both platforms
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            node --check "$file" >/dev/null
+          done < <(
+            find runtime tools macos windows -type f \( -name '*.mjs' -o -name '*.js' \) -print
+          )
+
+      # macos/tests/run-tests.sh already re-checks the macOS runtime assertions
+      # (legacy identifiers, app.asar mutation, python3/eval), so only the
+      # Windows execution-policy boundary is repeated here: the PowerShell
+      # suites assert it on named files, not across the whole tree.
+      - name: Check Windows execution-policy boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -R -n --include='*.ps1' --include='*.iss' \
+            -F -- '-ExecutionPolicy Bypass' windows/scripts windows/installer >/dev/null; then
+            printf 'Windows runtime or installer code bypasses the PowerShell execution policy.\n' >&2
+            exit 1
+          fi
+
+      - name: Check Windows PowerShell source encoding
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          function visit(directory) {
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const file = path.join(directory, entry.name);
+              if (entry.isDirectory()) visit(file);
+              if (!entry.isFile() || path.extname(file) !== ".ps1") continue;
+              const bytes = fs.readFileSync(file);
+              const hasBom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
+              const content = hasBom ? bytes.subarray(3) : bytes;
+              if (content.some((byte) => byte >= 0x80) && !hasBom) {
+                throw new Error(`${file}: non-ASCII PowerShell 5.1 source requires a UTF-8 BOM`);
+              }
+            }
+          }
+
+          visit("windows");
+          NODE
+
+      # The platform runners execute run-tests.sh / run-tests.ps1, which only
+      # reference a subset of the *.test.mjs suites by name.  These globs are
+      # the only thing that reaches every portable regression, so they must run
+      # against the release commit before its tag exists.
+      - name: Run portable Node.js regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test macos/tests/*.test.mjs
+          node --test windows/tests/*.test.mjs
+          node --test tools/*.test.mjs
+          node macos/scripts/injector.mjs --check-payload >/dev/null
+          node windows/scripts/injector.mjs --check-payload >/dev/null
 
   create-tag:
     name: Create release tag
-    needs: guard
+    needs: [guard, regressions]
     if: needs.guard.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -249,6 +409,7 @@ jobs:
     needs: [guard, create-tag]
     if: needs.guard.outputs.should_release == 'true'
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -260,6 +421,23 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+
+      - name: Set up .NET for native theme management
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test native theme management
+        shell: cmd
+        run: dotnet run --configuration Release --project windows/theme-manager/Tests/DreamSkin.ThemeManager.Tests.csproj
+
+      - name: Test Windows mutex and Recycle Bin integration
+        shell: cmd
+        run: dotnet run --configuration Release --project windows/theme-manager/NativeTests/DreamSkin.ThemeManager.NativeTests.csproj
+
+      - name: Build native theme manager
+        shell: cmd
+        run: node tools/build-theme-manager.mjs
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -275,17 +453,31 @@ jobs:
           if (-not $resolved) { throw 'Inno Setup 6 (ISCC.exe) is not available on the runner.' }
           "ISCC_PATH=$resolved" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Run Windows PowerShell 5.1 regressions
+        shell: pwsh
+        run: |
+          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
+            -File .\windows\tests\run-tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 regressions failed with exit code $LASTEXITCODE." }
+          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
+            -File .\windows\tests\installer-static.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 installer checks failed with exit code $LASTEXITCODE." }
+
+      - name: Run PowerShell 7 regressions
+        shell: pwsh
+        run: |
+          & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
+            -File .\windows\tests\run-tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 7 regressions failed with exit code $LASTEXITCODE." }
+          & pwsh.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
+            -File .\windows\tests\installer-static.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 7 installer checks failed with exit code $LASTEXITCODE." }
+
       - name: Build Setup.exe with pinned Node runtime
         shell: pwsh
         env:
           VERSION: ${{ needs.guard.outputs.version }}
         run: |
-          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
-            -File .\windows\tests\run-tests.ps1
-          if ($LASTEXITCODE -ne 0) { throw "Windows regressions failed with exit code $LASTEXITCODE." }
-          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned `
-            -File .\windows\tests\installer-static.tests.ps1
-          if ($LASTEXITCODE -ne 0) { throw "Installer static checks failed with exit code $LASTEXITCODE." }
           $output = Join-Path $env:RUNNER_TEMP 'codex-dream-skin-release'
           New-Item -ItemType Directory -Path $output -Force | Out-Null
           & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned `
@@ -341,21 +533,21 @@ jobs:
             sha256sum "CodexDreamSkin-v${VERSION}.dmg" \
               "NahidaCodexDreamSkin-Setup-v${VERSION}.exe" > SHA256SUMS.txt
           )
-          cat > release-notes.md <<EOF
-          ## Codex Dream Skin v${VERSION}
+          test -s "docs/releases/v${VERSION}.md"
+          test -s "docs/releases/v${VERSION}-en.md"
+          cat "docs/releases/v${VERSION}-en.md" > release-notes.md
+          cat >> release-notes.md <<EOF
 
-          ### Downloads
+          ## Downloads and installation
 
-          - **macOS:** [CodexDreamSkin-v${VERSION}.dmg](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/CodexDreamSkin-v${VERSION}.dmg)
-          - **Windows:** [NahidaCodexDreamSkin-Setup-v${VERSION}.exe](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/NahidaCodexDreamSkin-Setup-v${VERSION}.exe)
-          - [SHA256SUMS.txt](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/SHA256SUMS.txt)
+          | Platform | Package | Guide |
+          | --- | --- | --- |
+          | macOS · Apple Silicon / Intel | [CodexDreamSkin-v${VERSION}.dmg](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/CodexDreamSkin-v${VERSION}.dmg) | [macOS](https://github.com/nekobyran/easy-dream-skin/blob/v${VERSION}/docs/install-macos.md) |
+          | Windows · x64 | [NahidaCodexDreamSkin-Setup-v${VERSION}.exe](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/NahidaCodexDreamSkin-Setup-v${VERSION}.exe) | [Windows](https://github.com/nekobyran/easy-dream-skin/blob/v${VERSION}/docs/install-windows.md) |
 
-          The packages are currently unsigned. Follow the graphical first-run steps in
-          [macOS installation](https://github.com/nekobyran/easy-dream-skin/blob/v${VERSION}/docs/install-macos.md)
-          or [Windows installation](https://github.com/nekobyran/easy-dream-skin/blob/v${VERSION}/docs/install-windows.md).
-          No terminal trust command is required for ordinary users.
+          Packages are currently unsigned. Follow the platform guide for first-run steps.
 
-          This release was built automatically from ${RELEASE_SHA} after the version bump reached main.
+          [SHA256SUMS.txt](https://github.com/nekobyran/easy-dream-skin/releases/download/v${VERSION}/SHA256SUMS.txt) · [Source commit](https://github.com/nekobyran/easy-dream-skin/commit/${RELEASE_SHA})
           EOF
 
       - name: Stage, verify, and publish release
@@ -364,6 +556,7 @@ jobs:
           VERSION: ${{ needs.guard.outputs.version }}
           TAG: ${{ needs.guard.outputs.tag }}
           RELEASE_SHA: ${{ needs.guard.outputs.release_sha }}
+          IS_PRERELEASE: ${{ needs.guard.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')"
@@ -371,6 +564,10 @@ jobs:
             echo "Release tag $TAG points at $tag_sha, expected $RELEASE_SHA." >&2
             exit 1
           }
+          prerelease_flags=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            prerelease_flags+=(--prerelease)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
             test "$is_draft" = true || {
@@ -382,13 +579,15 @@ jobs:
               dist/NahidaCodexDreamSkin-Setup-v${VERSION}.exe \
               dist/SHA256SUMS.txt
             gh release edit "$TAG" --draft \
-              --title "Codex Dream Skin v${VERSION}" \
+              "${prerelease_flags[@]}" \
+              --title "Easy Dream Skin · Nahida Edition v${VERSION}" \
               --notes-file release-notes.md
           else
             gh release create "$TAG" \
               --verify-tag \
               --draft \
-              --title "Codex Dream Skin v${VERSION}" \
+              "${prerelease_flags[@]}" \
+              --title "Easy Dream Skin · Nahida Edition v${VERSION}" \
               --notes-file release-notes.md \
               dist/CodexDreamSkin-v${VERSION}.dmg \
               dist/NahidaCodexDreamSkin-Setup-v${VERSION}.exe \
@@ -396,11 +595,12 @@ jobs:
           fi
 
           RELEASE_JSON="$(gh release view "$TAG" --json isDraft,isPrerelease,tagName,assets)"
-          RELEASE_JSON="$RELEASE_JSON" VERSION="$VERSION" node <<'NODE'
+          RELEASE_JSON="$RELEASE_JSON" VERSION="$VERSION" IS_PRERELEASE="$IS_PRERELEASE" node <<'NODE'
           const fs = require("node:fs");
           const crypto = require("node:crypto");
           const release = JSON.parse(process.env.RELEASE_JSON);
-          if (!release.isDraft || release.isPrerelease || release.tagName !== "v" + process.env.VERSION) {
+          const expectPrerelease = process.env.IS_PRERELEASE === "true";
+          if (!release.isDraft || release.isPrerelease !== expectPrerelease || release.tagName !== "v" + process.env.VERSION) {
             throw new Error("Draft release metadata is invalid before publication.");
           }
           const expected = [
@@ -419,18 +619,23 @@ jobs:
           }
           NODE
 
-          gh release edit "$TAG" --draft=false --latest
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
+          fi
           final_json="$(gh release view "$TAG" --json isDraft,isPrerelease,tagName,assets)"
-          RELEASE_JSON="$final_json" VERSION="$VERSION" node <<'NODE'
+          RELEASE_JSON="$final_json" VERSION="$VERSION" IS_PRERELEASE="$IS_PRERELEASE" node <<'NODE'
           const release = JSON.parse(process.env.RELEASE_JSON);
+          const expectPrerelease = process.env.IS_PRERELEASE === "true";
           const expected = [
             "CodexDreamSkin-v" + process.env.VERSION + ".dmg",
             "NahidaCodexDreamSkin-Setup-v" + process.env.VERSION + ".exe",
             "SHA256SUMS.txt",
           ];
-          if (release.isDraft || release.isPrerelease || release.tagName !== "v" + process.env.VERSION ||
+          if (release.isDraft || release.isPrerelease !== expectPrerelease || release.tagName !== "v" + process.env.VERSION ||
               release.assets.length !== expected.length || !expected.every((name) => release.assets.some((asset) => asset.name === name && asset.state === "uploaded"))) {
             throw new Error("Published release verification failed.");
           }
-          console.log("Published public release " + release.tagName + " with " + release.assets.length + " verified assets.");
+          console.log(`Published ${expectPrerelease ? "pre-release" : "public release"} ${release.tagName} with ${release.assets.length} verified assets.`);
           NODE

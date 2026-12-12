@@ -64,23 +64,33 @@ if [ -z "$THEME_NAME" ]; then
   base="$(/usr/bin/basename "$IMAGE")"
   THEME_NAME="${base%.*}"
 fi
-[ -n "$THEME_NAME" ] || THEME_NAME="我的主题"
+[ -n "$THEME_NAME" ] || THEME_NAME="$(dreamskin_text default_theme_name)"
 
 theme_id="img-$(/bin/date '+%Y%m%d%H%M%S')-$$"
+lib_dir="$THEMES_ROOT/$theme_id"
+output_dir="$THEME_DIR"
+if [ "$APPLY_NOW" != "true" ]; then
+  output_dir="$lib_dir"
+  /bin/mkdir -p "$output_dir"
+fi
 
 progress() {
   printf '%s\n' "$*" >&2
   notify_user "$*"
 }
 
-progress "Loading image..."
+progress "$(dreamskin_text loading_image)"
 
 # Fast Node for write-theme (avoid full codesign when possible)
 ensure_node_runtime
 
+# Reject decompression bombs before `sips -Z` rasterizes the full source image.
+"$NODE" "$SCRIPT_DIR/check-image-dimensions.mjs" "$IMAGE" \
+  || fail "Image dimensions are invalid or exceed the safe pixel budget (max 16384 px per side / 50 megapixels)."
+
 image_name="background.jpg"
-temporary="$THEME_DIR/.background.$$.tmp.jpg"
-prepared="$THEME_DIR/$image_name"
+temporary="$output_dir/.background.$$.tmp.jpg"
+prepared="$output_dir/$image_name"
 cleanup_temporary() { /bin/rm -f "$temporary"; }
 trap cleanup_temporary EXIT
 
@@ -104,7 +114,7 @@ PREPARED_BYTES="$(/usr/bin/stat -f '%z' "$temporary")"
 
 theme_args=(
   custom
-  --output-dir "$THEME_DIR"
+  --output-dir "$output_dir"
   --image "$image_name"
   --name "$THEME_NAME"
   --tagline "Make something wonderful."
@@ -116,12 +126,13 @@ theme_args=(
 [ -n "$FOCUS_X" ] && theme_args+=(--focus-x "$FOCUS_X")
 [ -n "$FOCUS_Y" ] && theme_args+=(--focus-y "$FOCUS_Y")
 "$NODE" "$SCRIPT_DIR/write-theme.mjs" "${theme_args[@]}" >/dev/null
-/usr/bin/find "$THEME_DIR" -maxdepth 1 -type f -name 'background.*' ! -name "$image_name" -delete
+/usr/bin/find "$output_dir" -maxdepth 1 -type f -name 'background.*' ! -name "$image_name" -delete
 trap - EXIT
 
-lib_dir="$THEMES_ROOT/$theme_id"
-/bin/mkdir -p "$lib_dir"
-/bin/cp -f "$THEME_DIR/$image_name" "$THEME_DIR/theme.json" "$lib_dir/"
+if [ "$APPLY_NOW" = "true" ]; then
+  /bin/mkdir -p "$lib_dir"
+  /bin/cp -f "$THEME_DIR/$image_name" "$THEME_DIR/theme.json" "$lib_dir/"
+fi
 /bin/chmod 600 "$lib_dir/"* 2>/dev/null || true
 
 dest_lib_img="$IMAGES_DIR/$(/usr/bin/basename "$IMAGE")"
@@ -132,7 +143,7 @@ if [ "$src_dir/$(/usr/bin/basename "$IMAGE")" != "$img_dir/$(/usr/bin/basename "
 fi
 
 if [ "$APPLY_NOW" != "true" ]; then
-  progress "Ready: ${THEME_NAME} (not applied)"
+  progress "$(dreamskin_text theme_ready_not_applied): ${THEME_NAME}"
   exit 0
 fi
 
@@ -142,17 +153,17 @@ if [ -f "$STATE_PATH" ]; then
   [ -n "${saved:-}" ] && PORT="$saved"
 fi
 
-progress "Hot reapply..."
+progress "$(dreamskin_text hot_reload)"
 if hot_reapply_theme "$PORT" 8000; then
-  progress "Done: ${THEME_NAME}"
+  progress "$(dreamskin_text skin_applied): ${THEME_NAME}"
   exit 0
 fi
 
-progress "CDP not ready, full start..."
+progress "$(dreamskin_text starting_chatgpt_for_apply)"
 if "$SCRIPT_DIR/start-dream-skin-macos.sh" --port "$PORT" --restart-existing; then
-  progress "Done: ${THEME_NAME}"
+  progress "$(dreamskin_text skin_applied): ${THEME_NAME}"
   exit 0
 fi
 
-alert_user "Image saved but inject failed. Click Apply Skin."
+alert_user "$(dreamskin_text image_saved_apply_failed)"
 exit 1

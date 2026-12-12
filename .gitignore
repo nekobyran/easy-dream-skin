@@ -15,8 +15,13 @@ verification/
 runtime/*
 !runtime/
 !runtime/control-center.js
+!runtime/appearance-presets.json
+!runtime/appearance-editor.js
+!runtime/cdp-json.mjs
+!runtime/image-metadata.mjs
+!runtime/renderer-readiness.mjs
+!runtime/theme-preferences.mjs
 !runtime/dream-skin.css
-!runtime/legacy-nahida-visual.css
 !runtime/nahida-overrides.css
 !runtime/renderer-inject.js
 !runtime/safe-css-policy.json
@@ -26,6 +31,13 @@ runtime/*
 
 # local agent context
 TASK_PROGRESS.md
+.local-evidence/
+.codexmax-project-init.json
 修复记录*.md
 docs/architecture-cdp-and-cross-platform-grok45.md
 docs/unified-skin-runtime-plan.md
+
+# Native Windows theme manager build output
+windows/theme-manager/**/bin/
+windows/theme-manager/**/obj/
+windows/assets/theme-manager/

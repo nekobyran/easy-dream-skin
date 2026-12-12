@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createLocalRuntimeBridge, readLatestCodexUsage } from "../scripts/local-runtime-bridge.mjs";
-import { loadPayload } from "../scripts/injector.mjs";
+import { attachEmergencyPauseBinding, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "dream-skin-local-bridge-"));
 const steamRoot = path.join(root, "Steam");
@@ -184,8 +184,15 @@ try {
 
   const payloadWithoutUsage = await loadPayload(undefined, null, {});
   const payloadWithUsage = await loadPayload(undefined, null, { usage });
+  const oneShotPayload = await loadPayload();
   assert.equal(payloadWithUsage.revision, payloadWithoutUsage.revision,
     "Dynamic usage data must not change the visual verification revision.");
+  assert.equal(payloadWithUsage.revision, oneShotPayload.revision,
+    "A one-shot verifier must agree with the watcher's visual revision.");
+  assert.equal(Object.hasOwn(oneShotPayload.theme, "runtime"), false,
+    "A one-shot injection must leave an existing watcher runtime available to the renderer.");
+  assert.ok(payloadWithUsage.payload.includes(`"runtime":${JSON.stringify({ usage })}`),
+    "The renderer payload must contain the current local usage snapshot.");
   assert.notEqual(payloadWithUsage.payload, payloadWithoutUsage.payload,
     "Dynamic usage data must still reach the renderer payload.");
 
@@ -199,6 +206,33 @@ try {
     /^__CODEX_DREAM_SKIN_PAUSE_[a-f0-9]{32}$/,
     "Every watcher must expose an unguessable per-process pause binding.",
   );
+  const sent = [];
+  let bindingListener;
+  let pauseRequests = 0;
+  const session = {
+    on(method, listener) {
+      assert.equal(method, "Runtime.bindingCalled");
+      bindingListener = listener;
+    },
+    async send(method, params) { sent.push({ method, params }); },
+  };
+  await attachEmergencyPauseBinding(session, bridge.config.control.pauseBinding, () => { pauseRequests += 1; });
+  assert.deepEqual(sent, [{
+    method: "Runtime.addBinding", params: { name: bridge.config.control.pauseBinding },
+  }]);
+  bindingListener({ name: "unrelated" });
+  bindingListener({ name: bridge.config.control.pauseBinding });
+  assert.equal(pauseRequests, 1);
+
+  const pauseDirectory = path.join(root, "pause-state");
+  const pauseFile = path.join(pauseDirectory, "paused");
+  await fs.mkdir(pauseDirectory);
+  await writePauseMarker(pauseFile);
+  await writePauseMarker(pauseFile);
+  assert.equal((await fs.readFile(pauseFile, "utf8")).trim(), "paused");
+  const linkedDirectory = path.join(root, "linked-pause-state");
+  await fs.symlink(pauseDirectory, linkedDirectory, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(writePauseMarker(path.join(linkedDirectory, "other-marker")), /unsafe pause marker directory/);
   const item = bridge.config.wallpaperEngine.catalog.find((entry) => entry.id === projectId);
   assert.ok(item?.playable);
   assert.equal(item.title, "Nahida Test Video");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -8,345 +9,191 @@ const assets = path.resolve(here, "../assets");
 const control = await fs.readFile(path.join(assets, "control-center.js"), "utf8");
 const css = await fs.readFile(path.join(assets, "dream-skin.css"), "utf8");
 const renderer = await fs.readFile(path.join(assets, "renderer-inject.js"), "utf8");
-const runtimeRenderer = await fs.readFile(path.resolve(here, "../../runtime/renderer-inject.js"), "utf8");
 const injector = await fs.readFile(path.resolve(here, "../scripts/injector.mjs"), "utf8");
+const nahida = css.slice(css.indexOf("/* Nahida control bindings"));
+assert.ok(nahida.startsWith("/* Nahida control bindings"));
 
-assert.match(
-  control,
-  /nativeGroup\.setAttribute\("data-dream-native-suggestions", "hidden"\);\s*nativeGroup\.style\?\.setProperty\?\.\("display", "none", "important"\);/,
-  "The control center must hide native home suggestions synchronously, not only tag them for later CSS.",
-);
-assert.match(
-  control,
-  /nativeGroup\.removeAttribute\("data-dream-native-suggestions"\);\s*nativeGroup\.style\?\.removeProperty\?\.\("display"\);/,
-  "Control-center cleanup must restore the native suggestion display property.",
-);
-assert.match(
-  css,
-  /html\.codex-dream-skin \[data-dream-native-suggestions="hidden"\]\s*\{\s*display:\s*none !important;/,
-  "The generated stylesheet must honor the shared native-suggestion hidden attribute.",
-);
-
-assert.match(
-  control,
-  /:host\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?inset:\s*0;[\s\S]*?pointer-events:\s*none;/,
-  "The shadow host must cover the viewport without swallowing native clicks.",
-);
-assert.match(
-  control,
-  /\.launcher,\.usage-meter,\.panel\s*\{\s*pointer-events:\s*auto;/,
-  "Only visible DreamSkin controls may opt back into pointer hit testing.",
-);
-assert.match(
-  control,
-  /\.launcher,\.usage-meter,\.panel,\.panel \*\s*\{[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/,
-  "Controls in Electron's title strip must opt out of the native drag region.",
-);
+// Keep the native app's drag map intact. Only the shadow controls opt in to
+// hit testing and opt out of their containing title-bar drag region.
+assert.match(control, /:host\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?inset:\s*0;[\s\S]*?pointer-events:\s*none;/);
+assert.match(control, /\.launcher,\.usage-meter,\.panel\s*\{\s*pointer-events:\s*auto;/);
+assert.match(control, /\.launcher,\.usage-meter,\.panel,\.panel \*\s*\{[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/);
+assert.match(nahida, /#dream-skin-control-host\s*\{[^}]*z-index:\s*2147483600\s*!important;[^}]*pointer-events:\s*none\s*!important;/);
+assert.doesNotMatch(nahida, /-webkit-app-region\s*:/);
+assert.doesNotMatch(nahida, /:has\(\[role="dialog"\]\)\s+#dream-skin-control-host/);
 assert.match(control, /shadow\.addEventListener\("click",\s*onShadowClick\)/);
-assert.match(
-  control,
-  /button\.classList\.contains\("launcher"\)\)\s*return setPanelOpen\(!panelOpen\)/,
-  "Launcher clicks must toggle the control panel.",
-);
-assert.match(
-  control,
-  /data-action="pause-skin"[\s\S]*?立即取消皮肤/,
-  "The control panel must expose an immediate remove action.",
-);
-assert.match(
-  control,
-  /action === "pause-skin"[\s\S]*?runtime\.control\?\.pauseBinding[\s\S]*?globalThis\[bindingName\]/,
-  "The remove action must use the watcher's CSP-independent CDP binding.",
-);
+assert.match(control, /button\.classList\.contains\("launcher"\)\)\s*return setPanelOpen\(!panelOpen\)/);
+assert.match(control, /data-action="pause-skin"[\s\S]*?立即取消皮肤/);
+assert.match(control, /action === "pause-skin"[\s\S]*?runtime\.control\?\.pauseBinding[\s\S]*?globalThis\[bindingName\]/);
 assert.match(control, /isOpen:\s*\(\)\s*=>\s*panelOpen/);
-assert.match(
-  css,
-  /#dream-skin-control-host\s*\{[\s\S]*?pointer-events:\s*none\s*!important;/,
-  "The early adopted stylesheet must keep the full-screen host click-through.",
-);
-assert.match(
-  css,
-  /#dream-skin-control-host\s*\{[\s\S]*?z-index:\s*2147483600\s*!important;/,
-  "The control host must remain above Codex dialogs and native browser hosts.",
-);
-assert.doesNotMatch(
-  css,
-  /:has\(\[role="dialog"\]\)\s+#dream-skin-control-host/,
-  "Native dialogs must never hide or disable the emergency control host.",
-);
-assert.doesNotMatch(
-  css.match(/#dream-skin-control-host\s*\{[\s\S]*?\}/)?.[0] || "",
-  /-webkit-app-region:\s*no-drag/,
-  "The full-screen DreamSkin host must not cancel the native title-bar drag map.",
-);
-assert.match(
-  css,
-  /\[class~="group\/application-menu-top-bar"\]\s*\{[\s\S]*?-webkit-app-region:\s*drag\s*!important;/,
-  "The native menu strip must remain a window drag region.",
-);
-assert.match(
-  css,
-  /\[class~="group\/application-menu-top-bar"\]\s*:is\([\s\S]*?\)\s*\{[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/,
-  "Interactive title-bar controls must remain clickable no-drag islands.",
-);
-assert.match(
-  css,
-  /#codex-dream-skin-chrome\s*\{[\s\S]*?display:\s*none\s*!important;/,
-  "The accepted legacy visual must keep its synthetic branding chrome hidden.",
-);
-assert.match(
-  css,
-  /data-dream-control-customized="on"/,
-  "Optional control bindings must be gated behind explicit user customization.",
-);
-assert.match(
-  css,
-  /--dream-fill-global:\s*transparent;/,
-  "Control-driven effects must blur the wallpaper without adding a cyan fill.",
-);
-assert.match(
-  css,
-  /html\.codex-dream-skin body\s*\{[\s\S]*?isolation:\s*isolate;[\s\S]*?#dream-skin-media-layer\s*\{[\s\S]*?z-index:\s*-2;[\s\S]*?body > #root\s*\{[\s\S]*?z-index:\s*auto;[\s\S]*?body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;[\s\S]*?dream-browser-layer-active\s*\{[\s\S]*?z-index:\s*1 !important;[\s\S]*?#dream-skin-chrome-glass-layer\s*\{[\s\S]*?z-index:\s*-1;/,
-  "React must cover stale WebView bitmaps while Electron's active host remains above it.",
-);
-assert.match(
-  css,
-  /dream-browser-reflow body > \.dream-browser-layer-host\s*\{[\s\S]*?z-index:\s*-1 !important;/,
-  "A resizing window must temporarily mask the stale native guest bitmap.",
-);
-assert.match(control, /data-dream-control-customized/);
-assert.match(control, /settings\.customized\s*=\s*true/);
-assert.match(control, /data-dream-wallpaper-source/);
-assert.match(control, /settings\.wallpaper\.source === "default"[\s\S]*?return;/);
-assert.match(
-  control,
-  /data-action="wallpaper-default">恢复默认壁纸</,
-  "Wallpaper controls must expose an explicit restore-default action.",
-);
-assert.match(
-  control,
-  /launcher-mark[\s\S]*?runtime\.dreamSkinIconUrl[\s\S]*?<img src=/,
-  "The title launcher must use the packaged DreamSkin icon when Windows provides it.",
-);
-assert.match(
-  control,
-  /\.launcher\s*\{[\s\S]*?border:0;[\s\S]*?box-shadow:none;/,
-  "The DreamSkin launcher must not add a visible outline.",
-);
-assert.match(
-  control,
-  /\.usage-meter\s*\{[\s\S]*?border:0;[\s\S]*?box-shadow:none;/,
-  "The compact usage meter must not add a visible outline.",
-);
-assert.match(
-  control,
-  /data-wallpaper-setting="fit"[\s\S]*?智能适配（推荐）/,
-  "Wallpaper controls must expose smart aspect-ratio fitting.",
-);
-assert.match(
-  control,
-  /mismatch > 1\.18 \? "contain" : "cover"/,
-  "Smart fitting must avoid excessive cropping when media and viewport ratios differ.",
-);
-assert.match(
-  css,
-  /#dream-skin-chrome-glass-layer::before[\s\S]*?#dream-skin-chrome-glass-layer::after[\s\S]*?height:\s*36px[\s\S]*?width:\s*var\(--dream-sidebar-width,[\s\S]*?backdrop-filter:\s*var\(--dream-chrome-glass\)/,
-  "Sidebar and top menu must use adjacent, non-interactive Gaussian rectangles.",
-);
-assert.doesNotMatch(
-  css,
-  /#dream-skin-chrome-glass-layer\s*\{[\s\S]*?(?:clip-path|(?:-webkit-)?mask):/,
-  "The full-window chrome host must not filter through a clip or mask that can leak over the composer.",
-);
-assert.match(
-  css,
-  /aside:not\(\.app-shell-left-panel\)[\s\S]*?:is\(\.dream-glass-surface,\s*\.h-toolbar\)[\s\S]*?backdrop-filter:\s*none\s*!important;/,
-  "The side-task drawer toolbar must reuse the drawer blur instead of painting an opaque nested layer.",
-);
-assert.match(
-  css,
-  /aside\[data-app-shell-focus-area="right-panel"\][\s\S]*?\[class\*="bg-token-main-surface-primary"\][\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?background-image:\s*none\s*!important;/,
-  "The empty right-panel launcher must reveal the Gaussian aside even before a tabpanel exists.",
-);
-assert.match(
-  css,
-  /aside\[data-app-shell-focus-area="right-panel"\]:not\(:has\(\[role="tabpanel"\]\)\)[\s\S]*?button\[class\*="bg-token-bg-fog"\][\s\S]*?background:\s*color-mix\([\s\S]*?backdrop-filter:\s*blur\(calc\(var\(--dream-glass-blur\) - 8px\)\) saturate\(1\.18\)\s*!important;/,
-  "The empty right-panel launcher buttons must be Gaussian glass instead of opaque fog cards.",
-);
-assert.match(
-  css,
-  /:has\(\.xterm\)[\s\S]*?>\s*\.h-toolbar-pane[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?backdrop-filter:\s*none\s*!important;/,
-  "The terminal toolbar must reveal the Gaussian terminal surface below it.",
-);
-assert.match(
-  renderer,
-  /data-dream-skin-inner-glass[\s\S]*?clearNestedPanelGlass[\s\S]*?style\.setProperty\("backdrop-filter",\s*"none",\s*"important"\)/,
-  "Fresh side-task and terminal toolbars must be normalized before paint.",
-);
-assert.match(
-  css,
-  /\.thread-scroll-container[\s\S]*?\.vertical-scroll-fade-mask[\s\S]*?mask-image:\s*none\s*!important;/,
-  "Conversation activity masks must not form a veil above the composer.",
-);
-assert.match(
-  css,
-  /\[data-thread-scroll-footer="true"\][\s\S]*?>\s*\.pointer-events-none\.absolute\.inset-x-0\.bottom-0[\s\S]*?display:\s*none\s*!important;/,
-  "The redundant footer wash must not cover the area above the composer.",
-);
-assert.match(
-  control,
-  /dragOverlaySelector[\s\S]*?data-dream-skin-stale-drag-overlay[\s\S]*?MutationObserver\(onDragOverlayMutations\)/,
-  "Released panel-resize overlays must be detected without scanning every DOM mutation.",
-);
-assert.doesNotMatch(
-  control,
-  /onPrimaryPointerDown[\s\S]{0,500}?removeAttribute\("data-dream-skin-stale-drag-overlay"\)/,
-  "Ordinary pointer-down events must never reactivate a stale full-window overlay.",
-);
-assert.match(
-  control,
-  /isResizeGestureTarget[\s\S]*?\(\?:col\|row\|ew\|ns\)-resize[\s\S]*?if \(!activeResizeGesture\) releaseStaleDragOverlays\(\)/,
-  "Only a real resize handle may keep the native drag-capture overlay interactive.",
-);
-assert.match(
-  css,
-  /cursor-grabbing\[data-dream-skin-stale-drag-overlay="true"\][\s\S]*?pointer-events:\s*none\s*!important;/,
-  "A stale full-window resize overlay must never intercept later clicks.",
-);
-assert.match(
-  control,
-  /fallbackUrl:\s*item\.appPreviewUrl\s*\|\|\s*item\.previewUrl[\s\S]*?addEventListener\("error",\s*\(\)\s*=>\s*mountImage\(source\.fallbackUrl\)/,
-  "Unsupported Wallpaper Engine videos must fall back to their preview image.",
-);
-assert.match(
-  control,
-  /item\?\.usable !== false[\s\S]*?item\?\.playable[\s\S]*?item\?\.usable !== false[\s\S]*?appPreviewUrl/,
-  "Low-quality Wallpaper Engine previews must never become the full-window media source.",
-);
-assert.match(
-  control,
-  /item\.usable === false[\s\S]*?source:\s*"default"[\s\S]*?data-dream-wallpaper-source",\s*"default"/,
-  "A persisted low-quality Wallpaper Engine selection must recover to the theme wallpaper.",
-);
-assert.match(
-  control,
-  /item\.usable === false\s*\?\s*`?\$\{item\.type\}（仅低清预览，已禁用）`?[\s\S]*?"disabled"/,
-  "The Wallpaper Engine picker must identify and disable preview-only low-resolution projects.",
-);
-assert.match(
-  control,
-  /overflow-x:\s*hidden;[\s\S]*?select,input\[type="color"\]\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;/,
-  "Long Wallpaper Engine titles must not create horizontal panel scrolling.",
-);
-assert.match(
-  control,
-  /settings\.wallpaper\s*=\s*\{\s*source:\s*"wallpaper-engine"[\s\S]*?persist\(\);\s*applyRangeSettings\(\);\s*await configureMediaNode\(\)/,
-  "Wallpaper Engine changes must immediately activate their range bindings.",
-);
-assert.match(
-  control,
-  /const defaultSettings = \{[\s\S]*?customized:\s*false,[\s\S]*?global:\s*"gaussian",[\s\S]*?sidebar:\s*"inherit",[\s\S]*?topbar:\s*"inherit",[\s\S]*?composer:\s*"inherit"/,
-  "Opening or resetting the control panel must preserve the accepted legacy visual.",
-);
-assert.match(
-  control,
-  /isLegacyDefaultVisual\(settings\)[\s\S]*?settings\.customized\s*=\s*false/,
-  "Stale preview state must normalize back to the legacy-default visual.",
-);
-assert.match(
-  css,
-  /current Chromium subpixel rendering[\s\S]*?text-shadow:\s*none\s*!important;/,
-  "Legacy theme shadows must not render as a text outline.",
-);
-assert.match(
-  css,
-  /main\.main-surface aside:not\(\.app-shell-left-panel\)[\s\S]*?backdrop-filter:\s*var\(--dream-filter-right\)\s*!important;/,
-  "The current side-task aside must use the default Gaussian glass.",
-);
-assert.match(
-  css,
-  /div\[class\*="bg-token-main-surface-primary"\]:has\(\.xterm\)[\s\S]*?backdrop-filter:\s*var\(--dream-filter-terminal\)\s*!important;/,
-  "The opaque terminal shell must be replaced by Gaussian glass.",
-);
-assert.doesNotMatch(
-  css,
-  /:is\(\[role="dialog"\],\s*\[data-radix-popper-content-wrapper\]\)\s*\{\s*position:\s*relative;/,
-  "DreamSkin must never move native fixed dialogs into normal document flow.",
-);
-assert.match(
-  css,
-  /\[role="dialog"\]\[aria-label\*="预览"\]\s*\{[\s\S]*?position:\s*fixed\s*!important;/,
-  "Image preview lightboxes must retain fixed viewport geometry.",
-);
-assert.match(
-  css,
-  /\.dream-home\s*>\s*div:has\(>\s*\.home-banners:empty\)[\s\S]*?min-height:\s*0\s*!important;/,
-  "An empty native home banner wrapper must not push the new-task title below the viewport.",
-);
-assert.doesNotMatch(
-  control.match(/const glassSelector\s*=\s*\[[\s\S]*?\]\.join\(","\);/)?.[0] || "",
-  /\[role="dialog"\]|\[data-ds-part="dialog"\]/,
-  "Native confirmation dialogs must never receive mouse-follow glass transforms.",
-);
-assert.match(
-  control,
-  /candidate\.closest\?\.\('\[role="dialog"\],\[role="alertdialog"\],\[aria-modal="true"\]'\)[\s\S]*?resetActiveGlass/,
-  "Glass motion must stop for every descendant of a native modal.",
-);
-assert.match(
-  renderer,
-  /candidate\.closest\?\.\('\[role="dialog"\], \[role="alertdialog"\], \[aria-modal="true"\]'\)[\s\S]*?return false/,
-  "Fresh modal descendants must be rejected before the glass class is painted.",
-);
-assert.match(
-  runtimeRenderer,
-  /Electron owns WebView guest geometry and visibility[\s\S]*?clearBrowserSurfaceClasses\(root\)[\s\S]*?syncBrowserLayerHosts\(\)/,
-  "The renderer pass must clear historical classes and reconcile the native host layer.",
-);
-assert.match(
-  runtimeRenderer,
-  /const browserLayerActive = \(webview\) => \{[\s\S]*?style\.visibility === "hidden"[\s\S]*?node = node\.parentElement[\s\S]*?querySelectorAll\("webview"\)[\s\S]*?classList\.contains\(BROWSER_LAYER_ACTIVE_CLASS\) !== active[\s\S]*?classList\.toggle\(BROWSER_LAYER_ACTIVE_CLASS, active\)/,
-  "DreamSkin must layer browser hosts from Electron-owned ancestor state without unchanged class writes.",
-);
-assert.match(
-  runtimeRenderer,
-  /const hasBrowserMutation = records\.some\(browserMutationRelevant\);[\s\S]*?if \(hasBrowserMutation\) syncBrowserLayerHosts\(\);[\s\S]*?if \(onlyBrowserStateMutations\) return;/,
-  "Unrelated shell mutations must not rescan WebViews or feed host class changes back into reconciliation.",
-);
-assert.doesNotMatch(
-  runtimeRenderer,
-  /webview\.(?:style|getBoundingClientRect)|(?:surface|host)\.style\.(?:setProperty|removeProperty)|surface\.classList/,
-  "DreamSkin must not write Electron WebView bounds, visibility, or transforms.",
-);
-assert.match(
-  runtimeRenderer,
-  /attributeFilter:\s*\[[^\]]*"style"[\s\S]*?addEventListener\("resize", onBrowserWindowResize\)/,
-  "Window and native host style changes must trigger bounded browser-layer reconciliation.",
-);
-assert.match(
-  runtimeRenderer,
-  /const BROWSER_SURFACE_CLASSES = \[[\s\S]*?"dream-browser-surface-stale"[\s\S]*?"dream-browser-surface-active"[\s\S]*?\];/,
-  "The cleanup set must include every legacy class that can alter native browser visibility.",
-);
-assert.match(
-  runtimeRenderer,
-  /const clearBrowserSurfaceClasses = \(root, clearLayerHosts = false\) => \{[\s\S]*?classList\.remove\("dream-browser-active"\)[\s\S]*?classList\.remove\(\.\.\.BROWSER_SURFACE_CLASSES\)/,
-  "Historical browser visibility classes must still be removed idempotently.",
-);
-assert.match(
-  runtimeRenderer,
-  /if \(clearLayerHosts\)[\s\S]*?clearBrowserSurfaceClasses\(root, true\)[\s\S]*?clearBrowserSurfaceClasses\(root\);\s*syncBrowserLayerHosts\(\)/,
-  "Layer-host markers must survive normal reconciliation to avoid a MutationObserver feedback loop.",
-);
-assert.match(
-  control,
-  /title="今日 Token"[\s\S]*?<span>今日 Token<\/span>/,
-  "The compact and detailed usage UI must label the aggregate as today's Token total.",
-);
-assert.match(
-  injector,
-  /Date\.now\(\) - lastUsageRefreshAt >= 5000/,
-  "Quota and today's Token total must refresh every five seconds.",
-);
+assert.match(control, /launcher-mark[\s\S]*?runtime\.dreamSkinIconUrl[\s\S]*?<img src=/);
+assert.match(control, /\.launcher\s*\{[\s\S]*?border:0;[\s\S]*?box-shadow:none;/);
+assert.match(control, /\.usage-meter\s*\{[\s\S]*?border:0;[\s\S]*?box-shadow:none;/);
+assert.match(control, /title="今日 Token"[\s\S]*?<span>今日 Token<\/span>/);
+assert.match(injector, /Date\.now\(\) - lastUsageRefreshAt >= 5000/);
+assert.match(control, /usageSnapshot = next;\s*runtime\.usage = next;/);
 
-console.log("PASS: DreamSkin launcher is no-drag, selectively clickable, and keeps the old title visual.");
+// Native suggestions remain in the DOM and retain their original inline style.
+assert.match(control, /currentSuggestions[\s\S]*?setAttribute\("data-dream-native-suggestions", "hidden"\)/);
+assert.match(control, /for \(const nativeGroup of hiddenSuggestions\)[\s\S]*?removeAttribute\("data-dream-native-suggestions"\)/);
+assert.doesNotMatch(control, /nativeGroup\.style\?\.(?:setProperty|removeProperty)/);
+assert.match(nahida, /\[data-dream-native-suggestions="hidden"\]\s*\{\s*display:\s*none !important;/);
+assert.match(nahida, /#codex-dream-capability-grid button:focus-visible\s*\{\s*outline:/);
+assert.match(control, /document\.execCommand\?\.\("insertText", false, prompt\)/);
+assert.match(control, /getOwnPropertyDescriptor\(Object\.getPrototypeOf\(editor\), "value"\)/);
+
+// Wallpaper and Gaussian material do not alter the native WebView geometry.
+assert.match(nahida, /body\s*\{\s*isolation:\s*isolate;\s*\}[\s\S]*?#dream-skin-media-layer\s*\{[^}]*z-index:\s*-2;/);
+assert.match(nahida, /body > #root\s*\{[^}]*z-index:\s*auto;/);
+assert.match(nahida, /body > \[data-dream-browser-host\]\s*\{[^}]*z-index:\s*-1 !important;/);
+assert.match(nahida, /body > \[data-dream-browser-host="active"\]\s*\{[^}]*z-index:\s*1 !important;/);
+assert.match(nahida, /\[data-dream-browser-reflow="true"\] body > \[data-dream-browser-host\]\s*\{[^}]*z-index:\s*-1 !important;/);
+assert.match(control, /style\.visibility === "hidden"[\s\S]*?node = node\.parentElement/);
+assert.match(control, /querySelectorAll\("webview"\)[\s\S]*?hosts\.set\(hostNode,[\s\S]*?browserActive\(webview\)/);
+assert.match(control, /record[s]?\.some\(browserMutationRelevant\)[\s\S]*?syncBrowserHosts\(\)/);
+assert.match(control, /attributeFilter:\s*\["class", "style"\][\s\S]*?addEventListener\("resize", onBrowserResize\)/);
+assert.doesNotMatch(control, /webview\.style\.(?:setProperty|removeProperty)|webview\.getBoundingClientRect|hostNode\.style\.(?:setProperty|removeProperty)/);
+assert.match(renderer, /data-dream-wallpaper-source[\s\S]*?"custom"\s*\?\s*"none"/);
+assert.match(nahida, /data-dream-wallpaper-source="custom"\] body\s*\{\s*background-color:\s*transparent\s*!important;/);
+assert.match(control, /data-action="wallpaper-default">恢复默认壁纸</);
+assert.match(control, /data-wallpaper-setting="fit"[\s\S]*?智能适配（推荐）/);
+assert.match(control, /mismatch > 1\.18 \? "contain" : "cover"/);
+assert.match(control, /fallbackUrl:\s*item\.appPreviewUrl\s*\|\|\s*item\.previewUrl[\s\S]*?addEventListener\("error",\s*\(\)\s*=>\s*mountImage\(source\.fallbackUrl\)/);
+assert.match(control, /item\?\.usable !== false[\s\S]*?item\?\.playable[\s\S]*?item\?\.usable !== false[\s\S]*?appPreviewUrl/);
+assert.match(control, /item\.usable === false[\s\S]*?source:\s*"default"[\s\S]*?data-dream-wallpaper-source",\s*"default"/);
+assert.match(control, /item\.usable === false\s*\?\s*`?\$\{item\.type\}（仅低清预览，已禁用）`?[\s\S]*?"disabled"/);
+assert.match(control, /overflow-x:\s*hidden;[\s\S]*?select,input\[type="color"\]\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;/);
+assert.match(control, /settings\.wallpaper\s*=\s*\{\s*source:\s*"wallpaper-engine"[\s\S]*?persist\(\);\s*applyRangeSettings\(\);\s*await configureMediaNode\(\)/);
+assert.match(control, /const defaultSettings = \{[\s\S]*?customized:\s*false,[\s\S]*?global:\s*"gaussian",[\s\S]*?sidebar:\s*"inherit",[\s\S]*?topbar:\s*"inherit",[\s\S]*?composer:\s*"inherit"/);
+assert.match(control, /isLegacyDefaultVisual\(settings\)[\s\S]*?settings\.customized\s*=\s*false/);
+assert.match(nahida, /#dream-skin-chrome-glass-layer::before[\s\S]*?#dream-skin-chrome-glass-layer::after[\s\S]*?height:\s*36px[\s\S]*?width:\s*var\(--dream-sidebar-width,[\s\S]*?backdrop-filter:\s*var\(--dream-filter-global\)/);
+assert.doesNotMatch(nahida.match(/#dream-skin-chrome-glass-layer\s*\{[^}]*\}/)?.[0] || "", /clip-path|(?:-webkit-)?mask|backdrop-filter/);
+assert.match(nahida, /data-dream-effect-right[\s\S]*?data-app-shell-focus-area="right-panel"[\s\S]*?backdrop-filter:\s*var\(--dream-filter-right\)/);
+assert.match(nahida, /aside\[data-app-shell-focus-area="right-panel"\][\s\S]*?\[class\*="bg-token-main-surface-primary"\][\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?background-image:\s*none\s*!important;/);
+assert.match(nahida, /aside\[data-app-shell-focus-area="right-panel"\] \.h-toolbar\s*\{[^}]*background:\s*transparent\s*!important;[^}]*backdrop-filter:\s*none\s*!important;/);
+assert.match(nahida, /:has\(\.xterm\)\s*\{[^}]*backdrop-filter:\s*var\(--dream-filter-terminal\)/);
+assert.match(nahida, /:has\(\.xterm\) > \.h-toolbar-pane\s*\{[^}]*background-color:\s*transparent\s*!important;[^}]*backdrop-filter:\s*none\s*!important;/);
+assert.match(nahida, /\.thread-scroll-container \.vertical-scroll-fade-mask\s*\{[^}]*mask-image:\s*none\s*!important;/);
+assert.match(nahida, /\[data-thread-scroll-footer="true"\] > \.pointer-events-none\.absolute\.inset-x-0\.bottom-0\s*\{\s*display:\s*none\s*!important;/);
+assert.match(nahida, /data-dream-effect-composer\]:not\(\[data-dream-appearance~="composer-blur"\]\)/);
+assert.match(nahida, /data-dream-effect-overlays\]:not\(\[data-dream-appearance~="menu-blur"\]\)/);
+assert.match(nahida, /data-dream-font-sidebar="custom"/);
+assert.match(nahida, /data-dream-color-sidebar="custom"/);
+assert.doesNotMatch(control.match(/const glassSelector\s*=\s*\[[\s\S]*?\]\.join\(","\);/)?.[0] || "", /\[role="dialog"\]|\[data-ds-part="dialog"\]/);
+assert.match(control, /candidate\.closest\?\.\('\[role="dialog"\],\[role="alertdialog"\],\[aria-modal="true"\]'\)[\s\S]*?resetActiveGlass/);
+assert.match(control, /dragOverlaySelector[\s\S]*?data-dream-skin-stale-drag-overlay[\s\S]*?MutationObserver\(onDragOverlayMutations\)/);
+assert.match(control, /isResizeGestureTarget[\s\S]*?\(\?:col\|row\|ew\|ns\)-resize[\s\S]*?if \(!activeResizeGesture\) releaseStaleDragOverlays\(\)/);
+assert.doesNotMatch(control, /onPrimaryPointerDown[\s\S]{0,500}?removeAttribute\("data-dream-skin-stale-drag-overlay"\)/);
+assert.match(nahida, /cursor-grabbing\[data-dream-skin-stale-drag-overlay="true"\][\s\S]*?pointer-events:\s*none\s*!important;/);
+assert.doesNotMatch(nahida, /\[role="dialog"\][^{]*\{[^}]*position:\s*relative/);
+assert.match(css, /\[data-vscode-context\]\[tabindex="0"\]:focus-visible[\s\S]*?outline:\s*none\s*!important;/);
+
+// Exercise the control center itself, including a route change, a stale guest,
+// window resizing, live quota updates, button action and exact cleanup.
+function style() {
+  const values = new Map();
+  return { setProperty(name, value) { values.set(name, String(value)); },
+    getPropertyValue(name) { return values.get(name) || ""; },
+    removeProperty(name) { values.delete(name); }, [Symbol.iterator]() { return values.keys(); } };
+}
+function node(tag, parent = null) {
+  const attrs = new Map();
+  const item = { tagName: tag.toUpperCase(), nodeType: 1, id: "", parentElement: parent,
+    children: [], style: style(), events: new Map(), textContent: "",
+    get attributes() { return [...attrs].map(([name, value]) => ({ name, value })); },
+    getAttribute(name) { return attrs.get(name) ?? null; },
+    setAttribute(name, value) { attrs.set(name, String(value)); },
+    hasAttribute(name) { return attrs.has(name); }, removeAttribute(name) { attrs.delete(name); },
+    appendChild(child) { child.remove(); child.parentElement = item; item.children.push(child); return child; },
+    prepend(child) { child.remove(); child.parentElement = item; item.children.unshift(child); },
+    after(child) { item.parentElement.appendChild(child); },
+    remove() { if (item.parentElement) item.parentElement.children = item.parentElement.children.filter((child) => child !== item); item.parentElement = null; },
+    replaceChildren(...children) { item.children = []; children.forEach((child) => item.appendChild(child)); },
+    addEventListener(name, callback) { item.events.set(name, callback); },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+    closest() { return null; }, contains(candidate) { return candidate === item; },
+    classList: { add() {}, remove() {}, contains() { return false; } },
+  };
+  return item;
+}
+const root = node("html");
+const body = node("body"); root.appendChild(body);
+const react = node("div"); react.id = "root"; body.appendChild(react);
+const guestHost = node("div"); body.appendChild(guestHost);
+const guest = node("webview"); guest.style.visibility = "visible"; guestHost.appendChild(guest);
+const home = node("main"); react.appendChild(home);
+const hero = node("div"); hero.setAttribute("data-feature", "game-source"); home.appendChild(hero);
+const suggestion = node("div"); suggestion.style.setProperty("display", "grid"); home.appendChild(suggestion);
+const editor = node("div"); editor.focus = () => {}; editor.dispatchEvent = () => true;
+let showHome = true;
+const findId = (current, id) => current.id === id ? current : current.children.map((child) => findId(child, id)).find(Boolean);
+const documentListeners = new Map();
+const document = { documentElement: root, body, hidden: false,
+  getElementById(id) { return findId(root, id) || null; },
+  querySelector(selector) {
+    if (selector === '[data-ds-part="home"]') return showHome ? home : null;
+    if (selector.startsWith('[data-ds-part="composer"] textarea')) return editor;
+    return null;
+  },
+  querySelectorAll(selector) {
+    if (selector === "webview") return [guest];
+    if (selector === "[data-dream-browser-host]") return [react, guestHost].filter((item) => item.hasAttribute("data-dream-browser-host"));
+    return [];
+  },
+  createElement(tag) {
+    const item = node(tag);
+    if (tag === "canvas") item.getContext = () => ({ imageSmoothingEnabled: true });
+    if (tag === "div") {
+      item.querySelector = (selector) => selector.includes("ripples") || selector.includes("leaves") ? document.createElement("canvas") : null;
+      item.attachShadow = () => ({ innerHTML: "", querySelector() { return null; }, addEventListener() {} });
+    }
+    return item;
+  },
+  addEventListener(name, fn) { documentListeners.set(name, fn); },
+  removeEventListener(name) { documentListeners.delete(name); },
+};
+home.querySelector = (selector) => selector === '[data-feature="game-source"]' ? hero : null;
+home.querySelectorAll = (selector) => selector === '[class~="group/home-suggestions"]' ? [suggestion] : [];
+const timers = new Map(); let nextTimer = 0;
+const windowListeners = new Map(); const observers = [];
+const window = { addEventListener(name, fn) { windowListeners.set(name, fn); }, removeEventListener(name) { windowListeners.delete(name); } };
+class Observer { constructor(callback) { this.callback = callback; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } }
+const runtime = { usage: { tokens: { total: 1 } }, control: { pauseBinding: "pause-test" } };
+const context = { document, window, localStorage: { getItem() { return null; }, setItem() {} },
+  MutationObserver: Observer, ResizeObserver: Observer, structuredClone, Blob,
+  URL: { revokeObjectURL() {} }, innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1,
+  performance, console, Node: { ELEMENT_NODE: 1 },
+  setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
+  clearTimeout(id) { timers.delete(id); }, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
+  matchMedia() { return { matches: false }; }, Event: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+};
+vm.runInNewContext(control, context);
+const controller = context.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__({ artUrl: "blob:test", theme: {}, runtime, root });
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(guestHost.getAttribute("data-dream-browser-host"), "active");
+assert.equal(react.getAttribute("data-dream-browser-host"), null);
+assert.equal(suggestion.getAttribute("data-dream-native-suggestions"), "hidden");
+assert.equal(suggestion.style.getPropertyValue("display"), "grid");
+const grid = document.getElementById("codex-dream-capability-grid");
+assert.equal(grid.children.length, 4);
+grid.children[0].events.get("click")();
+assert.match(editor.textContent, /UI/);
+guest.style.visibility = "hidden";
+observers.find((item) => item.callback.toString().includes("browserMutationRelevant")).callback([{ type: "attributes", target: guest }]);
+assert.equal(guestHost.getAttribute("data-dream-browser-host"), "inactive");
+windowListeners.get("resize")();
+assert.equal(root.getAttribute("data-dream-browser-reflow"), "true");
+for (const [id, timer] of [...timers]) if (timer.delay === 180) { timers.delete(id); timer.fn(); }
+assert.equal(root.hasAttribute("data-dream-browser-reflow"), false);
+controller.updateUsage({ tokens: { total: 42 } });
+assert.equal(runtime.usage.tokens.total, 42);
+showHome = false; controller.reconcile();
+assert.equal(suggestion.hasAttribute("data-dream-native-suggestions"), false);
+assert.equal(suggestion.style.getPropertyValue("display"), "grid");
+assert.equal(document.getElementById("codex-dream-capability-grid"), null);
+controller.cleanup();
+assert.equal(guestHost.hasAttribute("data-dream-browser-host"), false);
+assert.equal(guest.style.visibility, "hidden");
+assert.equal(document.getElementById("dream-skin-control-host"), null);
+assert.equal(windowListeners.has("resize"), false);
+console.log("PASS: control center interactions, media layering, lifecycle and native input");

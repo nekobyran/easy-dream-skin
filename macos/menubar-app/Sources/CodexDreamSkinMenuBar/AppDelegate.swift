@@ -3,8 +3,10 @@ import CryptoKit
 import DreamSkinCore
 import ServiceManagement
 import UniformTypeIdentifiers
+import UserNotifications
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
   private enum CommunityRollbackRetention {
     case preserved(URL)
     case retainedInOperationRoot(URL)
@@ -16,29 +18,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  private let fileManager = FileManager.default
+  let fileManager = FileManager.default
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let menu = NSMenu()
-  private var snapshot = StatusSnapshot()
+  var snapshot = StatusSnapshot()
+  private var menuTracking = false
   private var statusRefreshRunning = false
-  private var operationInFlight = false
+  var operationInFlight = false
   private var engineInstallInFlight = false
+  private var pendingEngineUpgradeWhenCodexCloses = false
+  private var themeRecoveryInFlight = false
+  private var libraryWindow: ThemeLibraryWindowController?
+  private var settingsWindow: ClientSettingsWindowController?
+  private var libraryNotice = ""
+  private var librarySelectionID: String?
+  var inWindowAppearanceSession: InWindowAppearanceSession?
+  var appearanceWorkspace: NativeAppearanceWorkspaceSession?
+  var appearanceWorkspaceThemeID: String?
+  private var appearanceTool: AppearanceSettings?
+  private var appearanceToolSession: NativeAppearanceWorkspaceSession?
+  private var appearanceToolThemeID: String?
   private var pendingCommunityVersionID: String?
   private var communityBaselineThemeID = ""
   private var communityStageMessage = ""
   private var refreshTimer: Timer?
+  private var updateCheckTimer: Timer?
+  private var appearanceObserver: NSKeyValueObservation?
+  private var lastObservedDarkMode: Bool?
+  private var availableUpdate: (version: String, releaseURL: String)?
+  private var updateCheckInFlight = false
   private lazy var communityHTTP = BoundedCommunityHTTPClient(
     userAgent: "CodexDreamSkin/\(appVersion)"
   )
   private let requiredEngineRelativePaths = [
     "VERSION",
     "assets/dream-skin.css",
+    "assets/control-center.js",
+    "assets/cdp-json.mjs",
     "assets/portal-hero.png",
     "assets/renderer-inject.js",
+    "assets/renderer-readiness.mjs",
     "assets/safe-css-policy.json",
     "assets/safe-css-validator.mjs",
     "assets/selectors.json",
     "assets/theme-package-validator.mjs",
+    "assets/theme-preferences.mjs",
+    "assets/appearance-presets.json",
     "assets/theme.json",
     "presets/preset-gothic-void-crusade/background.jpg",
     "presets/preset-gothic-void-crusade/theme.json",
@@ -48,14 +73,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     "scripts/common-macos.sh",
     "scripts/customize-theme-macos.sh",
     "scripts/doctor-macos.sh",
+    "scripts/edit-appearance-macos.sh",
     "scripts/extract-theme-zip-macos.sh",
     "scripts/image-metadata.mjs",
     "scripts/import-theme-zip-macos.sh",
     "scripts/injector.mjs",
     "scripts/install-dream-skin-macos.sh",
     "scripts/load-image-theme-macos.sh",
+    "scripts/localization-macos.sh",
     "scripts/pause-dream-skin-macos.sh",
     "scripts/publish-theme-import.mjs",
+    "scripts/recover-theme-imports-macos.sh",
     "scripts/restore-dream-skin-macos.sh",
     "scripts/snapshot-active-theme-macos.sh",
     "scripts/snapshot-theme-zip.mjs",
@@ -76,17 +104,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private var installedEngineURL: URL {
-    homeURL.appendingPathComponent(".codex/codex-dream-skin-studio", isDirectory: true)
+    // Local development apps run their matching bundled engine without replacing
+    // the user's installed engine. Theme and preference paths remain unchanged.
+    if Bundle.main.object(forInfoDictionaryKey: "DreamSkinDevelopmentBuild") as? Bool == true,
+       let bundledEngineURL {
+      return bundledEngineURL
+    }
+    return homeURL.appendingPathComponent(".codex/codex-dream-skin-studio", isDirectory: true)
   }
 
-  private var stateRootURL: URL {
+  var stateRootURL: URL {
     homeURL.appendingPathComponent(
       "Library/Application Support/CodexDreamSkinStudio",
       isDirectory: true
     )
   }
 
-  private var themesURL: URL {
+  var themesURL: URL {
     stateRootURL.appendingPathComponent("themes", isDirectory: true)
   }
 
@@ -94,16 +128,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     stateRootURL.appendingPathComponent("images", isDirectory: true)
   }
 
-  private var bundledEngineURL: URL? {
+  var bundledEngineURL: URL? {
     Bundle.main.resourceURL?.appendingPathComponent("engine", isDirectory: true)
   }
 
-  private var appVersion: String {
+  var appVersion: String {
     Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
   }
 
+  private var selectedLanguage: DreamSkinLanguage {
+    get { DreamSkinLanguage.stored() }
+    set {
+      UserDefaults.standard.set(newValue.rawValue, forKey: DreamSkinLanguage.defaultsKey)
+      configureApplicationMenu()
+    }
+  }
+
+  private var autoSwitchAppearance: Bool {
+    get { UserDefaults.standard.bool(forKey: "DreamSkinAutoSwitchAppearance") }
+    set { UserDefaults.standard.set(newValue, forKey: "DreamSkinAutoSwitchAppearance") }
+  }
+
+  private var autoSwitchLightThemeID: String {
+    get { UserDefaults.standard.string(forKey: "DreamSkinAutoSwitchLightThemeID") ?? "" }
+    set { UserDefaults.standard.set(newValue, forKey: "DreamSkinAutoSwitchLightThemeID") }
+  }
+
+  private var autoSwitchDarkThemeID: String {
+    get { UserDefaults.standard.string(forKey: "DreamSkinAutoSwitchDarkThemeID") ?? "" }
+    set { UserDefaults.standard.set(newValue, forKey: "DreamSkinAutoSwitchDarkThemeID") }
+  }
+
+  private var clientAppearance: String {
+    get {
+      let raw = UserDefaults.standard.string(forKey: "DreamSkinClientAppearance") ?? "system"
+      return ["system", "light", "dark"].contains(raw) ? raw : "system"
+    }
+    set { UserDefaults.standard.set(newValue, forKey: "DreamSkinClientAppearance") }
+  }
+
+  private var autoDownloadUpdates: Bool {
+    get {
+      if UserDefaults.standard.object(forKey: "DreamSkinAutoDownloadUpdates") == nil { return true }
+      return UserDefaults.standard.bool(forKey: "DreamSkinAutoDownloadUpdates")
+    }
+    set { UserDefaults.standard.set(newValue, forKey: "DreamSkinAutoDownloadUpdates") }
+  }
+
+  private lazy var updateManager: BackgroundUpdateManager = {
+    let manager = BackgroundUpdateManager(stateRoot: stateRootURL)
+    manager.onStateChanged = { [weak self] state in
+      guard let self else { return }
+      self.updateClientSettings()
+      self.rebuildMenu()
+      if case .ready(let version, _, _) = state {
+        let readyKey = "lastNotifiedReadyUpdateVersion"
+        if UserDefaults.standard.string(forKey: readyKey) != version {
+          UserDefaults.standard.set(version, forKey: readyKey)
+          self.postUpdateReadyNotification(version: version)
+        }
+      }
+    }
+    return manager
+  }()
+
+  private func applyClientAppearance() {
+    switch clientAppearance {
+    case "light": NSApp.appearance = NSAppearance(named: .aqua)
+    case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+    default: NSApp.appearance = nil
+    }
+  }
+
+  var copy: DreamSkinCopy {
+    DreamSkinCopy(language: selectedLanguage)
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
-    NSApp.setActivationPolicy(.accessory)
+    NSApp.setActivationPolicy(.regular)
+    applyClientAppearance()
+    configureApplicationMenu()
     configureStatusItem()
     ensureUserDirectories()
     cleanupStalePrivateOperationDirectories()
@@ -117,20 +221,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       userInfo: nil,
       repeats: true
     )
+    UNUserNotificationCenter.current().delegate = self
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+      // Silent either way: an update banner is a courtesy, not something worth
+      // nagging a user who declined notifications to re-enable.
+    }
+    updateCheckTimer = Timer.scheduledTimer(
+      withTimeInterval: 24 * 60 * 60,
+      repeats: true
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.performBackgroundUpdateCheck() }
+    }
+    // Fire once shortly after launch instead of waiting a full day for the
+    // first check.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+      self?.performBackgroundUpdateCheck()
+    }
+    lastObservedDarkMode = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+      Task { @MainActor [weak self] in self?.handleSystemAppearanceChange() }
+    }
+    showThemeLibrary()
   }
 
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    showThemeLibrary()
+    return true
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
   func applicationWillTerminate(_ notification: Notification) {
+    appearanceObserver?.invalidate()
+    appearanceToolSession?.end()
+    appearanceWorkspace?.end()
+    inWindowAppearanceSession?.cancel()
     refreshTimer?.invalidate()
+    updateCheckTimer?.invalidate()
     communityHTTP.invalidate()
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard !operationInFlight, !engineInstallInFlight, !snapshot.busy else {
+    if let tool = appearanceTool, tool.isOpen {
+      tool.requestClose { accepted in sender.reply(toApplicationShouldTerminate: accepted) }
+      return .terminateLater
+    }
+    guard !operationInFlight, !engineInstallInFlight, !themeRecoveryInFlight, !snapshot.busy else {
       showError(
-        title: "操作仍在进行",
-        message: "请等待当前下载、导入、应用或恢复完成后再退出，以免留下未完成的主题状态。"
+        title: copy.text(.busyTitle),
+        message: copy.text(.busyMessage)
       )
       return .terminateCancel
+    }
+    if let libraryWindow, libraryWindow.hasUnsavedAppearanceDraft {
+      libraryWindow.confirmApplicationTermination { shouldTerminate in
+        sender.reply(toApplicationShouldTerminate: shouldTerminate)
+      }
+      return .terminateLater
     }
     return .terminateNow
   }
@@ -139,8 +286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard urls.count == 1,
           let versionID = CommunityThemeContract.versionID(from: urls[0]) else {
       showError(
-        title: "一键换肤链接无效",
-        message: "只接受 DreamSkin.cc 生成的主题版本链接；不会打开链接中的任意网址或文件。"
+        title: copy.text(.invalidLinkTitle),
+        message: copy.text(.invalidLinkMessage)
       )
       return
     }
@@ -150,6 +297,163 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuNeedsUpdate(_ menu: NSMenu) {
     rebuildMenu()
     refreshStatus()
+  }
+
+  func menuWillOpen(_ menu: NSMenu) {
+    menuTracking = true
+  }
+
+  func menuDidClose(_ menu: NSMenu) {
+    menuTracking = false
+    DispatchQueue.main.async { [weak self] in self?.rebuildMenu() }
+  }
+
+  private func configureApplicationMenu() {
+    let chinese = copy.resolvedLanguage == .chinese
+    let main = NSMenu()
+
+    let applicationItem = NSMenuItem()
+    let applicationMenu = NSMenu(title: "Dream Skin")
+    let about = NSMenuItem(title: chinese ? "关于 Dream Skin" : "About Dream Skin",
+                           action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    applicationMenu.addItem(about)
+    applicationMenu.addItem(.separator())
+    let settingsItem = NSMenuItem(title: chinese ? "设置…" : "Settings…",
+                                  action: #selector(showClientSettings), keyEquivalent: ",")
+    settingsItem.target = self
+    applicationMenu.addItem(settingsItem)
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(NSMenuItem(title: chinese ? "隐藏 Dream Skin" : "Hide Dream Skin",
+      action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+    applicationMenu.addItem(.separator())
+    let quitItem = NSMenuItem(title: chinese ? "退出 Dream Skin" : "Quit Dream Skin",
+                              action: #selector(quit), keyEquivalent: "q")
+    quitItem.target = self
+    applicationMenu.addItem(quitItem)
+    applicationItem.submenu = applicationMenu
+    main.addItem(applicationItem)
+
+    let fileItem = NSMenuItem()
+    let fileMenu = NSMenu(title: chinese ? "文件" : "File")
+    let importZipMenu = NSMenuItem(title: chinese ? "导入主题包 (.zip)…" : "Import Theme ZIP…",
+                                   action: #selector(chooseThemeArchive), keyEquivalent: "o")
+    importZipMenu.target = self
+    fileMenu.addItem(importZipMenu)
+    let importImgMenu = NSMenuItem(title: chinese ? "从图片新建主题…" : "New Theme from Image…",
+                                   action: #selector(newThemeFromImageSaveOnly), keyEquivalent: "n")
+    importImgMenu.keyEquivalentModifierMask = [.command, .shift]
+    importImgMenu.target = self
+    fileMenu.addItem(importImgMenu)
+    fileMenu.addItem(.separator())
+    let saveAppearanceMenu = NSMenuItem(title: chinese ? "保存外观修改" : "Save Appearance",
+                                        action: #selector(menuSaveAppearance), keyEquivalent: "s")
+    saveAppearanceMenu.target = self
+    fileMenu.addItem(saveAppearanceMenu)
+    fileMenu.addItem(.separator())
+    let exportMenu = NSMenuItem(title: chinese ? "导出所选主题 (.zip)…" : "Export Selected Theme…",
+                                action: #selector(menuExportSelectedTheme), keyEquivalent: "e")
+    exportMenu.keyEquivalentModifierMask = [.command, .shift]
+    exportMenu.target = self
+    fileMenu.addItem(exportMenu)
+    let openFolderMenu = NSMenuItem(title: chinese ? "打开主题文件夹" : "Open Themes Folder",
+                                    action: #selector(openThemesFolder), keyEquivalent: "")
+    openFolderMenu.target = self
+    fileMenu.addItem(openFolderMenu)
+    fileMenu.addItem(.separator())
+    fileMenu.addItem(NSMenuItem(title: chinese ? "关闭窗口" : "Close Window",
+      action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+    fileItem.submenu = fileMenu
+    main.addItem(fileItem)
+
+    let editItem = NSMenuItem()
+    let editMenu = NSMenu(title: chinese ? "编辑" : "Edit")
+    for (english, translated, action, key) in [
+      ("Undo", "撤销", "undo:", "z"), ("Cut", "剪切", "cut:", "x"),
+      ("Copy", "复制", "copy:", "c"), ("Paste", "粘贴", "paste:", "v"),
+      ("Select All", "全选", "selectAll:", "a")
+    ] {
+      editMenu.addItem(NSMenuItem(title: chinese ? translated : english,
+                                  action: Selector(action), keyEquivalent: key))
+    }
+    editItem.submenu = editMenu
+    main.addItem(editItem)
+
+    let themeItem = NSMenuItem()
+    let themeMenu = NSMenu(title: chinese ? "主题" : "Theme")
+    let applyMenu = NSMenuItem(title: chinese ? "应用所选主题" : "Apply Selected Theme",
+                               action: #selector(menuApplySelectedTheme), keyEquivalent: "\r")
+    applyMenu.target = self
+    themeMenu.addItem(applyMenu)
+    let appearanceMenu = NSMenuItem(title: chinese ? "外观与方案" : "Appearance & Profiles",
+                                    action: #selector(menuOpenSelectedAppearance), keyEquivalent: "e")
+    appearanceMenu.target = self
+    themeMenu.addItem(appearanceMenu)
+    let toolMenu = NSMenuItem(title: chinese ? "独立外观工具窗…" : "Appearance Tool Window…",
+                             action: #selector(editAppearance), keyEquivalent: "")
+    toolMenu.target = self
+    themeMenu.addItem(toolMenu)
+    let codexEditMenu = NSMenuItem(title: chinese ? "在 Codex 中点选调试…" : "Edit in Codex…",
+                                   action: #selector(menuEditInCodex), keyEquivalent: "")
+    codexEditMenu.target = self
+    themeMenu.addItem(codexEditMenu)
+    let quickLookMenu = NSMenuItem(title: chinese ? "放大预览壁纸" : "Quick Look Wallpaper",
+                                   action: #selector(triggerLibraryQuickLook), keyEquivalent: "")
+    quickLookMenu.target = self
+    themeMenu.addItem(quickLookMenu)
+    themeMenu.addItem(.separator())
+    let renameMenu = NSMenuItem(title: chinese ? "重命名主题…" : "Rename Theme…",
+                                action: #selector(menuRenameSelectedTheme), keyEquivalent: "")
+    renameMenu.target = self
+    themeMenu.addItem(renameMenu)
+    let revealMenu = NSMenuItem(title: chinese ? "在访达中显示" : "Show in Finder",
+                                action: #selector(menuRevealSelectedTheme), keyEquivalent: "r")
+    revealMenu.keyEquivalentModifierMask = [.command, .shift]
+    revealMenu.target = self
+    themeMenu.addItem(revealMenu)
+    themeMenu.addItem(.separator())
+    let deleteMenu = NSMenuItem(title: chinese ? "移到废纸篓…" : "Move to Trash…",
+                                action: #selector(menuDeleteSelectedTheme), keyEquivalent: "\u{08}")
+    deleteMenu.target = self
+    themeMenu.addItem(deleteMenu)
+    themeItem.submenu = themeMenu
+    main.addItem(themeItem)
+
+    let viewItem = NSMenuItem()
+    let viewMenu = NSMenu(title: chinese ? "显示" : "View")
+    let myThemesMenu = NSMenuItem(title: chinese ? "我的主题" : "My Themes",
+                                  action: #selector(menuShowMyThemes), keyEquivalent: "1")
+    myThemesMenu.target = self
+    viewMenu.addItem(myThemesMenu)
+    viewMenu.addItem(.separator())
+    let galleryMenu = NSMenuItem(title: chinese ? "主题广场 ↗" : "Theme Gallery ↗",
+                                 action: #selector(openThemeGallery), keyEquivalent: "")
+    galleryMenu.target = self
+    viewMenu.addItem(galleryMenu)
+    let studioMenu = NSMenuItem(title: chinese ? "在线 Studio ↗" : "Online Studio ↗",
+                                action: #selector(openOnlineStudio), keyEquivalent: "")
+    studioMenu.target = self
+    viewMenu.addItem(studioMenu)
+    viewMenu.addItem(.separator())
+    let findMenu = NSMenuItem(title: chinese ? "搜索主题…" : "Search Themes…",
+                              action: #selector(focusLibrarySearch), keyEquivalent: "f")
+    findMenu.target = self
+    viewMenu.addItem(findMenu)
+    viewItem.submenu = viewMenu
+    main.addItem(viewItem)
+
+    let windowItem = NSMenuItem()
+    let windowMenu = NSMenu(title: chinese ? "窗口" : "Window")
+    let libraryItem = NSMenuItem(title: chinese ? "主题库" : "Theme Library",
+                                 action: #selector(showThemeLibrary), keyEquivalent: "")
+    libraryItem.target = self
+    windowMenu.addItem(libraryItem)
+    windowMenu.addItem(NSMenuItem(title: chinese ? "最小化" : "Minimize",
+      action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+    windowItem.submenu = windowMenu
+    main.addItem(windowItem)
+
+    NSApp.mainMenu = main
+    NSApp.windowsMenu = windowMenu
   }
 
   private func configureStatusItem() {
@@ -195,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
       } catch {
-        showError(title: "无法准备用户目录", message: error.localizedDescription)
+        showError(title: copy.text(.prepareDirectoryTitle), message: error.localizedDescription)
         break
       }
     }
@@ -239,74 +543,586 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  private func rebuildMenu() {
+  func rebuildMenu() {
+    updateThemeLibrary()
+    updateClientSettings()
+    // Status polling must not replace an NSMenu custom view during slider tracking.
+    guard !menuTracking else { return }
     menu.removeAllItems()
-    addDisabledItem(snapshot.title)
+    addActionItem(copy.resolvedLanguage == .chinese ? "打开主题库…" : "Open Theme Library…",
+                  action: #selector(showThemeLibrary))
+    menu.addItem(.separator())
+    addDisabledItem(copy.statusTitle(session: snapshot.session, operation: snapshot.operation))
     if !snapshot.appliedThemeName.isEmpty && snapshot.session == "active" {
-      addDisabledItem("已应用：\(cleanMenuText(snapshot.appliedThemeName))")
+      addDisabledItem(copy.format(.appliedTheme, cleanMenuText(snapshot.appliedThemeName)))
     }
     if !snapshot.themeName.isEmpty && snapshot.themeName != snapshot.appliedThemeName {
-      addDisabledItem("已选主题：\(cleanMenuText(snapshot.themeName))（待应用）")
+      addDisabledItem(copy.format(.selectedThemePending, cleanMenuText(snapshot.themeName)))
     } else if snapshot.appliedThemeName.isEmpty && !snapshot.themeName.isEmpty {
-      addDisabledItem("已选主题：\(cleanMenuText(snapshot.themeName))")
+      addDisabledItem(copy.format(.selectedTheme, cleanMenuText(snapshot.themeName)))
     }
-    addDisabledItem(snapshot.codexRunning ? "ChatGPT：已打开" : "ChatGPT：未打开")
+    addDisabledItem(copy.text(snapshot.codexRunning ? .codexOpen : .codexClosed))
     if !snapshot.operationMessage.isEmpty {
       addDisabledItem(cleanMenuText(snapshot.operationMessage))
     }
     if !communityStageMessage.isEmpty {
       addDisabledItem(cleanMenuText(communityStageMessage))
     }
-    addDisabledItem("版本：v\(appVersion)")
+    addDisabledItem(copy.format(.version, appVersion))
 
     menu.addItem(.separator())
-    let busy = operationInFlight || engineInstallInFlight || snapshot.busy
-    let needsEngineInstall = engineNeedsInstall()
-    if engineInstallInFlight {
-      addDisabledItem("正在安装引擎…")
-    } else {
+    if let availableUpdate {
       addActionItem(
-        needsEngineInstall ? "安装 / 升级引擎…" : "修复 / 重新安装引擎…",
-        action: #selector(reinstallEngine),
-        enabled: !busy
+        copy.format(.newVersion, availableUpdate.version),
+        action: #selector(openAvailableUpdate)
       )
+      menu.addItem(.separator())
     }
+    let busy = operationInFlight || engineInstallInFlight || themeRecoveryInFlight || snapshot.busy
+    let needsEngineInstall = engineNeedsInstall()
 
     let applyTitle: String
     switch snapshot.session {
-    case "active": applyTitle = "重新应用皮肤"
-    case "stale", "unknown": applyTitle = "修复并应用"
-    default: applyTitle = "应用皮肤"
+    case "active": applyTitle = copy.text(.reapply)
+    case "stale", "unknown": applyTitle = copy.text(.repairApply)
+    default: applyTitle = copy.text(.apply)
     }
     addActionItem(applyTitle, action: #selector(applySkin), enabled: !busy)
     if snapshot.session == "active" || snapshot.session == "applying" {
-      addActionItem("暂停皮肤", action: #selector(pauseSkin), enabled: !busy)
+      addActionItem(copy.text(.pause), action: #selector(pauseSkin), enabled: !busy)
     }
-    addActionItem("打开 ChatGPT", action: #selector(openCodex), enabled: !busy)
-    addActionItem("换一张背景图…", action: #selector(chooseBackgroundImage), enabled: !busy)
-    addActionItem("导入主题 ZIP…", action: #selector(chooseThemeArchive), enabled: !busy)
-    addSavedThemesMenu(enabled: !busy)
-    addActionItem("打开主题文件夹", action: #selector(openThemesFolder))
-    addActionItem("打开图片文件夹", action: #selector(openImagesFolder))
+    addActionItem(copy.text(.openChatGPT), action: #selector(openCodex), enabled: !busy)
 
     menu.addItem(.separator())
-    addActionItem("检查更新…", action: #selector(checkForUpdates), enabled: !operationInFlight)
-    addActionItem("主题库 Gallery", action: #selector(openThemeGallery))
-    addActionItem("在线 Studio", action: #selector(openOnlineStudio))
-    addActionItem("打开 DreamSkin.cc", action: #selector(openDreamSkinWebsite))
-    let loginItem = addActionItem("登录时启动", action: #selector(toggleLoginItem))
+    addThemeMenu(enabled: !busy)
+    addLinksMenu()
+
+    menu.addItem(.separator())
+    addLanguageMenu()
+    let loginItem = addActionItem(copy.text(.loginAtStartup), action: #selector(toggleLoginItem))
     loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-    if !legacyPluginURLs().isEmpty {
-      addActionItem("停用旧 SwiftBar 菜单…", action: #selector(disableLegacySwiftBarFromMenu))
-    }
+    addMaintenanceMenu(enabled: !busy, needsEngineInstall: needsEngineInstall)
 
     menu.addItem(.separator())
-    addActionItem(
-      "恢复原状并卸载…",
-      action: #selector(restoreAndUninstall),
-      enabled: !busy
+    addActionItem(copy.text(.quit), action: #selector(quit), enabled: !busy)
+  }
+
+  @objc private func showThemeLibrary() {
+    if libraryWindow == nil {
+      let controller = ThemeLibraryWindowController(themesRoot: themesURL) { [weak self] action in
+        self?.handleLibraryAction(action)
+      }
+      controller.appearanceHost = self
+      controller.onSettingsAction = { [weak self] action in
+        self?.handleClientSettingsAction(action)
+      }
+      libraryWindow = controller
+    }
+    updateThemeLibrary()
+    libraryWindow?.showWindow(nil)
+    libraryWindow?.window?.makeKeyAndOrderFront(nil)
+    activateForUserInteraction()
+  }
+
+  @objc private func focusLibrarySearch() {
+    showThemeLibrary()
+    libraryWindow?.focusSearch()
+  }
+
+  @objc private func menuShowMyThemes() {
+    showThemeLibrary()
+    libraryWindow?.showMyThemesSection()
+  }
+
+  @objc private func menuShowDiscover() {
+    showThemeLibrary()
+    libraryWindow?.showDiscoverSectionFromMenu()
+  }
+
+  @objc private func menuApplySelectedTheme() {
+    libraryWindow?.applySelectedFromMenu()
+  }
+
+  @objc private func menuOpenSelectedAppearance() {
+    showThemeLibrary()
+    libraryWindow?.openAppearanceForSelectedOrConfigured()
+  }
+
+  @objc private func menuSaveAppearance() {
+    libraryWindow?.saveAppearanceFromMenu()
+  }
+
+  @objc private func menuEditInCodex() {
+    libraryWindow?.openEditInCodexFromMenu()
+  }
+
+  @objc private func menuRenameSelectedTheme() {
+    libraryWindow?.renameSelectedFromMenu()
+  }
+
+  @objc private func menuExportSelectedTheme() {
+    libraryWindow?.exportSelectedFromMenu()
+  }
+
+  @objc private func menuRevealSelectedTheme() {
+    libraryWindow?.revealSelectedFromMenu()
+  }
+
+  @objc private func menuDeleteSelectedTheme() {
+    libraryWindow?.deleteSelectedFromMenu()
+  }
+
+  @objc private func openActiveThemeAppearanceInLibrary() {
+    showThemeLibrary()
+    if let active = activeAppearanceTheme()?.id {
+      libraryWindow?.openAppearanceInWindow(for: active)
+    } else {
+      libraryWindow?.openAppearanceForSelectedOrConfigured()
+    }
+  }
+
+  @objc private func triggerLibraryQuickLook() {
+    libraryWindow?.openQuickLookForSelected()
+  }
+
+  @objc private func newThemeFromImageSaveOnly() {
+    pickBackgroundImage(saveOnly: true)
+  }
+
+  private func updateThemeLibrary() {
+    guard let libraryWindow else { return }
+    libraryWindow.update(themes: savedThemes(), snapshot: snapshot,
+                         busy: operationInFlight || engineInstallInFlight || themeRecoveryInFlight || snapshot.busy,
+                         chinese: copy.resolvedLanguage == .chinese,
+                         notice: communityStageMessage.isEmpty ? libraryNotice : communityStageMessage,
+                         selectID: librarySelectionID)
+    librarySelectionID = nil
+    updateClientSettings()
+  }
+
+  private func handleLibraryAction(_ action: ThemeLibraryWindowController.Action) {
+    switch action {
+    case .openThemesFolder: openThemesFolder(); return
+    case .openGallery: openThemeGallery(); return
+    case .openGalleryPopular:
+      if let url = URL(string: "https://dreamskin.cc/gallery?sort=popular") { NSWorkspace.shared.open(url) }
+      return
+    case .openGalleryRecent:
+      if let url = URL(string: "https://dreamskin.cc/gallery?sort=recent") { NSWorkspace.shared.open(url) }
+      return
+    case .openStudio: openOnlineStudio(); return
+    case .openThemeSource(let url):
+      if let safe = SavedThemeOption.validatedCommunityURL(url.absoluteString) { NSWorkspace.shared.open(safe) }
+      return
+    case .revealInFinder(let id):
+      revealThemeInFinder(id: id); return
+    case .settings: showClientSettings(); return
+    default: break
+    }
+    guard !operationInFlight, !engineInstallInFlight, !themeRecoveryInFlight, !snapshot.busy else { return }
+    libraryNotice = ""
+    switch action {
+    case .apply(let id):
+      libraryWindow?.showMyThemesSection()
+      switchTheme(id: id)
+    case .importZIP: chooseThemeArchive()
+    case .importZIPFile(let url): importThemeArchive(url)
+    case .chooseBackground: pickBackgroundImage(saveOnly: true)
+    case .importImageFile(let url): importBackgroundImage(url, saveOnly: true)
+    case .appearance: editAppearance()
+    case .editInCodex:
+      startUnifiedPartPickingInCodex()
+    case .delete(let id): deleteTheme(id: id)
+    case .rename(let id, let newName): renameTheme(id: id, to: newName)
+    case .exportZIP(let id): exportThemeArchive(id: id, openStudioAfter: false)
+    case .exportAndSubmitToStudio(let id): exportThemeArchive(id: id, openStudioAfter: true)
+    case .pause:
+      libraryWindow?.showMyThemesSection()
+      pauseSkin()
+    case .openCodex: openCodex()
+    case .recoverCurrentTheme: recoverCurrentThemeToLibrary()
+    case .openThemesFolder, .openGallery, .openGalleryPopular, .openGalleryRecent,
+         .openStudio, .openThemeSource, .revealInFinder, .settings: break
+    }
+  }
+
+  @objc private func showClientSettings() {
+    showThemeLibrary()
+    updateClientSettings()
+    libraryWindow?.showSettingsSection()
+  }
+
+  private func updateClientSettings() {
+    let choices = savedThemes().map { ClientSettingsWindowController.ThemeChoice(id: $0.id, name: $0.name) }
+    var dlProgress: Double? = nil
+    var verifying = false
+    var readyVer = ""
+    var updateErr = ""
+    switch updateManager.state {
+    case .idle, .installing: break
+    case .downloading(_, let p): dlProgress = p
+    case .verifying: verifying = true
+    case .ready(let v, _, _): readyVer = v
+    case .failed(_, let msg): updateErr = msg
+    }
+    let state = ClientSettingsWindowController.State(
+      chinese: copy.resolvedLanguage == .chinese,
+      language: selectedLanguage.rawValue,
+      clientAppearance: clientAppearance,
+      loginEnabled: SMAppService.mainApp.status == .enabled,
+      busy: operationInFlight || engineInstallInFlight || themeRecoveryInFlight || snapshot.busy,
+      checkingUpdates: updateCheckInFlight,
+      needsEngineInstall: engineNeedsInstall(),
+      hasLegacyMenu: !legacyPluginURLs().isEmpty,
+      version: appVersion,
+      availableUpdate: availableUpdate?.version ?? "",
+      autoDownloadUpdates: autoDownloadUpdates,
+      updateDownloadProgress: dlProgress,
+      updateVerifying: verifying,
+      readyUpdateVersion: readyVer,
+      updateErrorMessage: updateErr,
+      autoSwitchAppearance: autoSwitchAppearance,
+      lightThemeID: autoSwitchLightThemeID,
+      darkThemeID: autoSwitchDarkThemeID,
+      themes: choices
     )
-    addActionItem("退出", action: #selector(quit), enabled: !busy)
+    settingsWindow?.update(state)
+    libraryWindow?.updateSettings(state)
+  }
+
+  private func handleClientSettingsAction(_ action: ClientSettingsWindowController.Action) {
+    switch action {
+    case .language(let raw):
+      guard let language = DreamSkinLanguage(rawValue: raw) else { return }
+      selectedLanguage = language
+      communityStageMessage = ""
+      refreshStatus()
+      rebuildMenu()
+    case .clientAppearance(let raw):
+      guard ["system", "light", "dark"].contains(raw) else { return }
+      clientAppearance = raw
+      applyClientAppearance()
+      updateClientSettings()
+    case .loginAtStartup: toggleLoginItem(); updateClientSettings()
+    case .toggleAutoDownloadUpdates:
+      autoDownloadUpdates.toggle()
+      updateClientSettings()
+      if autoDownloadUpdates, let pending = availableUpdate?.version {
+        updateManager.prepareUpdateInBackground(rawVersion: pending)
+      }
+    case .installReadyUpdate:
+      installReadyUpdateWithDraftGuard()
+    case .toggleAutoSwitchAppearance:
+      autoSwitchAppearance.toggle()
+      updateClientSettings()
+      if autoSwitchAppearance { handleSystemAppearanceChange(force: true) }
+    case .setLightTheme(let id):
+      autoSwitchLightThemeID = id
+      updateClientSettings()
+      if autoSwitchAppearance { handleSystemAppearanceChange(force: true) }
+    case .setDarkTheme(let id):
+      autoSwitchDarkThemeID = id
+      updateClientSettings()
+      if autoSwitchAppearance { handleSystemAppearanceChange(force: true) }
+    case .openThemes: openThemesFolder()
+    case .openImages: openImagesFolder()
+    case .openWebsite: openDreamSkinWebsite()
+    case .checkUpdates:
+      guard !operationInFlight, !updateCheckInFlight else { return }
+      checkForUpdates()
+    case .installEngine, .restoreUninstall, .disableLegacyMenu:
+      guard !operationInFlight, !engineInstallInFlight, !themeRecoveryInFlight, !snapshot.busy else { return }
+      switch action {
+      case .installEngine: reinstallEngine()
+      case .restoreUninstall: restoreAndUninstall()
+      case .disableLegacyMenu: disableLegacySwiftBarFromMenu()
+      default: break
+      }
+    }
+  }
+
+  private func handleSystemAppearanceChange(force: Bool = false) {
+    let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    if !force && lastObservedDarkMode == isDark { return }
+    lastObservedDarkMode = isDark
+    guard autoSwitchAppearance, !operationInFlight, !engineInstallInFlight,
+          !themeRecoveryInFlight, !snapshot.busy, snapshot.session == "active" else { return }
+    let targetID = isDark ? autoSwitchDarkThemeID : autoSwitchLightThemeID
+    guard !targetID.isEmpty, targetID != snapshot.themeID,
+          appearanceWorkspace == nil,
+          savedThemes().contains(where: { $0.id == targetID }) else { return }
+    switchTheme(id: targetID)
+  }
+
+  private func startUnifiedPartPickingInCodex() {
+    let targetID = snapshot.appliedThemeID.isEmpty ? activeAppearanceTheme()?.id ?? "" : snapshot.appliedThemeID
+    guard !targetID.isEmpty else { return }
+    showThemeLibrary()
+    libraryWindow?.startPartPickingInCodex(for: targetID)
+  }
+
+  private func editAppearanceInCodex() {
+    guard snapshot.isReadyForCommunityApply,
+          let theme = activeAppearanceTheme(), theme.id == snapshot.appliedThemeID,
+          let script = installedScript(named: "edit-appearance-macos.sh") else { return }
+    let chinese = copy.resolvedLanguage == .chinese
+    do {
+      var session = try InMemoryAppearanceEdit(url: transparencyPreferencesURL, themeID: theme.id,
+                                             presets: appearancePresets())
+      var saved = false
+      let editor = InWindowAppearanceSession(script: script, themeID: theme.id, entry: session.initialDraft,
+                                           language: chinese ? "zh" : "en") { [weak self] entry in
+        guard let self, self.activeAppearanceTheme()?.id == theme.id,
+              self.snapshot.isReadyForCommunityApply, self.snapshot.appliedThemeID == theme.id else {
+          throw ThemeTransparencyPreferences.AppearancePreview.Conflict.preferencesChanged
+        }
+        try session.save(entry)
+        saved = true
+      } onFinish: { [weak self] error in
+        guard let self else { return }
+        self.inWindowAppearanceSession = nil
+        self.operationInFlight = false
+        self.libraryNotice = error ?? (saved
+          ? (chinese ? "外观已保存。" : "Appearance saved.")
+          : (chinese ? "已结束窗口内调整。" : "In-window editing ended."))
+        self.refreshStatus()
+        self.rebuildMenu()
+      }
+      operationInFlight = true
+      libraryNotice = chinese ? "正在 Codex 中调整，请在编辑面板保存或取消。"
+        : "Editing in Codex. Save or cancel in the editing panel."
+      inWindowAppearanceSession = editor
+      rebuildMenu()
+      try editor.start()
+      reactivateCodexBeforeTransaction()
+    } catch {
+      inWindowAppearanceSession = nil
+      operationInFlight = false
+      libraryNotice = chinese ? "无法开始窗口内调整。请确认主题已应用后重试。"
+        : "Could not start in-window editing. Apply the theme and try again."
+      rebuildMenu()
+    }
+  }
+
+  private func addThemeMenu(enabled: Bool) {
+    let root = NSMenuItem(title: copy.text(.themeMenu), action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: copy.text(.themeMenu))
+    submenu.autoenablesItems = false
+    addActionItem(copy.text(.changeBackground), action: #selector(chooseBackgroundImage), enabled: enabled, to: submenu)
+    addActionItem(copy.text(.importZip), action: #selector(chooseThemeArchive), enabled: enabled, to: submenu)
+    addSavedThemesMenu(enabled: enabled, to: submenu)
+    addDeleteThemesMenu(enabled: enabled, to: submenu)
+    submenu.addItem(.separator())
+    addActionItem(copy.resolvedLanguage == .chinese ? "外观与方案…" : "Appearance & Profiles…",
+                  action: #selector(openActiveThemeAppearanceInLibrary), enabled: enabled, to: submenu)
+    addActionItem(copy.resolvedLanguage == .chinese ? "独立外观工具窗…" : "Appearance Tool Window…",
+                  action: #selector(editAppearance), enabled: enabled || appearanceTool != nil, to: submenu)
+    submenu.addItem(.separator())
+    addActionItem(copy.text(.openThemes), action: #selector(openThemesFolder), to: submenu)
+    addActionItem(copy.text(.openImages), action: #selector(openImagesFolder), to: submenu)
+    root.submenu = submenu
+    menu.addItem(root)
+  }
+
+  var transparencyPreferencesURL: URL {
+    stateRootURL.appendingPathComponent("theme-preferences.json")
+  }
+
+  func activeAppearanceTheme() -> (id: String, authored: ThemeTransparencyPreferences.Entry)? {
+    let url = stateRootURL.appendingPathComponent("theme/theme.json")
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? handle.close() }
+    guard let data = try? handle.read(upToCount: 1_048_577), data.count <= 1_048_576,
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let id = object["id"] as? String, !id.isEmpty else { return nil }
+    let colors = object["colors"] as? [String: Any]
+    return (id, .init(transparency: Double(authoredThemeTransparency(panel: colors?["panel"] as? String))))
+  }
+
+  func appearancePresets() -> [ThemeTransparencyPreferences.AppearancePreset: ThemeTransparencyPreferences.Entry] {
+    for engine in [bundledEngineURL, installedEngineURL].compactMap({ $0 }) {
+      let url = engine.appendingPathComponent("assets/appearance-presets.json")
+      if let presets = try? ThemeTransparencyPreferences.readAppearancePresets(from: url) { return presets }
+    }
+    return [:]
+  }
+
+  @MainActor
+  @objc private func editAppearance() {
+    if let tool = appearanceTool, tool.isOpen {
+      tool.toolWindow?.makeKeyAndOrderFront(nil)
+      activateForUserInteraction()
+      return
+    }
+    guard !operationInFlight, !engineInstallInFlight, !themeRecoveryInFlight, !snapshot.busy,
+          let theme = activeAppearanceTheme() else { return }
+    // Resolve the existing inline draft before handing the renderer to a second editor.
+    if let libraryWindow, libraryWindow.isEditingAppearance {
+      libraryWindow.leaveAppearanceForToolWindow { [weak self] in self?.editAppearance() }
+      return
+    }
+    let chinese = copy.resolvedLanguage == .chinese
+    let presets = appearancePresets()
+    let initialOfflineReason = appearancePreviewUnavailableReason(for: theme.id, chinese: chinese)
+    let live = initialOfflineReason == nil
+    do {
+      func makeSession() throws -> NativeAppearanceWorkspaceSession {
+        let offlineReason = self.appearancePreviewUnavailableReason(for: theme.id, chinese: chinese)
+        let factory: NativeAppearanceWorkspaceSession.TransportFactory?
+        if offlineReason == nil || self.appearanceEngineUnavailableReason(chinese: chinese) == nil,
+           let script = installedScript(named: "edit-appearance-macos.sh") {
+          factory = { entry, save, finish in
+            InWindowAppearanceSession(script: script, themeID: theme.id, entry: entry,
+              language: chinese ? "zh" : "en", nativeControls: true, onSave: save, onFinish: finish)
+          }
+        } else { factory = nil }
+        return try NativeAppearanceWorkspaceSession(url: transparencyPreferencesURL, themeID: theme.id,
+          presets: presets, validateTarget: { [weak self] in
+            guard let self, self.savedThemes().contains(where: { $0.id == theme.id }) else {
+              throw ThemeTransparencyPreferences.AppearancePreview.Conflict.preferencesChanged
+            }
+          }, makeTransport: factory, livePreviewEnabled: offlineReason == nil && factory != nil)
+      }
+      let session = try makeSession()
+      appearanceToolSession = session
+      appearanceToolThemeID = theme.id
+      let editor = AppearanceSettings(draft: session.initialDraft, authored: theme.authored,
+        presets: presets, profiles: session.initialProfiles, chinese: chinese, preview: { [weak self] entry in
+          guard let self, let session = self.appearanceToolSession else { throw CocoaError(.userCancelled) }
+          do {
+            if session.supportsLivePreview && !session.isPreviewConnected {
+              self.reactivateCodexBeforeTransaction()
+            }
+            try session.preview(entry)
+            self.appearanceTool?.updateConnectionStatus(session.isPreviewConnected ? .live : .offline)
+          } catch {
+            self.appearanceTool?.updateConnectionStatus(.disconnected(chinese
+              ? "预览连接已断开，草稿已保留。" : "Preview disconnected. Your draft is kept."))
+            throw error
+          }
+        }, save: { [weak self] entry, profiles in
+          guard let self, let session = self.appearanceToolSession else { throw CocoaError(.userCancelled) }
+          try session.save(entry, profiles: profiles)
+        })
+      editor.onPreviewAsync = { [weak self] entry, completion in
+        guard let self, let workspace = self.appearanceToolSession else {
+          completion(.failure(CocoaError(.userCancelled))); return
+        }
+        if workspace.supportsLivePreview && !workspace.isPreviewConnected && !workspace.isPreviewPending {
+          self.ensureCodexVisibleForPreview(forceActivate: workspace.previewFailure != nil)
+        }
+        workspace.previewAsync(entry) { [weak self] result in
+          if case .success = result {
+            self?.appearanceTool?.updateConnectionStatus(workspace.isPreviewConnected ? .live : .offline)
+          }
+          completion(result)
+        }
+      }
+      appearanceTool = editor
+      editor.onOpenCodex = { [weak self] in self?.openCodexFromAppearanceTool() }
+      editor.updateOfflineContext(initialOfflineReason,
+                                  canOpenCodex: !snapshot.codexRunning)
+      operationInFlight = true
+      editor.showToolWindow(.init(themeName: snapshot.themeName,
+        connectionStatus: live ? .reconnecting : .offline, onReload: { [weak self] in
+          guard let self else { throw CocoaError(.userCancelled) }
+          let next = try makeSession()
+          self.appearanceToolSession?.end()
+          self.appearanceToolSession = next
+          return .init(draft: next.initialDraft, profiles: next.initialProfiles,
+                       connectionStatus: self.appearancePreviewUnavailableReason(for: theme.id, chinese: chinese) == nil ? .reconnecting : .offline)
+        }, onClose: { [weak self] _ in
+          guard let self else { return }
+          self.appearanceToolSession?.end()
+          self.appearanceToolSession = nil
+          self.appearanceTool = nil
+          self.appearanceToolThemeID = nil
+          self.operationInFlight = false
+          self.refreshStatus()
+          self.rebuildMenu()
+        }))
+      rebuildMenu()
+      activateForUserInteraction()
+    } catch {
+      appearanceToolSession?.end()
+      appearanceToolSession = nil
+      appearanceTool = nil
+      appearanceToolThemeID = nil
+      operationInFlight = false
+      showError(title: chinese ? "无法打开外观工具窗" : "Could not open appearance tool",
+                message: chinese ? "请检查当前主题和本地设置后重试。" : "Check the current theme and local settings, then retry.")
+    }
+  }
+
+  private func addLinksMenu() {
+    let root = NSMenuItem(title: copy.text(.linksMenu), action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: copy.text(.linksMenu))
+    submenu.autoenablesItems = false
+    addActionItem(copy.text(.gallery), action: #selector(openThemeGallery), to: submenu)
+    addActionItem(copy.text(.studio), action: #selector(openOnlineStudio), to: submenu)
+    addActionItem(copy.text(.openSite), action: #selector(openDreamSkinWebsite), to: submenu)
+    root.submenu = submenu
+    menu.addItem(root)
+  }
+
+  private func addMaintenanceMenu(enabled: Bool, needsEngineInstall: Bool) {
+    let root = NSMenuItem(title: copy.text(.maintenanceMenu), action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: copy.text(.maintenanceMenu))
+    submenu.autoenablesItems = false
+    if engineInstallInFlight {
+      addDisabledItem(copy.text(.installingEngine), to: submenu)
+    } else {
+      addActionItem(
+        copy.text(needsEngineInstall ? .installEngine : .repairEngine),
+        action: #selector(reinstallEngine),
+        enabled: enabled,
+        to: submenu
+      )
+    }
+    addActionItem(
+      copy.text(.checkUpdate),
+      action: #selector(checkForUpdates),
+      enabled: !operationInFlight && !updateCheckInFlight,
+      to: submenu
+    )
+    if !legacyPluginURLs().isEmpty {
+      addActionItem(copy.text(.disableSwiftBar), action: #selector(disableLegacySwiftBarFromMenu), to: submenu)
+    }
+    submenu.addItem(.separator())
+    addActionItem(
+      copy.text(.restoreUninstall),
+      action: #selector(restoreAndUninstall),
+      enabled: enabled,
+      to: submenu
+    )
+    root.submenu = submenu
+    menu.addItem(root)
+  }
+
+  private func addLanguageMenu() {
+    let root = NSMenuItem(title: copy.text(.languageMenu), action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: copy.text(.languageMenu))
+    submenu.autoenablesItems = false
+    for language in DreamSkinLanguage.allCases {
+      let item = addActionItem(
+        language.displayName,
+        action: #selector(selectLanguage(_:)),
+        to: submenu
+      )
+      item.representedObject = language.rawValue
+      item.state = language == selectedLanguage ? .on : .off
+    }
+    root.submenu = submenu
+    menu.addItem(root)
+  }
+
+  @objc private func selectLanguage(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String,
+          let language = DreamSkinLanguage(rawValue: raw) else { return }
+    selectedLanguage = language
+    communityStageMessage = ""
+    refreshStatus()
+    rebuildMenu()
   }
 
   @discardableResult
@@ -329,13 +1145,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     (destination ?? menu).addItem(item)
   }
 
-  private func addSavedThemesMenu(enabled: Bool) {
-    let root = NSMenuItem(title: "已保存的主题", action: nil, keyEquivalent: "")
-    let submenu = NSMenu(title: "已保存的主题")
+  private func addSavedThemesMenu(enabled: Bool, to destination: NSMenu? = nil) {
+    let root = NSMenuItem(title: copy.text(.savedThemes), action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: copy.text(.savedThemes))
     submenu.autoenablesItems = false
     let themes = savedThemes()
     if themes.isEmpty {
-      addDisabledItem("还没有保存的主题", to: submenu)
+      addDisabledItem(copy.text(.noSavedThemes), to: submenu)
     } else {
       for theme in themes {
         let item = addActionItem(
@@ -351,10 +1167,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
     }
     root.submenu = submenu
-    menu.addItem(root)
+    (destination ?? menu).addItem(root)
   }
 
-  private func savedThemes() -> [SavedThemeOption] {
+  private func addDeleteThemesMenu(enabled: Bool, to destination: NSMenu) {
+    let chinese = copy.resolvedLanguage == .chinese
+    let title = chinese ? "删除已保存主题…" : "Delete saved theme…"
+    let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    let submenu = NSMenu(title: title)
+    submenu.autoenablesItems = false
+    let themes = savedThemes()
+    if themes.isEmpty {
+      addDisabledItem(copy.text(.noSavedThemes), to: submenu)
+    } else {
+      let activeID = activeAppearanceTheme()?.id ?? snapshot.themeID
+      for theme in themes {
+        let active = theme.id.caseInsensitiveCompare(activeID) == .orderedSame
+          || theme.id.caseInsensitiveCompare(snapshot.themeID) == .orderedSame
+        let suffix = active ? (chinese ? "（使用中）" : " (in use)") : ""
+        let item = addActionItem(theme.name + suffix, action: #selector(deleteSavedTheme(_:)),
+                                 enabled: enabled && !active, to: submenu)
+        item.representedObject = theme.id
+      }
+      submenu.addItem(.separator())
+      addDisabledItem(chinese ? "使用中的主题需先切换" : "Switch away before deleting the active theme", to: submenu)
+    }
+    root.submenu = submenu
+    destination.addItem(root)
+  }
+
+  @objc private func deleteSavedTheme(_ sender: NSMenuItem) {
+    guard let id = sender.representedObject as? String else { return }
+    deleteTheme(id: id)
+  }
+
+  private func deleteTheme(id: String) {
+    guard !operationInFlight, !engineInstallInFlight, !themeRecoveryInFlight, !snapshot.busy,
+          let theme = savedThemes().first(where: { $0.id == id }) else { return }
+    let chinese = copy.resolvedLanguage == .chinese
+    operationInFlight = true
+    rebuildMenu()
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = chinese ? "删除“\(theme.name)”？" : "Delete “\(theme.name)”?"
+    alert.informativeText = chinese
+      ? "将已保存的主题移到废纸篓，可从废纸篓恢复。原始 ZIP 文件和社区发布记录会保留。"
+      : "The saved theme will move to Trash, where you can restore it. The original ZIP and community publication will be kept."
+    alert.addButton(withTitle: chinese ? "取消" : "Cancel")
+    alert.addButton(withTitle: chinese ? "移到废纸篓" : "Move to Trash")
+    alert.buttons[1].hasDestructiveAction = true
+    NSApp.activate(ignoringOtherApps: true)
+    if let window = libraryWindow?.window, window.isVisible {
+      alert.beginSheetModal(for: window) { [weak self] response in
+        self?.finishThemeDeletion(id: id, confirmed: response == .alertSecondButtonReturn, chinese: chinese)
+      }
+    } else {
+      finishThemeDeletion(id: id, confirmed: alert.runModal() == .alertSecondButtonReturn, chinese: chinese)
+    }
+  }
+
+  private func finishThemeDeletion(id: String, confirmed: Bool, chinese: Bool) {
+    defer {
+      operationInFlight = false
+      rebuildMenu()
+    }
+    guard confirmed else { return }
+    do {
+      try SavedThemeDeletion.moveToTrash(id: id, stateRoot: stateRootURL) { url in
+        try fileManager.trashItem(at: url, resultingItemURL: nil)
+      }
+    } catch {
+      let message: String
+      switch error {
+      case SavedThemeDeletionError.activeTheme:
+        message = chinese ? "主题正在使用中，请先切换到其他主题。" : "This theme is in use. Switch to another theme first."
+      case SavedThemeDeletionError.busy:
+        message = chinese ? "另一个主题操作正在进行，请稍后重试。" : "Another theme operation is running. Try again when it finishes."
+      default:
+        message = chinese ? "未能将主题移到废纸篓。请检查主题文件夹和权限后重试。" : "Could not move the theme to Trash. Check the theme folder and its permissions, then try again."
+      }
+      showError(title: chinese ? "无法删除主题" : "Could not delete theme", message: message)
+    }
+  }
+
+  func savedThemes() -> [SavedThemeOption] {
     let entries: [URL]
     do {
       entries = try fileManager.contentsOfDirectory(
@@ -407,7 +1303,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
       }
       let rawName = value["name"] as? String ?? id
-      return SavedThemeOption(id: id, name: cleanMenuText(rawName))
+      let rawAuthor = value["author"] as? String ?? value["authorDisplayName"] as? String
+      let rawVersion = value["version"] as? String
+      let rawSource = value["sourceUrl"] as? String ?? value["promoUrl"] as? String
+      let rawTagline = value["tagline"] as? String
+      return SavedThemeOption(
+        id: id,
+        name: cleanMenuText(rawName),
+        author: SavedThemeOption.validatedDisplayText(rawAuthor, maximum: 60),
+        version: SavedThemeOption.validatedDisplayText(rawVersion, maximum: 32),
+        sourceURL: SavedThemeOption.validatedCommunityURL(rawSource),
+        tagline: SavedThemeOption.validatedDisplayText(rawTagline, maximum: 120)
+      )
     }
     let deduplicated = deduplicatedSavedThemes(options, currentThemeID: snapshot.themeID).sorted {
       $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -441,25 +1348,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return
     }
     statusRefreshRunning = true
-    ScriptRunner.run(script: script, arguments: ["--json"]) { [weak self] result in
+    // Cheap status intentionally reports cdpOk=false; live editing needs the bounded probe.
+    ScriptRunner.run(script: script, arguments: ["--json", "--deep"]) { [weak self] result in
       guard let self else { return }
       self.statusRefreshRunning = false
       if result.succeeded,
          let parsed = StatusSnapshot(jsonData: Data(result.output.utf8)) {
         self.snapshot = parsed
-        self.statusItem.button?.toolTip = "Codex Dream Skin · \(parsed.title)"
+        self.refreshAppearanceToolConnection()
+        self.statusItem.button?.toolTip = "Codex Dream Skin · \(self.copy.statusTitle(session: parsed.session, operation: parsed.operation))"
         self.statusItem.button?.appearsDisabled = parsed.session == "unknown" || parsed.session == "stale"
         self.rebuildMenu()
+        if !parsed.codexRunning,
+           (self.pendingEngineUpgradeWhenCodexCloses || self.engineNeedsInstall()),
+           !self.engineInstallInFlight, !self.operationInFlight, !self.themeRecoveryInFlight, !parsed.busy {
+          self.pendingEngineUpgradeWhenCodexCloses = false
+          self.installBundledEngineIfNeeded(force: false)
+        }
+      }
+    }
+  }
+
+  private func refreshAppearanceToolConnection() {
+    guard let tool = appearanceTool, let workspace = appearanceToolSession,
+          let id = appearanceToolThemeID else { return }
+    let reason = appearancePreviewUnavailableReason(for: id, chinese: copy.resolvedLanguage == .chinese, previewConnected: workspace.isPreviewConnected || workspace.isPreviewPending)
+    workspace.setLivePreviewEnabled(reason == nil)
+    tool.updateOfflineContext(reason, canOpenCodex: !snapshot.codexRunning)
+    if reason != nil { tool.updateConnectionStatus(.offline) }
+    else if let failure = workspace.previewFailure { tool.updateConnectionStatus(.disconnected(failure)) }
+    else if workspace.isPreviewConnected { tool.updateConnectionStatus(.live) }
+    else {
+      tool.updateConnectionStatus(.reconnecting)
+      tool.connectLivePreviewIfNeeded()
+    }
+  }
+
+  private func openCodexFromAppearanceTool() {
+    guard appearanceTool != nil else { return }
+    // Opening Codex is non-destructive and leaves the editor's draft and baseline intact.
+    guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else {
+      showError(title: copy.text(.notFoundTitle), message: copy.text(.notFoundMessage))
+      return
+    }
+    NSWorkspace.shared.openApplication(at: appURL, configuration: .init()) { [weak self] _, error in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if let error { self.showError(title: self.copy.text(.openFailedTitle), message: error.localizedDescription) }
+        self.refreshStatus()
       }
     }
   }
 
   @objc private func applySkin() {
-    runInstalledScript(named: "apply-from-menubar-macos.sh", operation: "应用皮肤")
+    runInstalledScript(named: "apply-from-menubar-macos.sh", operation: copy.text(.apply))
   }
 
   @objc private func pauseSkin() {
-    runInstalledScript(named: "pause-dream-skin-macos.sh", operation: "暂停皮肤")
+    runInstalledScript(named: "pause-dream-skin-macos.sh", operation: copy.text(.pause))
   }
 
   @objc private func reinstallEngine() {
@@ -468,26 +1414,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func chooseBackgroundImage() {
+    pickBackgroundImage(saveOnly: false)
+  }
+
+  private func pickBackgroundImage(saveOnly: Bool) {
     let panel = NSOpenPanel()
-    panel.title = "选择 Dream Skin 背景图"
-    panel.prompt = "选择"
+    panel.title = copy.text(.changeBackground)
+    panel.prompt = copy.resolvedLanguage == .chinese ? "选择" : "Choose"
     panel.canChooseDirectories = false
     panel.canChooseFiles = true
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .tiff]
     activateForUserInteraction()
     guard panel.runModal() == .OK, let imageURL = panel.url else { return }
+    importBackgroundImage(imageURL, saveOnly: saveOnly)
+  }
+
+  private func importBackgroundImage(_ imageURL: URL, saveOnly: Bool) {
+    let previousIDs = Set(savedThemes().map(\.id))
     runInstalledScript(
       named: "load-image-theme-macos.sh",
-      arguments: ["--file", imageURL.path],
-      operation: "更换背景图"
-    )
+      arguments: ["--file", imageURL.path] + (saveOnly ? ["--no-apply"] : []),
+      operation: copy.text(.changeBackground).replacingOccurrences(of: "…", with: "")
+    ) { [weak self] in
+      guard let self, saveOnly else { return }
+      self.librarySelectionID = self.savedThemes().first { !previousIDs.contains($0.id) }?.id
+      self.libraryNotice = self.copy.resolvedLanguage == .chinese
+        ? "主题已保存。点击“应用主题”后才会更改 Codex。"
+        : "Theme saved. Apply it when you are ready to change Codex."
+    }
+  }
+
+  private func revealThemeInFinder(id: String) {
+    guard id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"#, options: .regularExpression) != nil else { return }
+    let candidate = themesURL.appendingPathComponent(id, isDirectory: true)
+    guard candidate.resolvingSymlinksInPath().deletingLastPathComponent() == themesURL.resolvingSymlinksInPath(),
+          fileManager.fileExists(atPath: candidate.path) else { return }
+    NSWorkspace.shared.activateFileViewerSelecting([candidate])
+  }
+
+  private func recoverCurrentThemeToLibrary() {
+    let chinese = copy.resolvedLanguage == .chinese
+    do {
+      let recoveredID = try SavedThemeOperations.recoverCurrentTheme(stateRoot: stateRootURL)
+      librarySelectionID = recoveredID
+      libraryNotice = chinese
+        ? "已将当前主题保存到主题库，当前应用保持不变。"
+        : "Saved the current theme to your library. The active theme remains unchanged."
+      refreshStatus()
+      rebuildMenu()
+      updateThemeLibrary()
+    } catch let error as SavedThemeOperationError {
+      let message: String
+      switch error {
+      case .busy:
+        message = chinese
+          ? "另一项主题操作正在进行，请稍后重试保存当前主题。"
+          : "Another theme operation is in progress. Try saving the current theme again shortly."
+      case .missingArtwork:
+        message = chinese
+          ? "当前主题缺少可读壁纸或图片无法解码，请检查本地 theme/ 目录后重试。"
+          : "The active theme is missing a readable wallpaper image. Check the local theme/ folder and retry."
+      case .invalidTheme, .invalidName, .exportFailed:
+        message = chinese
+          ? "无法保存当前主题到主题库（可能存在同名条目、符号链接或无效配置）。当前应用保持不变，可检查后重试。"
+          : "Could not save the active theme into your library (it may already exist, contain symlinks, or have an invalid config). Your active setup was not changed."
+      }
+      libraryNotice = message
+      updateThemeLibrary()
+      showError(
+        title: chinese ? "无法保存当前主题到主题库" : "Could not save current theme to library",
+        message: message
+      )
+    } catch {
+      let message = chinese
+        ? "保存当前主题到主题库失败，当前应用保持不变，可稍后重试。"
+        : "Could not save the active theme to your library. Your active setup was not changed; try again."
+      libraryNotice = message
+      updateThemeLibrary()
+      showError(
+        title: chinese ? "无法保存当前主题到主题库" : "Could not save current theme to library",
+        message: message
+      )
+    }
+  }
+
+  private func renameTheme(id: String, to newName: String) {
+    let chinese = copy.resolvedLanguage == .chinese
+    do {
+      try SavedThemeOperations.rename(id: id, to: newName, stateRoot: stateRootURL)
+      librarySelectionID = id
+      libraryNotice = chinese ? "主题已重命名为「\(newName)」。" : "Renamed theme to “\(newName)”."
+      refreshStatus()
+      rebuildMenu()
+    } catch {
+      showError(title: chinese ? "无法重命名主题" : "Could not rename theme",
+                message: chinese ? "请检查主题目录与名称后重试。" : "Check the theme directory and name, then try again.")
+    }
+  }
+
+  private func exportThemeArchive(id: String, openStudioAfter: Bool) {
+    let chinese = copy.resolvedLanguage == .chinese
+    let themeName = savedThemes().first(where: { $0.id == id })?.name ?? id
+    let panel = NSSavePanel()
+    panel.title = chinese ? "导出主题包 (.zip)" : "Export Theme ZIP"
+    panel.nameFieldStringValue = "\(id).zip"
+    panel.allowedContentTypes = [.zip]
+    panel.canCreateDirectories = true
+    activateForUserInteraction()
+    guard panel.runModal() == .OK, let destination = panel.url else { return }
+    let entry = (try? ThemeTransparencyPreferences.read(from: transparencyPreferencesURL))?.themes[id]
+    do {
+      try SavedThemeOperations.exportZIP(id: id, themesRoot: themesURL, destination: destination, appearanceEntry: entry)
+      libraryNotice = chinese
+        ? "已导出「\(themeName)」为合规主题包：\(destination.lastPathComponent)"
+        : "Exported “\(themeName)” as \(destination.lastPathComponent)."
+      rebuildMenu()
+      NSWorkspace.shared.activateFileViewerSelecting([destination])
+      if openStudioAfter { openOnlineStudio() }
+    } catch {
+      showError(title: chinese ? "无法导出主题包" : "Could not export theme ZIP",
+                message: chinese ? "请确认该主题包含有效壁纸和配置后重试。" : "Make sure this theme has a valid wallpaper and configuration, then try again.")
+    }
   }
 
   @objc private func chooseThemeArchive() {
     let panel = NSOpenPanel()
-    panel.title = "选择 Dream Skin 主题 ZIP"
-    panel.prompt = "导入"
+    panel.title = copy.text(.importZip)
+    panel.prompt = copy.resolvedLanguage == .chinese ? "导入" : "Import"
     panel.canChooseDirectories = false
     panel.canChooseFiles = true
     panel.allowsMultipleSelection = false
@@ -499,7 +1553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   private func beginCommunityThemeApply(versionID: String) {
     guard !operationInFlight, !snapshot.busy else {
-      showError(title: "暂时无法换肤", message: "Dream Skin 正在执行其他操作，请稍后再点一次。")
+      showError(title: copy.text(.cannotApplyTitle), message: copy.text(.cannotApplyMessage))
       return
     }
     if engineInstallInFlight {
@@ -512,16 +1566,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return
     }
     guard let metadataURL = CommunityThemeContract.metadataURL(for: versionID) else {
-      showError(title: "一键换肤链接无效", message: "主题版本标识不符合安全规则。")
+      showError(title: copy.text(.invalidLinkTitle), message: copy.text(.invalidThemeMessage))
       return
     }
     guard let statusScript = installedScript(named: "status-dream-skin-macos.sh") else {
-      showError(title: "引擎尚未安装", message: "请先选择“安装 / 升级引擎”，再使用一键换肤。")
+      showError(title: copy.text(.missingEngineTitle), message: copy.text(.missingEngineCommunityMessage))
       return
     }
 
     operationInFlight = true
-    updateCommunityStage("正在确认当前皮肤可安全回滚…")
+    updateCommunityStage(copy.resolvedLanguage == .chinese
+      ? "正在确认当前皮肤可安全回滚…"
+      : "Checking that the current skin can be safely restored…")
     ScriptRunner.run(script: statusScript, arguments: ["--json", "--deep"]) { [weak self] result in
       guard let self else { return }
       guard result.succeeded,
@@ -529,8 +1585,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             current.isReadyForCommunityApply else {
         self.finishThemeOperation()
         self.showError(
-          title: "当前皮肤还不能安全换肤",
-          message: "请先从菜单栏应用当前皮肤，确认状态为 Skin ON 且没有“待应用”主题，再回到网页重试。这样失败时才能恢复并验证点击前真正显示的主题。"
+          title: self.copy.text(.baselineTitle),
+          message: self.copy.text(.baselineMessage)
         )
         return
       }
@@ -540,7 +1596,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private func fetchCommunityThemeMetadata(versionID: String, metadataURL: URL) {
-    updateCommunityStage("正在读取已审核主题信息…")
+    updateCommunityStage(copy.resolvedLanguage == .chinese
+      ? "正在读取已审核主题信息…"
+      : "Loading approved theme metadata…")
     communityHTTP.get(
       metadataURL,
       accept: "application/json",
@@ -553,8 +1611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               !payload.body.isEmpty else {
           self.finishThemeOperation()
           self.showError(
-            title: "无法读取主题信息",
-            message: "DreamSkin.cc 没有返回可验证的已审核主题，请稍后重试。"
+            title: self.copy.text(.readThemeTitle),
+            message: self.copy.text(.readThemeMessage)
           )
           return
         }
@@ -565,7 +1623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
           self.finishThemeOperation()
           self.showError(
-            title: "主题信息未通过校验",
+            title: self.copy.text(.validationTitle),
             message: error.localizedDescription
           )
         }
@@ -574,21 +1632,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private func confirmCommunityThemeApply(_ metadata: CommunityThemeMetadata) {
-    updateCommunityStage("等待确认：\(cleanMenuText(metadata.name))")
+    updateCommunityStage(copy.resolvedLanguage == .chinese
+      ? "等待确认：\(cleanMenuText(metadata.name))"
+      : "Waiting for confirmation: \(cleanMenuText(metadata.name))")
     let size = ByteCountFormatter.string(fromByteCount: metadata.packageBytes, countStyle: .file)
     let alert = NSAlert()
-    alert.messageText = "从 DreamSkin.cc 应用“\(cleanMenuText(metadata.name))”？"
-    alert.informativeText = """
-    作者：\(cleanMenuText(metadata.authorDisplayName))
-    版本：\(metadata.version) · \(size)
-    SHA-256：\(metadata.packageSha256)
+    let name = cleanMenuText(metadata.name)
+    let author = cleanMenuText(metadata.authorDisplayName)
+    if copy.resolvedLanguage == .chinese {
+      alert.messageText = "从 DreamSkin.cc 应用“\(name)”？"
+      alert.informativeText = """
+      作者：\(author)
+      版本：\(metadata.version) · \(size)
+      SHA-256：\(metadata.packageSha256)
 
-    客户端会从固定官方 API 下载，核对完整哈希，并重新执行 ZIP、清单与 Safe CSS 校验。导入和应用前不会运行主题中的任意命令。
+      客户端会从固定官方 API 下载，核对完整哈希，并重新执行 ZIP、清单与 Safe CSS 校验。导入和应用前不会运行主题中的任意命令。
 
-    如果 ChatGPT 当前没有安全调试连接，应用时会重启 ChatGPT；请先保存未发送的输入。
-    """
-    alert.addButton(withTitle: "下载并应用")
-    alert.addButton(withTitle: "取消")
+      如果 ChatGPT 当前没有安全调试连接，应用时会重启 ChatGPT；请先保存未发送的输入。
+      """
+    } else {
+      alert.messageText = "Apply “\(name)” from DreamSkin.cc?"
+      alert.informativeText = """
+      Author: \(author)
+      Version: \(metadata.version) · \(size)
+      SHA-256: \(metadata.packageSha256)
+
+      The client downloads from the fixed official API, verifies the full hash, and reruns the ZIP, manifest, and Safe CSS checks. It does not execute commands from the theme before importing or applying it.
+
+      ChatGPT may restart if no safe debug connection is active. Save any unsent input first.
+      """
+    }
+    alert.addButton(withTitle: copy.resolvedLanguage == .chinese ? "下载并应用" : "Download and apply")
+    alert.addButton(withTitle: copy.resolvedLanguage == .chinese ? "取消" : "Cancel")
     activateForUserInteraction()
     guard alert.runModal() == .alertFirstButtonReturn else {
       finishThemeOperation()
@@ -600,10 +1675,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func downloadCommunityTheme(_ metadata: CommunityThemeMetadata) {
     guard let downloadURL = CommunityThemeContract.downloadURL(for: metadata.id) else {
       finishThemeOperation()
-      showError(title: "无法下载主题", message: "主题下载地址无法由版本标识安全构造。")
+      showError(title: copy.text(.downloadThemeTitle), message: copy.text(.downloadThemeMessage))
       return
     }
-    updateCommunityStage("正在下载主题包…")
+    updateCommunityStage(copy.resolvedLanguage == .chinese ? "正在下载主题包…" : "Downloading theme package…")
     communityHTTP.get(
       downloadURL,
       accept: "application/zip",
@@ -644,7 +1719,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           throw CommunityThemeContractError.invalidPackageIdentity
         }
         DispatchQueue.main.async {
-          self.updateCommunityStage("下载完成，正在执行严格导入校验…")
+          self.updateCommunityStage(self.copy.resolvedLanguage == .chinese
+            ? "下载完成，正在执行严格导入校验…"
+            : "Download complete; running strict import validation…")
           self.performThemeImport(
             archiveURL,
             cleanupRoot: root,
@@ -659,8 +1736,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.async {
           self.finishThemeOperation()
           self.showError(
-            title: "主题包未通过下载校验",
-            message: "下载已丢弃，没有导入或应用任何内容。\n\n\(error.localizedDescription)"
+            title: self.copy.text(.downloadValidationTitle),
+            message: self.copy.format(.downloadValidationMessage, error.localizedDescription)
           )
         }
       }
@@ -701,7 +1778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   ) {
     guard let script = installedScript(named: "import-theme-zip-macos.sh") else {
       finishThemeOperation(cleanupRoot: cleanupRoot)
-      showError(title: "引擎尚未安装", message: "请先选择“安装 / 升级引擎”，再导入主题。")
+      showError(title: copy.text(.missingEngineTitle), message: copy.text(.missingEngineImportMessage))
       return
     }
     var importArguments = ["--file", archiveURL.path]
@@ -722,8 +1799,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let rawID = value["id"] as? String else {
         self.finishThemeOperation(cleanupRoot: cleanupRoot)
         self.showError(
-          title: "导入主题失败",
-          message: self.conciseOutput(result.output, fallback: "主题 ZIP 未通过安全或内容校验。")
+          title: self.copy.text(.importFailedTitle),
+          message: self.conciseOutput(result.output, fallback: self.copy.text(.invalidZipMessage))
         )
         return
       }
@@ -731,6 +1808,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let id = self.cleanMenuText(rawID)
       let safeCssStatus = value["safeCssStatus"] as? String ?? "none"
       let signatureIgnored = value["signatureIgnored"] as? Bool ?? false
+      let cleanupWarning = !(value["cleanupWarning"] as? String ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       if applyAfterImport {
         guard (status == "imported" || status == "duplicate"),
               safeCssStatus == "validated",
@@ -741,8 +1820,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               ) != nil else {
           self.finishThemeOperation(cleanupRoot: cleanupRoot)
           self.showError(
-            title: "主题已下载，但没有应用",
-            message: "主题包没有完成严格 ZIP 与 Safe CSS 导入校验。"
+            title: self.copy.text(.downloadedNotAppliedTitle),
+            message: self.copy.text(.downloadedNotAppliedMessage)
           )
           return
         }
@@ -751,42 +1830,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           name: name,
           expectedContentFingerprint: contentFingerprint,
           cleanupRoot: cleanupRoot,
-          metadata: communityMetadata
+          metadata: communityMetadata,
+          cleanupWarning: cleanupWarning
         )
         return
       }
       if status == "duplicate" {
-        var details = "“\(name)”与已保存主题完全相同，没有重复写入。"
+        var details = self.copy.format(.duplicateBase, name)
         if safeCssStatus == "validated" {
-          details += "\n包内 theme.css 已通过本机 Safe CSS 校验，切换到该主题时会一并生效。"
+          details += self.copy.text(.duplicateCSS)
         }
         if signatureIgnored {
-          details += "\n包内 manifest.sig 是预留文件，当前版本已忽略。"
+          details += self.copy.text(.signatureIgnored)
         }
+        self.librarySelectionID = id
+        self.libraryNotice = details
         self.finishThemeOperation(cleanupRoot: cleanupRoot)
-        self.showInfo(
-          title: "主题已经存在",
-          message: details
-        )
+        if self.libraryWindow?.window?.isVisible != true {
+          self.showInfo(title: self.copy.text(.duplicateTitle), message: details)
+        }
         return
       }
       let renamed = value["renamed"] as? Bool ?? false
+      let replaced = value["replaced"] as? Bool ?? false
       let nameCollision = value["nameCollision"] as? Bool ?? false
-      var details = "已把“\(name)”加入“已保存的主题”，当前正在使用的主题没有改变。"
+      var details = replaced
+        ? self.copy.format(.importedUpdated, name)
+        : self.copy.format(.importedAdded, name)
       if renamed {
-        details += "\n为避免覆盖同 ID 主题，已使用新标识：\(id)。"
+        details += self.copy.format(.renamed, id)
       }
       if nameCollision {
-        details += "\n主题库中已有同名主题，可在菜单中按需要选择。"
+        details += self.copy.text(.nameCollision)
       }
       if safeCssStatus == "validated" {
-        details += "\ntheme.css 已通过本机 Safe CSS 校验，切换到该主题时会一并生效。"
+        details += self.copy.text(.cssValidated)
       }
       if signatureIgnored {
-        details += "\n包内 manifest.sig 是预留文件，当前版本已忽略。"
+        details += self.copy.text(.signatureIgnored)
       }
+      if cleanupWarning {
+        details += self.copy.text(.cleanupWarning)
+      }
+      self.librarySelectionID = id
+      self.libraryNotice = details
       self.finishThemeOperation(cleanupRoot: cleanupRoot)
-      self.showInfo(title: "主题导入完成", message: details)
+      if self.libraryWindow?.window?.isVisible != true {
+        self.showInfo(title: self.copy.text(.importCompleteTitle), message: details)
+      }
     }
   }
 
@@ -795,7 +1886,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     name: String,
     expectedContentFingerprint: String,
     cleanupRoot: URL?,
-    metadata: CommunityThemeMetadata?
+    metadata: CommunityThemeMetadata?,
+    cleanupWarning: Bool
   ) {
     guard CommunityThemeContract.isVersionID(metadata?.id ?? ""),
           id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"#, options: .regularExpression) != nil,
@@ -808,13 +1900,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           let transactionScript = installedScript(named: "apply-community-theme-macos.sh") else {
       finishThemeOperation(cleanupRoot: cleanupRoot)
       showError(
-        title: "主题已导入，但没有应用",
-        message: "客户端无法启动带回滚保护的一键换肤事务。当前主题没有改变。"
+        title: copy.text(.importedApplyTitle),
+        message: copy.text(.importedApplyMessage)
       )
       return
     }
     reactivateCodexBeforeTransaction()
-    updateCommunityStage("正在保存当前主题、应用新主题并验证渲染…")
+    updateCommunityStage(copy.resolvedLanguage == .chinese
+      ? "正在保存当前主题、应用新主题并验证渲染…"
+      : "Saving the current theme, applying the new theme, and verifying rendering…")
     ScriptRunner.run(
       script: transactionScript,
       arguments: [
@@ -832,35 +1926,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cleanupRoot: rollbackRetention.requiresOperationRoot ? nil : cleanupRoot
       )
       if result.succeeded {
+        var details = self.copy.format(.appliedMessage, name)
+        if cleanupWarning {
+          details += "\n" + self.copy.text(.cleanupWarning)
+        }
         self.showInfo(
-          title: "主题已应用",
-          message: "“\(name)”已通过下载、SHA-256、主题包、Safe CSS 和可见渲染校验，并已切换到客户端。"
+          title: self.copy.text(.appliedTitle),
+          message: details
         )
       } else if result.exitCode == 20 {
         self.showError(
-          title: "新主题应用失败，原主题已恢复",
-          message: "换肤前的精确主题快照已重新应用，并通过可见渲染验证。\n\n\(self.conciseOutput(result.output, fallback: "新主题仍保存在主题库中。"))"
+          title: self.copy.text(.rollbackTitle),
+          message: self.copy.format(
+            .rollbackMessage,
+            self.conciseOutput(
+              result.output,
+              fallback: self.copy.resolvedLanguage == .chinese
+                ? "新主题仍保存在主题库中。"
+                : "The new theme remains in Saved themes."
+            )
+          )
         )
       } else {
         var details = self.conciseOutput(
           result.output,
-          fallback: "请从已保存主题中重新选择一个主题。"
+          fallback: self.copy.resolvedLanguage == .chinese
+            ? "请从已保存主题中重新选择一个主题。"
+            : "Choose a theme again from Saved themes."
         )
         let title: String
         switch rollbackRetention {
         case let .preserved(recoveryURL):
-          title = "自动恢复未完成，原主题快照已保留"
-          details += "\n\n换肤前的精确主题快照已移入私有恢复目录：\n\(recoveryURL.path)\n该快照尚未通过恢复验证，请不要把“已保留”理解为已经恢复。"
+          title = self.copy.resolvedLanguage == .chinese
+            ? "自动恢复未完成，原主题快照已保留"
+            : "Automatic recovery did not finish; original snapshot retained"
+          details += self.copy.resolvedLanguage == .chinese
+            ? "\n\n换肤前的精确主题快照已移入私有恢复目录：\n\(recoveryURL.path)\n该快照尚未通过恢复验证，请不要把“已保留”理解为已经恢复。"
+            : "\n\nThe exact pre-apply snapshot was moved to this private recovery folder:\n\(recoveryURL.path)\nThe snapshot has not passed restore verification; retained does not mean restored."
         case let .retainedInOperationRoot(snapshotURL):
-          title = "自动恢复未完成，快照仍在事务目录"
-          details += "\n\n客户端无法把快照提升到 recovery 目录，但已停止清理原事务目录，并检测到快照仍位于：\n\(snapshotURL.path)\n该快照尚未通过恢复验证，请不要继续切换主题。"
+          title = self.copy.resolvedLanguage == .chinese
+            ? "自动恢复未完成，快照仍在事务目录"
+            : "Automatic recovery did not finish; snapshot remains in transaction folder"
+          details += self.copy.resolvedLanguage == .chinese
+            ? "\n\n客户端无法把快照提升到 recovery 目录，但已停止清理原事务目录，并检测到快照仍位于：\n\(snapshotURL.path)\n该快照尚未通过恢复验证，请不要继续切换主题。"
+            : "\n\nThe client could not move the snapshot into the recovery folder, so it stopped cleaning the transaction folder. The snapshot remains at:\n\(snapshotURL.path)\nIt has not passed restore verification. Do not switch themes again yet."
         case .unavailable:
-          title = "主题已导入，但应用状态未确认"
-          details += "\n\n客户端没有确认到可保留的换肤前快照，不能承诺可自动恢复。请不要继续切换主题，并查看 Dream Skin 日志。"
+          title = self.copy.text(.unconfirmedTitle)
+          details += self.copy.resolvedLanguage == .chinese
+            ? "\n\n客户端没有确认到可保留的换肤前快照，不能承诺可自动恢复。请不要继续切换主题，并查看 Dream Skin 日志。"
+            : "\n\nThe client could not confirm a retainable pre-apply snapshot, so automatic recovery cannot be promised. Do not switch themes again; check the Dream Skin logs."
         }
         self.showError(
           title: title,
-          message: "当前可见主题状态未能确认。\n\n\(details)"
+          message: self.copy.format(.unconfirmedMessage, details)
         )
       }
     }
@@ -903,15 +2021,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func switchSavedTheme(_ sender: NSMenuItem) {
-    guard let id = sender.representedObject as? String,
-          id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"#, options: .regularExpression) != nil else {
-      showError(title: "主题无效", message: "主题标识不符合安全规则。")
+    guard let id = sender.representedObject as? String else { return }
+    switchTheme(id: id)
+  }
+
+  private func switchTheme(id: String) {
+    guard id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"#, options: .regularExpression) != nil else {
+      showError(title: copy.text(.invalidThemeTitle), message: copy.text(.invalidThemeMessage))
       return
     }
     runInstalledScript(
       named: "switch-theme-macos.sh",
       arguments: ["--id", id],
-      operation: "切换主题"
+      operation: copy.resolvedLanguage == .chinese ? "切换主题" : "Switch theme",
+      onSuccess: { [weak self] in self?.librarySelectionID = id }
     )
   }
 
@@ -927,15 +2050,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func openCodex() {
     guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else {
-      showError(title: "未找到 ChatGPT", message: "请先安装并至少启动一次官方 ChatGPT / Codex 桌面应用。")
+      showError(title: copy.text(.notFoundTitle), message: copy.text(.notFoundMessage))
       return
     }
-    let configuration = NSWorkspace.OpenConfiguration()
-    NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
-      if let error {
-        DispatchQueue.main.async {
-          self.showError(title: "无法打开 ChatGPT", message: error.localizedDescription)
+    guard !operationInFlight else { return }
+    guard !engineNeedsInstall(),
+          let script = installedScript(named: "start-dream-skin-macos.sh") else {
+      let configuration = NSWorkspace.OpenConfiguration()
+      NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+        if let error {
+          DispatchQueue.main.async {
+            self.showError(title: self.copy.text(.openFailedTitle), message: error.localizedDescription)
+          }
         }
+      }
+      return
+    }
+    operationInFlight = true
+    rebuildMenu()
+    ScriptRunner.run(script: script, arguments: ["--prompt-restart"]) { [weak self] result in
+      guard let self else { return }
+      self.operationInFlight = false
+      self.refreshStatus()
+      self.rebuildMenu()
+      if !result.succeeded && result.exitCode != 20 {
+        self.showError(
+          title: self.copy.text(.openFailedTitle),
+          message: self.conciseOutput(result.output, fallback: self.copy.text(.openFailedMessage))
+        )
       }
     }
   }
@@ -956,17 +2098,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func checkForUpdates() {
-    guard !operationInFlight,
-          let script = installedScript(named: "check-update-macos.sh")
-            ?? bundledScript(named: "check-update-macos.sh") else {
-      showError(title: "无法检查更新", message: "更新检查脚本缺失，请重新安装应用。")
+    guard !operationInFlight, !updateCheckInFlight else { return }
+    // Bundled first, unlike every other script. check-update reads its own
+    // $ROOT/VERSION to report "the version you are running", and the deployed
+    // engine's VERSION is not that: the engine is installed asynchronously
+    // after launch and the install refuses outright while Codex is open
+    // ("Close Codex before installation so config.toml cannot be rewritten").
+    // Whenever that refusal sticks, the app is already the new version while
+    // the engine is still the old one, so the installed script reports the old
+    // number as current and the client announces an update to the very version
+    // it is running. The app bundle is the only source that cannot be stale.
+    guard let script = bundledScript(named: "check-update-macos.sh")
+      ?? installedScript(named: "check-update-macos.sh") else {
+      showError(title: copy.text(.updateMissingTitle), message: copy.text(.updateMissingMessage))
       return
     }
     operationInFlight = true
+    updateCheckInFlight = true
     rebuildMenu()
     ScriptRunner.run(script: script, arguments: ["--json"]) { [weak self] result in
       guard let self else { return }
       self.operationInFlight = false
+      self.updateCheckInFlight = false
       self.rebuildMenu()
       guard result.succeeded,
             let data = result.output.data(using: .utf8),
@@ -976,26 +2129,207 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let latest = value["latestVersion"] as? String,
             let available = value["updateAvailable"] as? Bool else {
         self.showError(
-          title: "检查更新失败",
-          message: self.conciseOutput(result.output, fallback: "无法连接 GitHub，请稍后重试。")
+          title: self.copy.text(.updateFailedTitle),
+          message: self.conciseOutput(result.output, fallback: self.copy.text(.updateFailedMessage))
         )
         return
       }
       if available {
+        let releaseURL = (value["releaseUrl"] as? String)
+          ?? "https://github.com/nekobyran/easy-dream-skin/releases/latest"
+        self.availableUpdate = (version: latest, releaseURL: releaseURL)
+        self.updateClientSettings()
+        self.rebuildMenu()
+        if case .ready(let readyV, _, _) = self.updateManager.state, readyV == latest {
+          self.installReadyUpdateWithDraftGuard()
+          return
+        }
         let alert = NSAlert()
-        alert.messageText = "发现新版本 \(latest)"
-        alert.informativeText = "当前版本为 \(current)。是否前往 GitHub Releases 下载？"
-        alert.addButton(withTitle: "前往下载")
-        alert.addButton(withTitle: "稍后")
+        alert.messageText = self.copy.format(.newVersionTitle, latest)
+        alert.informativeText = self.copy.format(.newVersionMessage, current)
+        let chinese = self.copy.resolvedLanguage == .chinese
+        alert.addButton(withTitle: chinese ? "后台下载并校验" : "Download & Verify")
+        alert.addButton(withTitle: chinese ? "打开 GitHub" : "Open GitHub")
+        alert.addButton(withTitle: self.copy.text(.later))
         self.activateForUserInteraction()
-        if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "https://github.com/nekobyran/easy-dream-skin/releases/latest") {
+        let resp = alert.runModal()
+        if resp == .alertFirstButtonReturn {
+          self.updateManager.prepareUpdateInBackground(rawVersion: latest)
+        } else if resp == .alertSecondButtonReturn,
+                  let url = URL(string: releaseURL) {
           NSWorkspace.shared.open(url)
         }
       } else {
-        self.showInfo(title: "已是最新版本", message: "当前安装的是 \(current)。")
+        self.availableUpdate = nil
+        self.updateManager.reset()
+        self.updateClientSettings()
+        self.showInfo(
+          title: self.copy.text(.upToDateTitle),
+          message: self.copy.format(.upToDateMessage, current)
+        )
       }
     }
+  }
+
+  /// Silent counterpart to `checkForUpdates()`: runs on a timer, never shows a
+  /// modal, and only surfaces a system notification the first time a given
+  /// version is seen so a user who dismisses it isn't renotified every day.
+  private func performBackgroundUpdateCheck() {
+    guard !operationInFlight, !updateCheckInFlight,
+          // Bundled first for the same reason as the manual check above: a
+          // stale deployed engine must not make the app notify about itself.
+          let script = bundledScript(named: "check-update-macos.sh")
+            ?? installedScript(named: "check-update-macos.sh") else { return }
+    updateCheckInFlight = true
+    ScriptRunner.run(script: script, arguments: ["--json"]) { [weak self] result in
+      guard let self else { return }
+      defer { self.updateCheckInFlight = false }
+      guard result.succeeded,
+            let data = result.output.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data),
+            let value = object as? [String: Any],
+            let latest = value["latestVersion"] as? String,
+            let available = value["updateAvailable"] as? Bool else {
+        // A transient network/API failure here just means we try again on the
+        // next timer tick; unlike the manual check, there's no button press
+        // waiting on an answer, so staying quiet is correct.
+        return
+      }
+      guard available else {
+        self.availableUpdate = nil
+        self.updateManager.reset()
+        self.updateClientSettings()
+        self.rebuildMenu()
+        return
+      }
+      let releaseURL = (value["releaseUrl"] as? String)
+        ?? "https://github.com/nekobyran/easy-dream-skin/releases/latest"
+      self.availableUpdate = (version: latest, releaseURL: releaseURL)
+      self.updateClientSettings()
+      self.rebuildMenu()
+      if self.autoDownloadUpdates {
+        self.updateManager.prepareUpdateInBackground(rawVersion: latest)
+        return
+      }
+      let lastNotifiedKey = "lastNotifiedUpdateVersion"
+      guard UserDefaults.standard.string(forKey: lastNotifiedKey) != latest else { return }
+      UserDefaults.standard.set(latest, forKey: lastNotifiedKey)
+      self.postUpdateAvailableNotification(version: latest, releaseURL: releaseURL)
+    }
+  }
+
+  private func postUpdateReadyNotification(version: String) {
+    let content = UNMutableNotificationContent()
+    if copy.resolvedLanguage == .chinese {
+      content.title = "Codex Dream Skin \(version) 已就绪"
+      content.body = "已在后台下载并通过 SHA-256 校验，点按重启即可完成更新。"
+    } else {
+      content.title = "Codex Dream Skin \(version) is ready"
+      content.body = "Downloaded and verified (SHA-256). Click to restart and install."
+    }
+    content.sound = .default
+    content.userInfo = ["action": "installReadyUpdate"]
+    let request = UNNotificationRequest(
+      identifier: "dreamskin-update-ready-\(version)",
+      content: content,
+      trigger: nil
+    )
+    UNUserNotificationCenter.current().add(request)
+  }
+
+  private func installReadyUpdateWithDraftGuard() {
+    guard case .ready(let version, _, _) = updateManager.state else {
+      openAvailableUpdate()
+      return
+    }
+    let proceed = { [weak self] in
+      guard let self else { return }
+      let chinese = self.copy.resolvedLanguage == .chinese
+      do {
+        let outcome = try self.updateManager.installReadyUpdateAndRelaunch(chinese: chinese)
+        switch outcome {
+        case .relaunching:
+          NSApp.terminate(nil)
+        case .openVerifiedDMG(let dmgURL, let reason):
+          self.showInfo(
+            title: chinese ? "新版 \(version) 已校验就绪" : "\(version) Verified & Ready",
+            message: reason
+          )
+          NSWorkspace.shared.open(dmgURL)
+        }
+      } catch {
+        self.showError(
+          title: chinese ? "无法安装更新 \(version)" : "Could Not Install \(version)",
+          message: error.localizedDescription
+        )
+      }
+    }
+
+    if let tool = appearanceTool, tool.isOpen {
+      tool.requestClose { accepted in
+        if accepted { proceed() }
+      }
+      return
+    }
+    if let libraryWindow, libraryWindow.hasUnsavedAppearanceDraft {
+      libraryWindow.confirmApplicationTermination { accepted in
+        if accepted { proceed() }
+      }
+      return
+    }
+    proceed()
+  }
+
+  private func postUpdateAvailableNotification(version: String, releaseURL: String) {
+    let content = UNMutableNotificationContent()
+    if copy.resolvedLanguage == .chinese {
+      content.title = "Codex Dream Skin 有新版本"
+      content.body = "\(version) 已发布，点按前往下载页面。"
+    } else {
+      content.title = "Codex Dream Skin update available"
+      content.body = "\(version) is available. Click to open the download page."
+    }
+    content.sound = .default
+    content.userInfo = ["releaseURL": releaseURL]
+    let request = UNNotificationRequest(
+      identifier: "dreamskin-update-\(version)",
+      content: content,
+      trigger: nil
+    )
+    UNUserNotificationCenter.current().add(request)
+  }
+
+  @objc private func openAvailableUpdate() {
+    if case .ready = updateManager.state {
+      installReadyUpdateWithDraftGuard()
+      return
+    }
+    guard let url = URL(string: availableUpdate?.releaseURL
+      ?? "https://github.com/nekobyran/easy-dream-skin/releases/latest") else { return }
+    NSWorkspace.shared.open(url)
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .sound])
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let userInfo = response.notification.request.content.userInfo
+    if (userInfo["action"] as? String) == "installReadyUpdate" {
+      Task { @MainActor [weak self] in self?.installReadyUpdateWithDraftGuard() }
+    } else if let urlString = userInfo["releaseURL"] as? String,
+              let url = URL(string: urlString) {
+      DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+    }
+    completionHandler()
   }
 
   @objc private func toggleLoginItem() {
@@ -1008,14 +2342,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       rebuildMenu()
       if SMAppService.mainApp.status == .requiresApproval {
         showInfo(
-          title: "需要系统确认",
-          message: "请在“系统设置 → 通用 → 登录项”中允许 Codex Dream Skin。"
+          title: copy.text(.loginApprovalTitle),
+          message: copy.text(.loginApprovalMessage)
         )
       }
     } catch {
       showError(
-        title: "无法修改登录启动",
-        message: "请先把 App 拖到“应用程序”文件夹，再重试。\n\n\(error.localizedDescription)"
+        title: copy.text(.loginStartFailedTitle),
+        message: copy.format(.loginStartFailedMessage, error.localizedDescription)
       )
     }
   }
@@ -1027,17 +2361,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func restoreAndUninstall() {
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "恢复原状并卸载 Dream Skin？"
-    alert.informativeText = "将停止皮肤、恢复 ChatGPT 外观、删除本地引擎并关闭本应用。你的图片和已保存主题会保留。"
-    alert.addButton(withTitle: "恢复并卸载")
-    alert.addButton(withTitle: "取消")
+    alert.messageText = copy.text(.restoreConfirmTitle)
+    alert.informativeText = copy.text(.restoreConfirmMessage)
+    alert.addButton(withTitle: copy.text(.restoreAndUninstall))
+    alert.addButton(withTitle: copy.resolvedLanguage == .chinese ? "取消" : "Cancel")
     activateForUserInteraction()
     guard alert.runModal() == .alertFirstButtonReturn else { return }
 
     let script = installedScript(named: "restore-dream-skin-macos.sh")
       ?? bundledScript(named: "restore-dream-skin-macos.sh")
     guard let script else {
-      showError(title: "无法恢复", message: "恢复脚本缺失；没有删除任何文件。")
+      showError(
+        title: copy.resolvedLanguage == .chinese ? "无法恢复" : "Could not restore",
+        message: copy.resolvedLanguage == .chinese
+          ? "恢复脚本缺失；没有删除任何文件。"
+          : "The restore script is missing. No files were removed."
+      )
       return
     }
     operationInFlight = true
@@ -1051,8 +2390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       guard result.succeeded else {
         self.rebuildMenu()
         self.showError(
-          title: "恢复未完成",
-          message: self.conciseOutput(result.output, fallback: "引擎和设置均已保留，请处理错误后重试。")
+          title: self.copy.text(.restoreFailedTitle),
+          message: self.conciseOutput(result.output, fallback: self.copy.text(.restoreFailedMessage))
         )
         return
       }
@@ -1066,14 +2405,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       } catch {
         self.rebuildMenu()
         self.showError(
-          title: "恢复完成，但清理失败",
-          message: "ChatGPT 已恢复，部分安装文件未能删除：\n\n\(error.localizedDescription)"
+          title: self.copy.text(.restoreCleanupFailedTitle),
+          message: self.copy.format(.restoreCleanupFailedMessage, error.localizedDescription)
         )
         return
       }
       self.showInfo(
-        title: "恢复完成",
-        message: "本地引擎和登录启动已移除。最后请把“Codex Dream Skin.app”移到废纸篓。"
+        title: self.copy.text(.restoreDoneTitle),
+        message: self.copy.text(.restoreDoneMessage)
       )
       NSApp.terminate(nil)
     }
@@ -1081,7 +2420,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func quit() {
     guard !operationInFlight, !engineInstallInFlight, !snapshot.busy else {
-      showError(title: "操作仍在进行", message: "请等待当前操作完成后再退出。")
+      showError(
+        title: copy.text(.busyTitle),
+        message: copy.resolvedLanguage == .chinese
+          ? "请等待当前操作完成后再退出。"
+          : "Wait for the current operation to finish before quitting."
+      )
       return
     }
     NSApp.terminate(nil)
@@ -1090,11 +2434,155 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func runInstalledScript(
     named name: String,
     arguments: [String] = [],
-    operation: String
+    operation: String,
+    onSuccess: (() -> Void)? = nil
+  ) {
+    guard !operationInFlight, !engineInstallInFlight else { return }
+    if engineNeedsInstall() {
+      let supportsCodexRestart = name == "apply-from-menubar-macos.sh" || name == "switch-theme-macos.sh"
+      if !snapshot.codexRunning {
+        upgradeBundledEngineThenRun(
+          scriptName: name,
+          arguments: arguments,
+          operation: operation,
+          onSuccess: onSuccess
+        )
+        return
+      }
+      if supportsCodexRestart {
+        let chinese = copy.resolvedLanguage == .chinese
+        let targetVersion = version(at: bundledEngineURL?.appendingPathComponent("VERSION"))?.description ?? appVersion
+        let alert = NSAlert()
+        alert.messageText = chinese
+          ? "需要重启 Codex 以升级底层引擎"
+          : "Restart Codex to upgrade engine"
+        alert.informativeText = chinese
+          ? "当前底层引擎仍为旧版，升级到 v\(targetVersion) 需要先短暂退出 Codex，升级完成后会自动重新打开并应用主题。"
+          : "The installed engine is still on an older version. Upgrading to v\(targetVersion) requires quitting Codex briefly; Dream Skin will reopen it and apply your theme automatically."
+        alert.addButton(withTitle: chinese ? "退出并升级" : "Quit & Upgrade")
+        alert.addButton(withTitle: chinese ? "取消" : "Cancel")
+        activateForUserInteraction()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        quitCodexThenUpgradeAndRun(
+          scriptName: name,
+          arguments: arguments,
+          operation: operation,
+          onSuccess: onSuccess
+        )
+        return
+      }
+    }
+    executeInstalledScript(named: name, arguments: arguments, operation: operation, onSuccess: onSuccess)
+  }
+
+  private func quitCodexThenUpgradeAndRun(
+    scriptName: String,
+    arguments: [String],
+    operation: String,
+    onSuccess: (() -> Void)?
+  ) {
+    engineInstallInFlight = true
+    rebuildMenu()
+    let codexApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+    for app in codexApps {
+      app.terminate()
+    }
+    let deadline = Date().addingTimeInterval(8.0)
+    func pollExit() {
+      let alive = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+        .contains { !$0.isTerminated }
+      if !alive {
+        self.engineInstallInFlight = false
+        self.upgradeBundledEngineThenRun(
+          scriptName: scriptName,
+          arguments: arguments,
+          operation: operation,
+          onSuccess: onSuccess
+        )
+        return
+      }
+      if Date() >= deadline {
+        self.engineInstallInFlight = false
+        self.rebuildMenu()
+        self.showError(
+          title: self.copy.text(.installFailedTitle),
+          message: self.copy.resolvedLanguage == .chinese
+            ? "等待 Codex 退出超时，请先手动退出 Codex 后重试。"
+            : "Timed out waiting for Codex to quit. Please close Codex manually and try again."
+        )
+        return
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        pollExit()
+      }
+    }
+    pollExit()
+  }
+
+  private func upgradeBundledEngineThenRun(
+    scriptName: String,
+    arguments: [String],
+    operation: String,
+    onSuccess: (() -> Void)?
+  ) {
+    guard let bundledVersion = version(at: bundledEngineURL?.appendingPathComponent("VERSION")) else {
+      showError(title: copy.text(.installCorruptTitle), message: copy.text(.installVersionInvalid))
+      return
+    }
+    if let installedVersion = version(at: installedEngineURL.appendingPathComponent("VERSION")),
+       installedVersion > bundledVersion {
+      showError(
+        title: copy.text(.installedNewerTitle),
+        message: copy.format(.installedNewerMessage, installedVersion.description, bundledVersion.description)
+      )
+      return
+    }
+    guard let installScript = bundledScript(named: "install-dream-skin-macos.sh") else {
+      showError(title: copy.text(.installCorruptTitle), message: copy.text(.installMissingEngine))
+      return
+    }
+    engineInstallInFlight = true
+    rebuildMenu()
+    ScriptRunner.run(
+      script: installScript,
+      arguments: ["--no-launchers", "--no-launch"]
+    ) { [weak self] result in
+      guard let self else { return }
+      self.engineInstallInFlight = false
+      self.rebuildMenu()
+      if result.succeeded {
+        self.pendingEngineUpgradeWhenCodexCloses = false
+        self.executeInstalledScript(
+          named: scriptName,
+          arguments: arguments,
+          operation: operation,
+          onSuccess: onSuccess
+        )
+      } else {
+        if self.engineNeedsInstall(),
+           self.snapshot.codexRunning || result.output.localizedCaseInsensitiveContains("Close Codex") {
+          self.pendingEngineUpgradeWhenCodexCloses = true
+        }
+        self.showError(
+          title: self.copy.text(.installFailedTitle),
+          message: self.conciseOutput(
+            result.output,
+            fallback: self.copy.text(.installFailedMessage)
+          )
+        )
+      }
+    }
+  }
+
+  private func executeInstalledScript(
+    named name: String,
+    arguments: [String] = [],
+    operation: String,
+    onSuccess: (() -> Void)? = nil
   ) {
     guard !operationInFlight else { return }
     guard let script = installedScript(named: name) else {
-      showError(title: "引擎尚未安装", message: "请先选择“安装 / 升级引擎”，再重试。")
+      showError(title: copy.text(.missingEngineTitle), message: copy.text(.missingEngineRetryMessage))
       return
     }
     operationInFlight = true
@@ -1102,40 +2590,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ScriptRunner.run(script: script, arguments: arguments) { [weak self] result in
       guard let self else { return }
       self.operationInFlight = false
+      if result.succeeded { onSuccess?() }
       self.refreshStatus()
       self.rebuildMenu()
       if !result.succeeded {
         self.showError(
-          title: "\(operation)失败",
-          message: self.conciseOutput(result.output, fallback: "请检查 ChatGPT 是否已安装，并重试。")
+          title: self.copy.operationFailed(operation),
+          message: self.conciseOutput(result.output, fallback: self.copy.text(.openFailedMessage))
         )
       }
     }
   }
 
   private func installBundledEngineIfNeeded(force: Bool) {
-    guard !engineInstallInFlight, !operationInFlight, !snapshot.busy else { return }
+    guard !engineInstallInFlight, !operationInFlight, !themeRecoveryInFlight, !snapshot.busy else { return }
     if !force && !engineNeedsInstall() {
-      resumePendingCommunityApply()
+      recoverInterruptedThemeImports { [weak self] recovered in
+        guard let self else { return }
+        if recovered {
+          self.resumePendingCommunityApply()
+        } else {
+          self.pendingCommunityVersionID = nil
+        }
+      }
       return
     }
     guard let bundledVersion = version(at: bundledEngineURL?.appendingPathComponent("VERSION")) else {
       pendingCommunityVersionID = nil
-      showError(title: "安装资源损坏", message: "App 内的版本信息无效，请重新下载。")
+      showError(title: copy.text(.installCorruptTitle), message: copy.text(.installVersionInvalid))
       return
     }
     if let installedVersion = version(at: installedEngineURL.appendingPathComponent("VERSION")),
        installedVersion > bundledVersion {
       pendingCommunityVersionID = nil
       showError(
-        title: "已安装更新版本",
-        message: "本机引擎 v\(installedVersion) 比当前 App 的 v\(bundledVersion) 更新。请下载相同或更新版本的 DMG，不会执行降级。"
+        title: copy.text(.installedNewerTitle),
+        message: copy.format(.installedNewerMessage, installedVersion.description, bundledVersion.description)
       )
       return
     }
     guard let script = bundledScript(named: "install-dream-skin-macos.sh") else {
       pendingCommunityVersionID = nil
-      showError(title: "安装资源损坏", message: "App 内没有找到 Dream Skin 引擎。请重新下载。")
+      showError(title: copy.text(.installCorruptTitle), message: copy.text(.installMissingEngine))
       return
     }
     engineInstallInFlight = true
@@ -1148,18 +2644,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       self.engineInstallInFlight = false
       self.rebuildMenu()
       if result.succeeded {
+        self.pendingEngineUpgradeWhenCodexCloses = false
         self.refreshStatus()
-        self.resumePendingCommunityApply()
+        self.recoverInterruptedThemeImports { [weak self] recovered in
+          guard let self else { return }
+          if recovered {
+            self.resumePendingCommunityApply()
+          } else {
+            self.pendingCommunityVersionID = nil
+          }
+        }
       } else {
+        if self.engineNeedsInstall(),
+           self.snapshot.codexRunning || result.output.localizedCaseInsensitiveContains("Close Codex") {
+          self.pendingEngineUpgradeWhenCodexCloses = true
+        }
         self.pendingCommunityVersionID = nil
         self.showError(
-          title: "引擎安装未完成",
+          title: self.copy.text(.installFailedTitle),
           message: self.conciseOutput(
             result.output,
-            fallback: "安装脚本返回了错误，请重试；如果问题持续，请查看 Dream Skin 日志。"
+            fallback: self.copy.text(.installFailedMessage)
           )
         )
       }
+    }
+  }
+
+  private func recoverInterruptedThemeImports(completion: ((Bool) -> Void)? = nil) {
+    guard !themeRecoveryInFlight else {
+      completion?(false)
+      return
+    }
+    guard let script = installedScript(named: "recover-theme-imports-macos.sh") else {
+      showError(
+        title: copy.text(.recoveryMissingTitle),
+        message: copy.text(.recoveryMissingMessage)
+      )
+      completion?(false)
+      return
+    }
+    themeRecoveryInFlight = true
+    rebuildMenu()
+    ScriptRunner.run(script: script) { [weak self] result in
+      guard let self else { return }
+      self.themeRecoveryInFlight = false
+      if !result.succeeded {
+        NSLog(
+          "[DreamSkin] interrupted theme import recovery failed: %@",
+          self.conciseOutput(result.output, fallback: "unknown recovery failure")
+        )
+        self.showError(
+          title: self.copy.text(.recoveryFailedTitle),
+          message: self.copy.text(.recoveryFailedMessage)
+        )
+      }
+      self.rebuildMenu()
+      completion?(result.succeeded)
     }
   }
 
@@ -1171,7 +2712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  private func engineNeedsInstall() -> Bool {
+  func engineNeedsInstall() -> Bool {
     guard let bundled = version(at: bundledEngineURL?.appendingPathComponent("VERSION")) else {
       return true
     }
@@ -1193,7 +2734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     return false
   }
 
-  private func version(at url: URL?) -> SemanticVersion? {
+  func version(at url: URL?) -> SemanticVersion? {
     guard let url,
           let text = try? String(contentsOf: url, encoding: .utf8) else {
       return nil
@@ -1201,12 +2742,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     return SemanticVersion(text)
   }
 
-  private func installedScript(named name: String) -> URL? {
+  func installedScript(named name: String) -> URL? {
     let url = installedEngineURL.appendingPathComponent("scripts/\(name)")
     return fileManager.isExecutableFile(atPath: url.path) ? url : nil
   }
 
-  private func bundledScript(named name: String) -> URL? {
+  func bundledScript(named name: String) -> URL? {
     guard let root = bundledEngineURL else { return nil }
     let url = root.appendingPathComponent("scripts/\(name)")
     return fileManager.fileExists(atPath: url.path) ? url : nil
@@ -1244,10 +2785,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard !plugins.isEmpty else { return }
     if confirmFirst {
       let alert = NSAlert()
-      alert.messageText = "停用旧 SwiftBar 菜单？"
-      alert.informativeText = "已检测到旧版 Dream Skin SwiftBar 插件。停用后可避免菜单栏出现两个图标；插件会改名保留，不会直接删除。"
-      alert.addButton(withTitle: "停用旧插件")
-      alert.addButton(withTitle: "稍后")
+      alert.messageText = copy.text(.legacyConfirmTitle)
+      alert.informativeText = copy.text(.legacyConfirmMessage)
+      alert.addButton(withTitle: copy.text(.legacyDisable))
+      alert.addButton(withTitle: copy.text(.later))
       activateForUserInteraction()
       guard alert.runModal() == .alertFirstButtonReturn else { return }
     }
@@ -1267,9 +2808,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       NSWorkspace.shared.open(refreshURL)
     }
     if failures.isEmpty {
-      showInfo(title: "旧菜单已停用", message: "SwiftBar 插件已安全改名保留。")
+      showInfo(title: copy.text(.legacyDisabledTitle), message: copy.text(.legacyDisabledMessage))
     } else {
-      showError(title: "部分旧插件未能停用", message: failures.joined(separator: "\n"))
+      showError(title: copy.text(.legacyPartialTitle), message: failures.joined(separator: "\n"))
     }
   }
 
@@ -1291,16 +2832,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// rollback-snapshot verification in captureActiveThemeThenApplyImported
   /// spuriously fails and cancels every community apply even though the
   /// visible theme content is correct.
-  private func reactivateCodexBeforeTransaction() {
+  func reactivateCodexBeforeTransaction() {
+    if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") {
+      let config = NSWorkspace.OpenConfiguration()
+      config.activates = true
+      NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in }
+      return
+    }
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
       .first?.activate(options: [.activateIgnoringOtherApps])
+  }
+
+  /// Unhide or deminiaturize Codex when it has no on-screen window (or when retrying
+  /// after an occlusion failure), without stealing focus away from Dream Skin while
+  /// Codex is already visible on screen.
+  func ensureCodexVisibleForPreview(forceActivate: Bool = false) {
+    guard let codex = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").first else {
+      return
+    }
+    let hasOnScreenWindow: Bool = {
+      guard !codex.isHidden,
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return false
+      }
+      return list.contains { info in
+        (info[kCGWindowOwnerPID as String] as? pid_t) == codex.processIdentifier
+          && (info[kCGWindowLayer as String] as? Int ?? -1) == 0
+      }
+    }()
+    guard forceActivate || !hasOnScreenWindow else { return }
+    reactivateCodexBeforeTransaction()
   }
 
   private func showInfo(title: String, message: String) {
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = message
-    alert.addButton(withTitle: "好")
+    alert.addButton(withTitle: copy.text(.ok))
     activateForUserInteraction()
     alert.runModal()
   }
@@ -1310,7 +2878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     alert.alertStyle = .warning
     alert.messageText = title
     alert.informativeText = message
-    alert.addButton(withTitle: "好")
+    alert.addButton(withTitle: copy.text(.ok))
     activateForUserInteraction()
     alert.runModal()
   }

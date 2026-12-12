@@ -608,6 +608,12 @@ const serveFile = async (request, response, filePath) => {
 
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
+  let usage = null;
+  try {
+    usage = await readLatestCodexUsage(options.codexHome);
+  } catch {
+    console.error("[dream-skin] local usage snapshot unavailable during startup");
+  }
   const token = randomBytes(24).toString("base64url");
   const pauseBinding = `__CODEX_DREAM_SKIN_PAUSE_${randomBytes(16).toString("hex")}`;
   const byId = new Map(catalog.map((item) => [item.id, item]));
@@ -650,7 +656,7 @@ export async function createLocalRuntimeBridge(options = {}) {
         detected: publicCatalog.length,
         catalog: publicCatalog,
       },
-      usage: await readLatestCodexUsage(options.codexHome),
+      usage,
     },
     refreshUsage: () => readLatestCodexUsage(options.codexHome),
     close: () => new Promise((resolve) => server.close(resolve)),
