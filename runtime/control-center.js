@@ -624,7 +624,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   // Highlight only fresh text ranges. React keeps ownership of the Markdown DOM.
   const inkNames = ["nahida-ink-0", "nahida-ink-1", "nahida-ink-2", "nahida-ink-3"];
-  let inkThread, inkObserver, inkTimer;
+  let inkThread, inkObserver, inkTimer, inkVisibility;
+  const inkSurface = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]';
+  const trackInk = (node, added) => {
+    if (node.nodeType !== 1) return;
+    const track = element => {
+      if (added) inkVisibility.observe(element);
+      else {
+        inkVisibility.unobserve(element);
+        element.removeAttribute("data-dream-ink-visible");
+      }
+    };
+    if (node.matches(inkSurface)) track(node);
+    node.querySelectorAll(inkSurface).forEach(track);
+  };
   const inkBuckets = [];
   // Streaming Markdown can be replaced at completion. Keep its gradient
   // on the document clock even when React mounts a new paragraph.
@@ -636,6 +649,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const clearInk = () => {
     inkThread?.removeEventListener("animationstart", alignInk);
     inkObserver?.disconnect();
+    inkVisibility?.disconnect();
+    inkThread?.querySelectorAll("[data-dream-ink-visible]").forEach(node =>
+      node.removeAttribute("data-dream-ink-visible"));
     inkThread = null;
     clearTimeout(inkTimer);
     inkTimer = null;
@@ -660,15 +676,24 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!thread) return;
     inkThread = thread;
     thread.addEventListener("animationstart", alignInk);
-    const assistant = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]';
+    inkVisibility = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute("data-dream-ink-visible", entry.isIntersecting);
+      }
+    });
+    trackInk(thread, true);
     const reduced = matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
     inkObserver = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.removedNodes) trackInk(node, false);
+        for (const node of record.addedNodes) trackInk(node, true);
+      }
       if (document.hidden || reduced.matches) return;
       const turns = thread.querySelectorAll("[data-virtualized-turn]");
       const latest = turns[turns.length - 1] || thread;
       const mark = (node, start) => {
         const parent = node.parentElement;
-        if (!parent || start >= node.length || !latest.contains(node) || !parent.closest(assistant) ||
+        if (!parent || start >= node.length || !latest.contains(node) || !parent.closest(inkSurface) ||
             parent.closest("pre, code, button, [contenteditable=true], [data-user-message-bubble], [data-local-conversation-user-anchor]")) return;
         const range = new Range();
         range.setStart(node, start);
@@ -689,7 +714,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         for (const node of record.addedNodes) {
           if (node.nodeType === 3) mark(node, 0);
           else if (node.nodeType === 1 && latest.contains(node) &&
-              (node.closest(assistant) || node.querySelector(assistant))) {
+              (node.closest(inkSurface) || node.querySelector(inkSurface))) {
             const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) mark(walker.currentNode, 0);
           }
@@ -1499,22 +1524,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     chromeGlassLayer = document.createElement("div");
     chromeGlassLayer.id = CHROME_GLASS_ID;
     chromeGlassLayer.setAttribute("aria-hidden", "true");
-    // Blur a copy of the actual moving gradient, then composite crisp glyphs on top.
-    chromeGlassLayer.innerHTML = `<svg width="0" height="0" aria-hidden="true" focusable="false">
-      <defs><filter id="dream-skin-ink-glow" x="-10%" y="-60%" width="120%" height="220%" color-interpolation-filters="sRGB">
-        <feColorMatrix type="saturate" values="2.2"/>
-        <feComponentTransfer>
-          <feFuncR type="linear" slope="1.65" intercept=".04"/>
-          <feFuncG type="linear" slope="1.65" intercept=".08"/>
-          <feFuncB type="linear" slope="1.65" intercept=".12"/>
-          <feFuncA type="linear" slope=".46"/>
-        </feComponentTransfer>
-        <feGaussianBlur stdDeviation="1.65" result="softInk"/>
-        <feMorphology in="SourceAlpha" operator="dilate" radius="2" result="outline"/>
-        <feComposite in="softInk" in2="outline" operator="in" result="halo"/>
-        <feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>
-      </filter></defs>
-    </svg>`;
     mediaLayer.after(chromeGlassLayer);
     const light = document.createElement("div");
     light.id = LIGHT_ID;

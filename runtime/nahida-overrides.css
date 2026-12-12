@@ -255,6 +255,13 @@ html[data-dream-skin="active"] [data-thread-scroll-footer="true"] > .pointer-eve
   display: none !important;
 }
 
+/* A clipped main establishes a backdrop root, hiding the wallpaper from
+   descendant glass. Overflow clipping preserves the shell's rounded edge. */
+html[data-dream-skin="active"] main[data-ds-part="main"][class~="[clip-path:border-box]"] {
+  clip-path: none !important;
+  overflow: clip !important;
+}
+
 /* Keep the wallpaper continuous behind both sides of the conversation. */
 html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-appearance~="wallpaper"]) {
   --ds-window-scrim: linear-gradient(90deg,
@@ -295,6 +302,9 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-appea
   }
   html[data-dream-skin="active"] [data-ds-part="composer"] {
     background: rgb(var(--ds-panel-rgb) / .32) !important;
+    border: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
     backdrop-filter: var(--dream-filter-composer) !important;
   }
   html[data-dream-skin="active"] [data-app-shell-fade="true"][aria-hidden="true"].top-0:empty {
@@ -322,12 +332,14 @@ html[data-dream-skin="active"] .thread-scroll-container
 @supports (background-clip: text) {
   @media screen and (forced-colors: none) {
     html[data-dream-skin="active"] {
-      --nahida-start: #002773;
-      --nahida-ink: var(--nahida-start), #552096, #931466, #903514, #645100, #006040, #005968, #2143a0;
+      --nahida-start: #123e7e;
+      --nahida-halo: rgb(72 107 155 / .19);
+      --nahida-ink: var(--nahida-start), #53358d, #853266, #7b3e31, #4c532a, #0d6451, #0e556f, #284384;
     }
     html[data-dream-skin="active"][data-dream-shell="dark"] {
-      --nahida-start: #9adeff;
-      --nahida-ink: var(--nahida-start), #d3b4ff, #ffbede, #ffc091, #ffe497, #9effbc, #79efed, #92bcff;
+      --nahida-start: #a7d8ff;
+      --nahida-halo: rgb(164 207 249 / .22);
+      --nahida-ink: var(--nahida-start), #cdbbff, #f7b9d9, #fac5a6, #efdf9f, #a0f2d1, #9be7ee, #b6ccff;
     }
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
@@ -337,18 +349,12 @@ html[data-dream-skin="active"] .thread-scroll-container
       background-size: 960px 100% !important;
       background-position: 50% 50%;
       -webkit-text-fill-color: transparent;
-      text-shadow: none !important;
-      filter: url("#dream-skin-ink-glow");
-      font-weight: 550;
-      animation: nahida-flow 3s linear infinite;
+      text-shadow: 0 0 2px var(--nahida-halo) !important;
+      font-weight: 500;
     }
-    html[data-dream-skin="active"] .thread-scroll-container
-      [data-markdown-text-style="assistant-message"] li :is(p, li) {
-      filter: none;
-    }
-    html[data-dream-skin="active"] .thread-scroll-container
-      [data-markdown-text-style="assistant-message"] :is(p, li, th, td):has(img, video, pre) {
-      filter: none;
+    html[data-dream-skin="active"] .thread-scroll-container [data-dream-ink-visible]
+      :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *) {
+      animation: nahida-flow 3s steps(90) infinite;
     }
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
@@ -378,8 +384,8 @@ html[data-dream-skin="active"] .thread-scroll-container
   :root::highlight(nahida-ink-2), :root::highlight(nahida-ink-3) {
     -webkit-text-fill-color: transparent;
   }
-  :root::highlight(nahida-ink-0) { text-shadow: 0 0 1px #629eff65; }
-  :root::highlight(nahida-ink-1) { text-shadow: 0 0 1px #629eff49; }
+  :root::highlight(nahida-ink-0) { text-shadow: 0 0 1px #629eff45; }
+  :root::highlight(nahida-ink-1) { text-shadow: 0 0 1px #629eff30; }
   :root::highlight(nahida-ink-2) { text-shadow: 0 0 1px #629eff28; }
   :root::highlight(nahida-ink-3) { text-shadow: 0 0 1px #629eff10; }
 }
