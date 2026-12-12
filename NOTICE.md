@@ -102,3 +102,7 @@ at `windows/installer/languages/Inno-Setup-License.txt`.
 ## Security model
 
 Themes are applied through Chromium DevTools Protocol on **loopback only**. While a themed session is running, treat the local debugging port as sensitive: do not run untrusted local software that could attach to it. Use the Restore launcher to tear down the themed session and debugging port.
+
+The task island motion was inspired by the compact and expanded views in
+[DynamicNotchKit](https://github.com/mrkai77/DynamicNotchKit/tree/cd0b3e52d537db115ad3a9d89601f20e0bee8d27)
+(MIT). The CSS and renderer implementation are original.
