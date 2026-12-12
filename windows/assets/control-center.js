@@ -14,7 +14,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const HOST_ID = "dream-skin-control-host";
   const MEDIA_ID = "dream-skin-media-layer";
   const CHROME_GLASS_ID = "dream-skin-chrome-glass-layer";
-  const LIGHT_ID = "dream-skin-pointer-light";
   const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
   const CAPABILITIES = [
     ["极致优化 UI 和动效", "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。"],
@@ -616,7 +615,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         String(window?.label || "").toLowerCase() === label) || { label, unavailable: true })
       : (windows.length ? windows : [{ label: "5h", unavailable: true }, { label: "7d", unavailable: true }]);
     return preferred.map((window) => `
-      <div class="usage-window${compact ? " compact" : ""}" title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
+      <div class="usage-window${compact ? " compact" : ""}" ${compact && window.label === "7d" ? 'data-usage="week" role="button" tabindex="0"' : ""} title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
         <span>${escapeHtml(window.label)}</span>
         <div class="usage-track"><i style="width:${window.unavailable ? 0 : clamp(Number(window.remainingPercent) || 0, 0, 100)}%"></i></div>
         <b>${window.unavailable ? "—" : `${Math.round(Number(window.remainingPercent) || 0)}%`}</b>
@@ -624,6 +623,183 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   // Only visible reply and command surfaces need a moving gradient.
   let inkThread, inkObserver, inkVisibility;
+  let confettiListening = false;
+  const confettiNodes = new Set();
+  let confettiText = new WeakMap();
+  const confettiColors = ["#ff5368", "#ff9c43", "#f5d343", "#65cf80", "#42c8d6", "#7885f5", "#cf73e7"];
+  const composerSelector = '[data-ds-part="composer"] .ProseMirror[contenteditable="true"]';
+  const animatedSelector = '[data-response-update-host] [data-markdown-animated] [class*="FadeIn-"]';
+  const graphemes = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  const typingEffects = new Set();
+  const typingBuckets = Array.from({ length: 8 }, (_, i) => "ds-typing-" + i);
+  const nextGlyph = { input: 0, reply: 0 };
+  const glyphInterval = 32;
+  const maskedLines = new Set();
+  let typingTimer;
+  const clearTypingMask = block => {
+    block.style.removeProperty("mask");
+    block.style.removeProperty("mask-composite");
+    maskedLines.delete(block);
+  };
+  const advanceTyping = () => {
+    const now = performance.now();
+    const buckets = typingBuckets.map(() => []);
+    const masks = new Map();
+    const bursts = [];
+    for (const effect of typingEffects) {
+      const { range, input, block } = effect;
+      if (!range.startContainer.isConnected || range.collapsed || document.hidden) {
+        typingEffects.delete(effect);
+        continue;
+      }
+      const elapsed = now - effect.start;
+      const step = elapsed < 0 ? 0 : 1 + Math.floor(elapsed / 24);
+      if (step >= buckets.length) { typingEffects.delete(effect); continue; }
+      if (input) buckets[step].push(range);
+      if (!input && block) {
+        if (!masks.has(block)) masks.set(block, { box: block.getBoundingClientRect(), layers: [] });
+        const { box, layers } = masks.get(block);
+        const rect = range.getBoundingClientRect();
+        const alpha = (1 - step / 8).toFixed(3);
+        const x = Math.round(rect.left - box.left);
+        const y = Math.floor(rect.top - box.top);
+        layers.push(`linear-gradient(rgb(0 0 0 / ${alpha}) 0 0) ${x}px ${y}px / ${Math.round(rect.right - box.left) - x}px ${Math.ceil(rect.height)}px no-repeat`);
+      }
+      if (elapsed >= 0 && !effect.fired) {
+        effect.fired = true;
+        bursts.push(range.getBoundingClientRect());
+      }
+    }
+    for (const block of maskedLines) if (!masks.has(block)) clearTypingMask(block);
+    for (const [block, { layers }] of masks) {
+      block.style.mask = ["linear-gradient(black 0 0)", ...layers].join(",");
+      block.style.maskComposite = "exclude";
+      maskedLines.add(block);
+    }
+    for (const rect of bursts) burstAt(rect);
+    if (window.CSS?.highlights) typingBuckets.forEach((name, i) => {
+      if (buckets[i].length) CSS.highlights.set(name, new Highlight(...buckets[i]));
+      else CSS.highlights.delete(name);
+    });
+    if (![...typingEffects].some(e => e.input)) nextGlyph.input = 0;
+    if (![...typingEffects].some(e => !e.input)) nextGlyph.reply = 0;
+    typingTimer = typingEffects.size ? setTimeout(advanceTyping, 16) : null;
+  };
+  const burstAt = (rect) => {
+    if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight ||
+        rect.right < 0 || rect.left > innerWidth || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (let i = 0; i < confettiColors.length; i++) {
+      if (confettiNodes.size >= 210) {
+        const oldest = confettiNodes.values().next().value;
+        oldest.getAnimations().forEach(animation => animation.finish());
+        confettiNodes.delete(oldest);
+        oldest.remove();
+      }
+      const piece = document.createElement("i");
+      piece.setAttribute("aria-hidden", "true");
+      piece.style.cssText = `position:fixed;left:${rect.left + rect.width / 2}px;top:${rect.top + rect.height / 2}px;width:4px;height:7px;background:${confettiColors[i]};pointer-events:none;z-index:2147483647;border-radius:1px`;
+      shadow.appendChild(piece);
+      confettiNodes.add(piece);
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 14 + Math.random() * 22;
+      const animation = piece.animate([
+        { transform: "translate(-50%, -50%) rotate(0deg)", opacity: 1 },
+        { transform: `translate(${Math.cos(angle) * distance}px, ${Math.sin(angle) * distance + 18}px) rotate(${Math.random() * 420 - 210}deg)`, opacity: 0 },
+      ], { duration: 550 + Math.random() * 250, easing: "ease-out" });
+      animation.onfinish = () => { confettiNodes.delete(piece); piece.remove(); };
+    }
+  };
+  const burstText = (element, start, end) => {
+    if (document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const text = element.textContent || "";
+    const parts = graphemes ? Array.from(graphemes.segment(text.slice(start, end)), part => part.segment) : Array.from(text.slice(start, end));
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let node, length = 0;
+    while ((node = walker.nextNode())) {
+      nodes.push({ node, start: length, end: length + node.length });
+      length += node.length;
+    }
+    let offset = start, nodeIndex = 0;
+    const input = element.matches(composerSelector);
+    const lane = input ? "input" : "reply";
+    const block = input ? null : element.closest("p,li,h1,h2,h3,h4,h5,h6,th,td");
+    const now = performance.now();
+    for (const part of parts) {
+      const next = offset + part.length;
+      while (nodes[nodeIndex]?.end <= offset) nodeIndex++;
+      const first = nodes[nodeIndex];
+      while (nodes[nodeIndex]?.end < next) nodeIndex++;
+      const last = nodes[nodeIndex];
+      if (first && last && !/^\s+$/u.test(part)) {
+        const range = document.createRange();
+        range.setStart(first.node, offset - first.start);
+        range.setEnd(last.node, next - last.start);
+        const time = Math.max(now, nextGlyph[lane]);
+        typingEffects.add({ range, input, block, start: time, fired: false });
+        nextGlyph[lane] = time + glyphInterval;
+      }
+      offset = next;
+    }
+    if (typingEffects.size) {
+      clearTimeout(typingTimer);
+      advanceTyping();
+    }
+  };
+  const updateConfettiText = (element, emit) => {
+    const current = element.textContent || "";
+    const previous = confettiText.get(element);
+    confettiText.set(element, current);
+    if (!current && element.matches(composerSelector)) {
+      for (const effect of typingEffects) if (effect.input) typingEffects.delete(effect);
+      nextGlyph.input = 0;
+      for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
+    }
+    if (!emit || previous === undefined || current === previous) return;
+    let start = 0;
+    while (start < previous.length && start < current.length && previous[start] === current[start]) start++;
+    let oldEnd = previous.length, newEnd = current.length;
+    while (oldEnd > start && newEnd > start && previous[oldEnd - 1] === current[newEnd - 1]) { oldEnd--; newEnd--; }
+    if (newEnd > start) burstText(element, start, newEnd);
+  };
+  const composerBaseline = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element && !event.isComposing) updateConfettiText(element, false);
+  };
+  const composerInput = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element && !event.isComposing) updateConfettiText(element, true);
+  };
+  const composerCommit = event => {
+    const element = event.target.closest?.(composerSelector);
+    if (element) queueMicrotask(() => { if (element.isConnected) updateConfettiText(element, true); });
+  };
+  const startConfetti = () => {
+    if (confettiListening) return;
+    confettiListening = true;
+    document.addEventListener("focusin", composerBaseline, true);
+    document.addEventListener("beforeinput", composerBaseline, true);
+    document.addEventListener("compositionstart", composerBaseline, true);
+    document.addEventListener("compositionend", composerCommit, true);
+    document.addEventListener("input", composerInput, true);
+  };
+  const stopConfetti = () => {
+    document.removeEventListener("focusin", composerBaseline, true);
+    document.removeEventListener("beforeinput", composerBaseline, true);
+    document.removeEventListener("compositionstart", composerBaseline, true);
+    document.removeEventListener("compositionend", composerCommit, true);
+    document.removeEventListener("input", composerInput, true);
+    clearTimeout(typingTimer);
+    typingEffects.clear();
+    for (const block of maskedLines) clearTypingMask(block);
+    nextGlyph.input = nextGlyph.reply = 0;
+    for (const name of typingBuckets) window.CSS?.highlights?.delete(name);
+    confettiListening = false;
+    confettiText = new WeakMap();
+    for (const piece of confettiNodes) { piece.getAnimations().forEach(animation => animation.cancel()); piece.remove(); }
+    confettiNodes.clear();
+  };
   const inkSurface = '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-transcript-key][class*="commandRow-"], [data-local-conversation-item-target-ids]';
   const trackInk = (node, added) => {
     if (node.nodeType !== 1) return;
@@ -645,6 +821,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (flow) flow.startTime = 0;
   };
   const clearInk = () => {
+    stopConfetti();
     inkThread?.removeEventListener("animationstart", alignInk);
     inkObserver?.disconnect();
     inkVisibility?.disconnect();
@@ -656,8 +833,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!window.IntersectionObserver) return;
     const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
       || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
-    if (thread === inkThread) return;
+    if (thread === inkThread) { startConfetti(); return; }
     clearInk();
+    startConfetti();
     if (!thread) return;
     inkThread = thread;
     thread.addEventListener("animationstart", alignInk);
@@ -667,13 +845,32 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
     });
     trackInk(thread, true);
+    thread.querySelectorAll(animatedSelector).forEach(element => updateConfettiText(element, false));
     inkObserver = new MutationObserver(records => {
+      const animated = new Set();
       for (const record of records) {
         for (const node of record.removedNodes) trackInk(node, false);
-        for (const node of record.addedNodes) trackInk(node, true);
+        for (const node of record.addedNodes) {
+          trackInk(node, true);
+          if (node.nodeType !== 1) continue;
+          if (node.matches('[data-virtualized-turn]') || node.querySelector('[data-virtualized-turn]')) {
+            node.querySelectorAll(animatedSelector).forEach(element => updateConfettiText(element, false));
+          } else {
+            if (node.matches(animatedSelector)) animated.add(node);
+            node.querySelectorAll(animatedSelector).forEach(element => animated.add(element));
+          }
+        }
+        const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        const element = parent?.closest(animatedSelector);
+        if (element) animated.add(element);
+      }
+      for (const element of animated) {
+        if (!element.isConnected) continue;
+        if (!confettiText.has(element)) confettiText.set(element, "");
+        updateConfettiText(element, true);
       }
     });
-    inkObserver.observe(thread, { childList: true, subtree: true });
+    inkObserver.observe(thread, { childList: true, characterData: true, subtree: true });
   };
 
   const threadId = () => {
@@ -767,21 +964,112 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     positionTurnMeter();
   };
+  let usageView = "week", allowanceButton, profileShell;
+  const numeric = n => Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "—";
+  const dollars = n => Number.isFinite(n) ? "$" + n.toFixed(n < 1 ? 4 : 2) : "—";
+  const threadRows = () => {
+    const running = new Map((usageSnapshot?.analytics?.threads || []).map(t => [t.id, t]));
+    for (const row of document.querySelectorAll("[data-app-action-sidebar-thread-row]")) {
+      const id = row.getAttribute("data-app-action-sidebar-thread-id")?.replace(/^local:/, "");
+      if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
+      if (row.getAttribute("data-sidebar-indicator") === "working") {
+        running.set(id, { ...(running.get(id) || { id }), title: row.getAttribute("data-app-action-sidebar-thread-title") });
+      } else running.delete(id);
+    }
+    return [...running.values()];
+  };
+  const etaText = () => {
+    const week = usageSnapshot?.windows?.find(w => w.label === "7d");
+    if (week?.remainingPercent === 0) return "已用尽";
+    const seconds = usageSnapshot?.analytics?.etaSeconds;
+    if (!Number.isFinite(seconds)) return "待估";
+    if (week?.resetsAt && Date.now() / 1000 + seconds >= week.resetsAt) return "重置前够用";
+    const m = Math.max(1, Math.round(seconds / 60));
+    return "约" + (m >= 1440 ? Math.floor(m / 1440) + "天" + Math.floor(m % 1440 / 60) + "时"
+      : m >= 60 ? Math.floor(m / 60) + "时" + m % 60 + "分" : m + "分");
+  };
+  const sidebarUsage = count => {
+    for (const pane of document.querySelectorAll('[data-app-shell-focus-area="right-panel"]')) {
+      const split = Boolean(pane.querySelector(".thread-scroll-container, [data-includes-composer]"));
+      if (split !== pane.hasAttribute("data-dream-split")) pane.toggleAttribute("data-dream-split", split);
+    }
+    const profile = document.querySelector("[data-profile-scroll]")?.parentElement;
+    if (profile !== profileShell) {
+      profileShell?.removeAttribute("data-dream-profile-shell");
+      profile?.setAttribute("data-dream-profile-shell", "");
+      profileShell = profile;
+    }
+    const button = document.querySelector('[data-ds-part="sidebar"] button[aria-description*="%"] [data-transition-phase]')?.closest("button");
+    const viewer = document.querySelector(".codex-dialog [data-image-text-overflow], .codex-dialog [data-viewer-toolbar-drag-handle]");
+    if (viewer) setAttr("data-dream-viewing-image", "true");
+    else root.removeAttribute("data-dream-viewing-image");
+    if (button !== allowanceButton) {
+      allowanceButton?.removeAttribute("data-dream-allowance");
+      allowanceButton = button;
+    }
+    if (!button) return;
+    const value = button.getAttribute("aria-description").match(/(\d{1,3}(?:\.\d+)?)\s*%/)?.[1];
+    const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
+    if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
+  };
+  const usageBreakdown = rows => {
+    const a = usageSnapshot?.analytics;
+    const week = usageView === "week";
+    const tabs = `<div class="usage-tabs"><button data-usage="threads" aria-pressed="${!week}">并发 ${rows.length}</button>
+      <button data-usage="week" aria-pressed="${week}">周额度与 OpenCode</button></div>`;
+    if (!week) {
+      const total = rows.reduce((sum, row) => sum + (row.total || 0), 0);
+      const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+      const cards = rows.map(row => {
+        const rank = levels.indexOf(row.effort) + 1;
+        const percent = total && Number.isFinite(row.total) ? row.total / total * 100 : null;
+        return `<section class="usage-item thread-card" data-level="${rank}">
+          <div class="thread-heading"><strong>${escapeHtml(row.title || "对话 " + row.id.slice(0, 8))}</strong>
+          <span class="level">${rank ? levels[rank-1] : "未记录"}</span></div>
+          <div class="model">${escapeHtml(row.model || "等待模型记录")}${row.partial ? " · 部分记录" : ""}</div>
+          <div class="thread-heading"><b>${numeric(row.total)} Token</b><b>${percent === null ? "—" : percent.toFixed(1) + "%"}</b></div>
+          <div class="usage-track"><i style="width:${percent || 0}%"></i></div>
+          <div class="counters"><span>输入 ${numeric(row.input)}</span><span>缓存 ${numeric(row.cachedInput)}</span>
+          <span>输出 ${numeric(row.output)}</span><span>推理 ${numeric(row.reasoning)}</span></div>
+          <div class="thread-heading"><strong>API ≈ ${dollars(row.usd)}</strong><span>子代理 ${row.agentCount || 0}</span></div>
+        </section>`;
+      }).join("");
+      return tabs + `<div class="basis">占比按并发对话本轮已记录的 Token 计算。缓存计入输入，推理计入输出。</div>
+        <div class="thread-grid">${cards || "当前没有运行中的对话"}</div>`;
+    }
+    const sample = a?.sample;
+    const basis = a?.complete ? "按本周已用比例外推" : sample
+      ? `按最近 ${((sample.end - sample.start) / 3600000).toFixed(1)} 小时消耗的 ${sample.quotaPercent.toFixed(1)}% 外推，记录不全可能低估`
+      : "暂无足够的周额度变化样本";
+    const oc = usageSnapshot?.openCode;
+    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
+      + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}${row.active ? " · 最近" : ""}</b>
+        ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "暂无额度"}</div>`).join("") : oc ? "未发现可用账户" : "暂未取得 Magpie 数据")
+      + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
+        <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
+      + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>
+        <div>已记录　${numeric(m.total)} Token　${dollars(m.usd)}</div>
+        <div>整周约　${numeric(m.estimatedTokens)} Token　${dollars(m.estimatedUsd)}</div></section>`).join("");
+  };
   const renderUsage = () => {
     reconcileTurnMeter();
     if (!shadow) return;
+    const rows = threadRows();
+    sidebarUsage(rows.length);
     const compact = shadow.querySelector(".usage-compact");
     const detail = shadow.querySelector(".usage-detail");
     const meter = shadow.querySelector(".usage-meter");
     if (meter) meter.hidden = !settings.usageVisible;
     if (compact) {
       const total = usageSnapshot?.tokens?.total;
-      compact.innerHTML = `${usageWindowsHtml(true)}
+      compact.innerHTML = `<button data-usage="threads">并发 ${rows.length}</button>
+        <button data-usage="week" title="周额度预计耗尽时间，按最近最多 6 小时消耗估算">周余 ${etaText()}</button>
+        ${usageWindowsHtml(true)}
         <span class="usage-token-compact" title="今日 Token">T ${Number.isFinite(total) ? formatTokens(total) : "—"}</span>`;
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
-      detail.innerHTML = `${usageWindowsHtml(false)}
+      detail.innerHTML = `${usageBreakdown(rows)}${usageWindowsHtml(false)}
         <div class="token-summary">
           <span>今日 Token</span><b>${tokens ? formatTokens(tokens.total) : "—"}</b>
           <small>${tokens ? `输入 ${formatTokens(tokens.input)} · 缓存 ${formatTokens(tokens.cachedInput)} · 输出 ${formatTokens(tokens.output)}` : "等待今日 Codex 用量快照"}</small>
@@ -946,7 +1234,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <div class="settings-grid">
               ${EFFECT_RANGES.map((range) => `<label><span>${RANGE_LABELS[range]}</span><select data-effect-range="${range}">${effectOptions.map(([value, label]) => `<option value="${value}" ${settings.effects[range] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
             </div>
-            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>全窗口鼠标光晕与卡片倾斜</span></label>
+            <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>卡片与输入框跟随鼠标倾斜</span></label>
           </article>
           <article data-page="type" hidden>
             <div class="button-row">
@@ -1008,7 +1296,32 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       color:var(--ds-text, var(--color-text-secondary, currentColor)); font:500 11px/18px system-ui,sans-serif;
       font-variant-numeric:tabular-nums; white-space:pre; overflow:hidden; text-overflow:ellipsis;
       cursor:help; user-select:none; z-index:718; }
-    .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:280px; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
+    .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
+    .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
+    .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
+    .panel:has([data-page="usage"]:not([hidden]) .thread-grid) { width:min(960px,calc(100vw - 28px)); }
+    .thread-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr)); gap:10px; }
+    .thread-card { --tone:#697380; display:grid; gap:5px; min-width:0; background:rgba(255,255,255,.6); border:1px solid rgba(255,255,255,.45); }
+    .thread-card[data-level="1"] { --tone:#ccf3df; }
+    .thread-card[data-level="2"] { --tone:#8be0be; }
+    .thread-card[data-level="3"] { --tone:#4fbac2; }
+    .thread-card[data-level="4"] { --tone:#176d9b; }
+    .thread-card[data-level="5"] { --tone:#424994; }
+    .thread-card[data-level="6"] { --tone:#462670; }
+    .thread-card[data-level="7"] { --tone:#301648; }
+    .thread-card[data-level="8"] { --tone:#1f102f; }
+    .thread-heading,.counters { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+    .thread-heading strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .thread-card .model { color:#41505a; font-size:11px; }
+    .thread-card .usage-track i,.level { background:var(--tone); }
+    .level { color:white; font-weight:650; padding:1px 9px; font-size:11px; border-radius:12px; flex:none; }
+    .thread-card:is([data-level="1"],[data-level="2"],[data-level="3"]) .level { color:#0d3137; }
+    .counters { display:grid; grid-template-columns:1fr 1fr; gap:1px 5px; font-size:11px; }
+    .usage-tabs { display:flex; gap:6px; }
+    .usage-tabs button { font-size:12px; padding:6px 10px; }
+    .usage-item,.oc-row { background:rgba(255,255,255,.3); border-radius:12px; padding:10px 12px; font-size:12px; line-height:1.7; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+    .oc-row { display:flex; gap:6px; justify-content:space-between; flex-wrap:wrap; }
+    .basis { font-size:11px; line-height:1.6; opacity:.76; }
     .usage-compact { display:flex; align-items:center; gap:7px; height:100%; }
     .usage-window { display:grid; grid-template-columns:28px 1fr 36px; align-items:center; gap:7px; min-height:29px; font-size:12px; }
     .usage-window.compact { grid-template-columns:22px 48px 28px; gap:4px; min-height:18px; font-size:10px; }
@@ -1068,6 +1381,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     footer button.danger { border-color:rgba(183,39,39,.28); background:rgba(255,226,226,.48); color:#7f1717; font-weight:650; }
     footer button.danger:hover { background:rgba(255,210,210,.68); }
     footer button:disabled { cursor:wait; opacity:.62; }
+    @media (max-width:1070px) { .usage-token-compact { display:none; } .usage-window.compact { grid-template-columns:18px 26px 25px; } }
     @media (max-width:900px) { .usage-meter { display:none; } .launcher { right:118px; } }
     @media (prefers-reduced-motion:reduce) { .panel { animation:none; } }
   `;
@@ -1116,6 +1430,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const button = event.target.closest("button,[data-tab],.usage-meter");
     if (!button) return;
     if (button.classList.contains("launcher")) return setPanelOpen(!panelOpen);
+    const usageTarget = event.target.closest("[data-usage]");
+    if (usageTarget) {
+      usageView = usageTarget.dataset.usage;
+      setPanelOpen(true);
+      showTab("usage");
+      renderUsage();
+      panel.querySelector("main").scrollTop = 0;
+      return;
+    }
     if (button.classList.contains("usage-meter")) {
       setPanelOpen(true);
       return showTab("usage");
@@ -1294,18 +1617,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     pointerFrame = 0;
     pointerSample = null;
     resetActiveGlass();
-    const light = document.getElementById(LIGHT_ID);
-    if (light) light.hidden = true;
   };
   const paintPointer = () => {
     pointerFrame = 0;
     const { target, clientX, clientY } = pointerSample;
     pointerSample = null;
-    const light = document.getElementById(LIGHT_ID);
-    if (light) {
-      light.style.transform = `translate3d(${clientX}px,${clientY}px,0) translate(-50%,-50%)`;
-      light.hidden = false;
-    }
     const candidate = target?.closest?.('[data-ds-part="composer"]') || target?.closest?.(glassSelector);
     if (!candidate || host?.contains(candidate) || candidate.closest(
       '[data-user-message-bubble],[data-markdown-text-style],[role="menu"],[data-radix-popper-content-wrapper]'
@@ -1475,7 +1791,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     document.getElementById(HOST_ID)?.remove();
     document.getElementById(MEDIA_ID)?.remove();
     document.getElementById(CHROME_GLASS_ID)?.remove();
-    document.getElementById(LIGHT_ID)?.remove();
     mediaLayer = document.createElement("div");
     mediaLayer.id = MEDIA_ID;
     mediaLayer.innerHTML = '<canvas data-dream-particles="ripples"></canvas><canvas data-dream-particles="leaves"></canvas>';
@@ -1485,11 +1800,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     chromeGlassLayer = document.createElement("div");
     chromeGlassLayer.id = CHROME_GLASS_ID;
     chromeGlassLayer.setAttribute("aria-hidden", "true");
+    chromeGlassLayer.innerHTML = `<svg width="0" height="0"><defs>
+      <linearGradient id="dream-week-spectrum" x2="1" y2="1">
+        <stop stop-color="#00c899"/><stop offset=".28" stop-color="#038ff5"/>
+        <stop offset=".55" stop-color="#9c38fe"/><stop offset=".78" stop-color="#ff3586"/>
+        <stop offset="1" stop-color="#ff9e16"/>
+      </linearGradient></defs></svg>`;
     mediaLayer.after(chromeGlassLayer);
-    const light = document.createElement("div");
-    light.id = LIGHT_ID;
-    light.hidden = true;
-    document.body.appendChild(light);
     host = document.createElement("div");
     host.id = HOST_ID;
     host.setAttribute("data-dream-skin-ui", "true");
@@ -1498,6 +1815,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
     shadow.addEventListener("click", onShadowClick);
+    shadow.addEventListener("keydown", event => {
+      if (event.target.matches('[data-usage][role="button"]') && ["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        event.target.click();
+      }
+    });
     shadow.addEventListener("change", onShadowChange);
     resizeObserver = new ResizeObserver(sizeCanvases);
     resizeObserver.observe(document.documentElement);
@@ -1561,6 +1884,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     window.removeEventListener("blur", onPrimaryPointerRelease);
     window.removeEventListener("resize", onBrowserResize);
     if (browserReflowTimer) clearTimeout(browserReflowTimer);
+    root.removeAttribute("data-dream-viewing-image");
+    allowanceButton?.removeAttribute("data-dream-allowance");
+    profileShell?.removeAttribute("data-dream-profile-shell");
+    document.querySelectorAll("[data-dream-split]").forEach(e => e.removeAttribute("data-dream-split"));
     clearInk();
     turnResize?.disconnect();
     window.removeEventListener("scroll", positionTurnMeter, true);
@@ -1586,7 +1913,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       nativeGroup.removeAttribute("data-dream-native-suggestions");
     }
     hiddenSuggestions.clear();
-    document.getElementById(LIGHT_ID)?.remove();
     if (importedWallpaperUrl) URL.revokeObjectURL(importedWallpaperUrl);
     if (importedFontUrl) URL.revokeObjectURL(importedFontUrl);
     if (globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ === updateUsage) {
@@ -1627,6 +1953,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     threadId,
     reconcile() {
       observeInk();
+      sidebarUsage(threadRows().length);
       reconcileCapabilityCards();
       reconcileTurnMeter();
     },

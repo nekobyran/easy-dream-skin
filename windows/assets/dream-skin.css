@@ -2196,22 +2196,8 @@ html[data-dream-skin="active"][data-dream-glass-motion="on"] [data-dream-glass-a
   transform-style: preserve-3d;
   transition: transform 80ms linear, border-color 160ms ease, box-shadow 160ms ease;
 }
-html[data-dream-skin="active"] #dream-skin-pointer-light {
-  position: fixed;
-  z-index: 1500;
-  top: 0;
-  left: 0;
-  width: 310px;
-  height: 310px;
-  border-radius: 50%;
-  pointer-events: none;
-  mix-blend-mode: screen;
-  background: radial-gradient(circle, rgb(255 255 255 / .38), rgb(148 255 206 / .16) 38%, transparent 70%);
-  contain: strict;
-}
 @media (prefers-reduced-motion: reduce) {
   html[data-dream-skin="active"] [data-dream-glass-active] { transform: none !important; transition: none !important; }
-  html[data-dream-skin="active"] #dream-skin-pointer-light { display: none !important; }
 }
 
 /* Adjacent material rectangles share a single chrome backdrop without a
@@ -2359,14 +2345,14 @@ html[data-dream-skin="active"] .thread-scroll-container
 @supports (background-clip: text) {
   @media screen and (forced-colors: none) {
     html[data-dream-skin="active"] {
-      --nahida-start: #0057de;
+      --nahida-start: #ce1748;
       --nahida-halo: rgb(72 107 155 / .19);
-      --nahida-ink: var(--nahida-start), #6321dd, #a609b6, #d00b65, #8e1fc4, #125cdb, #007e97, #008360;
+      --nahida-ink: var(--nahida-start), #ce5200, #957000, #008044, #007f9d, #174de1, #8621d2;
     }
     html[data-dream-skin="active"][data-dream-shell="dark"] {
-      --nahida-start: #b7e4ff;
+      --nahida-start: #ff949e;
       --nahida-halo: rgb(164 207 249 / .22);
-      --nahida-ink: var(--nahida-start), #d6baff, #f8baff, #ffbcdc, #e7bcff, #b0d9ff, #8bf8ff, #9cffda;
+      --nahida-ink: var(--nahida-start), #ffbe80, #ffeb78, #71fca3, #70ebff, #8fbaff, #d3a4ff;
     }
     /* The first paint must not wait for the visibility observer. */
     html[data-dream-skin="active"] .thread-scroll-container
@@ -2393,8 +2379,8 @@ html[data-dream-skin="active"] .thread-scroll-container
     }
     html[data-dream-skin="active"] .thread-scroll-container
       [data-response-update-host] [data-markdown-animated] [class*="FadeIn-"]:not(:is(pre, code, a, button) *) {
-      opacity: 1 !important;
-      animation: var(--nahida-entry, none) !important;
+      opacity: 1;
+      animation: none !important;
       -webkit-text-fill-color: inherit !important;
     }
     html[data-dream-skin="active"] .thread-scroll-container ::selection {
@@ -2409,11 +2395,6 @@ html[data-dream-skin="active"] .thread-scroll-container
   from { background-position: 0px 50%; }
   to { background-position: -320px 50%; }
 }
-@keyframes nahida-arrival {
-  from { text-shadow: 0 0 3px rgb(90 163 220 / .42); }
-  to { text-shadow: 0 0 2px var(--nahida-halo); }
-}
-
 @property --nahida-ring-angle {
   syntax: "<angle>";
   inherits: false;
@@ -2450,7 +2431,6 @@ html[data-dream-skin="active"] .thread-scroll-container
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   html[data-dream-skin="active"] {
     --nahida-orbit: nahida-orbit 4s steps(120) infinite;
-    --nahida-entry: nahida-arrival 240ms ease-out;
   }
   html[data-dream-skin="active"] .thread-scroll-container
     :is([data-dream-ink-visible], [data-response-update-host] [data-markdown-animated]) {
@@ -2463,7 +2443,7 @@ html[data-dream-skin="active"] .thread-scroll-container
   html[data-dream-skin="active"] [data-ds-part="sidebar"]
     [data-app-action-sidebar-thread-row][data-sidebar-indicator="working"] [data-loading-indicator] {
     position: relative;
-    filter: drop-shadow(0 0 2px #49ccffcc) drop-shadow(0 0 3px #ab66ff80);
+    filter: drop-shadow(0 0 2px #49ccff99) drop-shadow(0 0 2px #ab66ff60);
   }
   html[data-dream-skin="active"] [data-ds-part="sidebar"]
     [data-app-action-sidebar-thread-row][data-sidebar-indicator="working"] [data-loading-indicator] > svg {
@@ -2476,9 +2456,133 @@ html[data-dream-skin="active"] .thread-scroll-container
     inset: 1px;
     border-radius: 50%;
     background: conic-gradient(#00ddaf, #008aff, #8038ff, #f32baa, #ff9524, #d7f433, #00ddaf);
-    mask: radial-gradient(closest-side, transparent 57%, #000 66%);
+    mask: radial-gradient(closest-side, transparent 74%, #000 83%);
     pointer-events: none;
   }
+}
+
+/* Frost the actual painted surfaces, not the transparent positioning hosts. */
+@layer properties {
+  html[data-dream-skin="active"] :is([data-summary-panel-variant],
+      [data-radix-popper-content-wrapper] > [role="tooltip"],
+      [popover][role="tooltip"], [role="dialog"] > [data-anchor-positioning],
+      [data-profile-scroll] section.rounded-2xl, [data-profile-scroll] [class~="rounded-2xl"].bg-surface) {
+    background: rgb(var(--ds-panel-rgb) / .32) !important;
+    backdrop-filter: var(--dream-filter-sidebar) !important;
+    color: rgb(var(--ds-text-rgb)) !important;
+  }
+  html[data-dream-skin="active"] :is([data-radix-popper-content-wrapper] > [role="tooltip"], [popover][role="tooltip"]) {
+    box-shadow: 0 3px 14px rgb(16 44 52 / .14) !important;
+    text-shadow: none !important;
+  }
+  html[data-dream-skin="active"] :is([role="tooltip"] kbd, [role="tooltip"] span) {
+    color: inherit !important;
+  }
+  html[data-dream-skin="active"] :is([class*="anchorHost-"][role="dialog"],
+      [data-summary-panel-variant] section > header, [data-dream-profile-shell]) {
+    background: transparent !important;
+    backdrop-filter: none !important;
+  }
+}
+html[data-dream-skin="active"] [data-dream-allowance] {
+  width: 116px !important;
+  min-width: 116px !important;
+  justify-content: flex-end !important;
+  height: 38px;
+  flex: none;
+  gap: 4px;
+  padding-inline: 3px !important;
+  display: inline-flex;
+  align-items: center;
+}
+html[data-dream-skin="active"] [data-dream-allowance]::after {
+  content: attr(data-dream-allowance) !important;
+  position: static !important;
+  order: -1;
+  width: auto !important;
+  height: auto !important;
+  flex: 1;
+  background: transparent !important;
+  pointer-events: none;
+  white-space: pre;
+  font: 600 10px/15px "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+html[data-dream-skin="active"] [data-dream-allowance] path[stroke-dashoffset] {
+  stroke: url("#dream-week-spectrum") !important;
+}
+
+@layer properties {
+  html[data-dream-skin="active"] [data-summary-panel-variant] header::before,
+  html[data-dream-skin="active"] [data-summary-panel-variant] header::after {
+    background: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-dream-skin="active"] [data-codex-composer-root]
+    :is([data-composer-request-card],[data-composer-goal-card],[data-goal-banner],
+      [class*="goalBanner-"], [class*="goalCard-"], [class*="rounded-2xl"][class*="bg-surface"]) {
+    background: rgb(var(--ds-panel-rgb) / .32) !important;
+    backdrop-filter: var(--dream-filter-sidebar) !important;
+    box-shadow: none !important;
+    border-color: transparent !important;
+  }
+  html[data-dream-skin="active"] [data-ds-part="composer"] .ProseMirror {
+    font-weight: 400 !important;
+  }
+  html[data-dream-skin="active"] .thread-scroll-container [data-activity-text-slot] [class*="cadencedShimmer-"] {
+    background: linear-gradient(90deg,var(--nahida-ink),var(--nahida-ink),var(--nahida-ink),var(--nahida-start)) 0 50% / 960px 100%;
+    background-clip: text;
+    -webkit-text-fill-color: transparent !important;
+    animation: var(--nahida-motion-status, none);
+  }
+  html[data-dream-skin="active"] .thread-scroll-container [data-activity-text-slot] [class*="cadencedShimmerSweep-"] { display: none !important; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  html[data-dream-skin="active"] { --nahida-motion-status: nahida-flow 3s steps(90) infinite; }
+}
+html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-host { display: none !important; }
+:root::highlight(ds-typing-0) { color: rgb(var(--ds-text-rgb) / 0.0); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-1) { color: rgb(var(--ds-text-rgb) / 0.125); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-2) { color: rgb(var(--ds-text-rgb) / 0.25); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-3) { color: rgb(var(--ds-text-rgb) / 0.375); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-4) { color: rgb(var(--ds-text-rgb) / 0.5); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-5) { color: rgb(var(--ds-text-rgb) / 0.625); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-6) { color: rgb(var(--ds-text-rgb) / 0.75); -webkit-text-fill-color: currentColor; text-shadow: none; }
+:root::highlight(ds-typing-7) { color: rgb(var(--ds-text-rgb) / 0.875); -webkit-text-fill-color: currentColor; text-shadow: none; }
+
+/* A settings page has a clear shell and one frosted layer per group. */
+@layer properties {
+  html[data-dream-skin="active"] [data-settings-panel] > [class~="electron:bg-surface"],
+  html[data-dream-skin="active"] [data-app-shell-focus-area="right-panel"][data-dream-split],
+  html[data-dream-skin="active"] [data-dream-split] :is([data-includes-composer], .thread-scroll-container, [class~="bg-surface"]) {
+    background: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  html[data-dream-skin="active"] [data-settings-panel] [class~="group/settings"]
+    :is([class*="after:inset-x-4"], [class*="settings-card"], [class*="settingsCard-"]) {
+    border-radius: 16px !important;
+    background: rgb(var(--ds-panel-rgb) / .32) !important;
+    backdrop-filter: var(--dream-filter-sidebar) !important;
+  }
+  html[data-dream-skin="active"] [data-dream-split]::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: 0 auto 0 0;
+    width: 2px;
+    z-index: 3;
+    background: linear-gradient(#ff4365,#ff9235,#fcda37,#38ce75,#08c6e7,#3465ff,#b04eff,#ff4365) 0 0 / 100% 320px;
+    animation: nahida-divider 4s linear infinite;
+  }
+}
+@keyframes nahida-divider {
+  to { background-position: 0 320px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-dream-skin="active"] [data-dream-split]::before { animation: none !important; }
 }
 
 /* Windows 26.930 application-menu chrome already overlays the painted main.

@@ -2,6 +2,7 @@
 param(
   [int]$Port = 9335,
   [switch]$RestartExisting,
+  [switch]$OpenDesktop,
   [switch]$PromptRestart,
   [string]$ProfilePath,
   [switch]$ForegroundInjector,
@@ -110,6 +111,26 @@ try {
   $node = Get-DreamSkinNodeRuntime
   $currentCodex = Get-DreamSkinCodexInstall
   $codex = $currentCodex
+  if ($OpenDesktop) {
+    # Do not activate the Store package a second time with a different profile.
+    if (-not (Test-DreamSkinTrayActive)) {
+      $trayPath = Join-Path $PSScriptRoot 'tray-dream-skin.ps1'
+      Assert-DreamSkinNoReparseComponents -Path $trayPath
+      $trayArgs = '-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File ' +
+        (ConvertTo-DreamSkinProcessArgument -Value $trayPath)
+      Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $trayArgs -WindowStyle Hidden
+    }
+    if (@(Get-DreamSkinCodexProcesses -Codex $currentCodex).Count -gt 0) {
+      if (-not (Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)) {
+        Write-Warning 'The running Codex window could not be brought forward. No new instance was launched.'
+      }
+      return
+    }
+    if (Test-DreamSkinPaused -StateRoot $StateRoot) {
+      $null = Start-DreamSkinCodex -Codex $currentCodex
+      return
+    }
+  }
   $language = Resolve-DreamSkinLanguage -StateRoot $StateRoot
   $themePaths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   Ensure-DreamSkinManagedDirectory -Path $themePaths.Root -Root $themePaths.Root

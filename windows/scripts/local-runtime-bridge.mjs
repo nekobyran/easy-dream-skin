@@ -21,6 +21,7 @@ const MAX_STATIC_DIRECTORY_ENTRIES = 2048;
 const MAX_USAGE_TAIL_BYTES = 1024 * 1024;
 const MAX_USAGE_FILES = 160;
 const usageRecordCache = new Map();
+const analyticsCache = new Map();
 const MEDIA_TYPES = new Map([
   [".apng", "image/apng"],
   [".avif", "image/avif"],
@@ -393,7 +394,7 @@ const usageFiles = async (codexHome) => {
     ...sorted.slice(0, MAX_USAGE_FILES),
   ];
   return [...new Map(selected.map((entry) => [entry.path, entry])).values()]
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    .sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_USAGE_FILES);
 };
 
 const readTail = async (entry, limit = MAX_USAGE_TAIL_BYTES) => {
@@ -471,6 +472,8 @@ const subtractTokenTotals = (latest, baseline) => {
 // Standard USD per million tokens (input, cache hit, output).
 // https://developers.openai.com/api/docs/pricing — 2026-12-12
 const standardRates = new Map([
+  // OpenCode list price before temporary discounts, https://opencode.ai/console/models
+  ["opencode-go/deepseek-v4.1-flash", [0.30, 0.006, 1.20]],
   ["gpt-6.3-astra", [8, 0.4, 40]], ["gpt-6.2-astra", [8, 0.4, 40]],
   ["gpt-6.2-sol", [2, 0.1, 10]], ["gpt-6.1-sol", [2, 0.1, 10]],
   ["gpt-6.1-terra", [1, 0.05, 5]], ["gpt-6-luna", [0.1, 0.01, 0.5]],
@@ -484,7 +487,7 @@ function requestCost(model, usage) {
   const rate = standardRates.get(model);
   if (!rate) return null;
   const [input, hit, output] = rate;
-  const long = usage.input_tokens > 272000;
+  const long = !model.startsWith("opencode-go/") && usage.input_tokens > 272000;
   const cached = usage.cached_input_tokens ?? 0;
   const written = usage.cache_write_input_tokens ?? 0;
   const normal = usage.input_tokens - cached - written;
@@ -566,7 +569,193 @@ const readUsageRecords = async (entry) => {
   return records;
 };
 
-export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions) {
+// Only derived counters and model identifiers leave this process. A truncated tail
+// cannot establish that its first task is still running or cover a whole week.
+async function analyticsRecords(entry, longTail = false) {
+  const cached = analyticsCache.get(entry.path);
+  const limit = longTail ? 16 * MAX_USAGE_TAIL_BYTES : MAX_USAGE_TAIL_BYTES;
+  if (cached && cached.size === entry.size && cached.mtimeMs === entry.mtimeMs &&
+      (!longTail || cached.limit >= limit || entry.size <= cached.limit)) return cached.value;
+  const append = cached && entry.size > cached.size && entry.size - cached.size <= MAX_USAGE_TAIL_BYTES &&
+    (!longTail || cached.limit >= limit || cached.size <= cached.limit);
+  const handle = await fs.open(entry.path, "r");
+  let source = cached?.value.source ?? null;
+  let text;
+  try {
+    if (!cached) {
+      const bytes = Buffer.alloc(Math.min(entry.size, 65536));
+      const result = await handle.read(bytes, 0, bytes.length, 0);
+      try { source = JSON.parse(bytes.subarray(0, result.bytesRead).toString("utf8").split("\n")[0])?.payload?.source; } catch { source = null; }
+    }
+    const offset = append ? Math.max(0, cached.size - 65536) : Math.max(0, entry.size - limit);
+    const bytes = Buffer.alloc(entry.size - offset);
+    const result = await handle.read(bytes, 0, bytes.length, offset);
+    text = bytes.subarray(0, result.bytesRead).toString("utf8");
+    if (offset > 0) text = text.slice(text.indexOf("\n") + 1);
+  } finally { await handle.close(); }
+  const events = append ? [...cached.value.events] : [];
+  // Appended bytes overlap the previous tail so an unfinished JSON line can complete.
+  // The prefix before the overlap is discarded and cached events are deduplicated below.
+  for (const line of text.split(/\r?\n/)) {
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    try {
+      const record = JSON.parse(line);
+      const time = Date.parse(record.timestamp);
+      if (Number.isFinite(time)) events.push({ time, type: record.type, data: record.payload });
+    } catch { /* Partial boundary line. */ }
+  }
+  const unique = new Map(events.map(event => [JSON.stringify(event), event]));
+  const parsedEvents = [...unique.values()];
+  let initialEffort = append ? cached.value.initialEffort : null;
+  let initialModel = append ? cached.value.initialModel : null;
+  const offset = Math.max(0, entry.size - limit);
+  if (!append && offset > 0 && parsedEvents.find(event => event.type === "turn_context" || event.data?.type === "token_count")?.type !== "turn_context") {
+    const handle = await fs.open(entry.path, "r");
+    try {
+      let end = offset;
+      const lower = Math.max(0, offset - 16 * MAX_USAGE_TAIL_BYTES);
+      while (end > lower && !initialModel) {
+        const begin = Math.max(lower, end - MAX_USAGE_TAIL_BYTES);
+        const bytes = Buffer.alloc(end - begin);
+        const result = await handle.read(bytes, 0, bytes.length, begin);
+        const lines = bytes.subarray(0, result.bytesRead).toString("utf8").split(/\r?\n/);
+        lines.shift(); lines.pop();
+        let boundary = false;
+        for (const line of lines.reverse()) {
+          if (!/"(?:turn_context|task_started)"/.test(line)) continue;
+          try {
+            const record = JSON.parse(line);
+            if (record.type === "turn_context" && typeof record.payload?.model === "string") {
+              initialModel = record.payload.model;
+              initialEffort = record.payload.effort;
+            }
+            if (record.type === "turn_context" || record.payload?.type === "task_started") { boundary = true; break; }
+          } catch { /* Ignore partial records. */ }
+        }
+        if (boundary) break;
+        end = begin + (begin > lower ? Math.min(65536, end - begin - 1) : 0);
+      }
+    } finally { await handle.close(); }
+  }
+  const clipped = parsedEvents.length > 20000;
+  const value = { source, initialModel, initialEffort, events: clipped ? parsedEvents.slice(-20000) : parsedEvents,
+    truncated: clipped || (append ? cached.value.truncated : entry.size > limit) };
+  analyticsCache.set(entry.path, { size: entry.size, mtimeMs: entry.mtimeMs, limit: append ? cached.limit : limit, value });
+  return value;
+}
+
+export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesCapped = false) {
+  const duration = weeklyWindow?.windowMinutes * 60000;
+  const reset = weeklyWindow?.resetsAt * 1000;
+  const start = Number.isFinite(reset) && duration > 0 ? reset - duration : null;
+  const byModel = new Map();
+  const threads = [];
+  const quota = [];
+  const childParents = new Map();
+  const activeChildren = [];
+  const samples = [];
+  let complete = !filesCapped && start !== null && reset > now;
+
+  for (const file of files) {
+    const parentId = file.source?.subagent?.thread_spawn?.parent_thread_id;
+    if (parentId && file.id) childParents.set(file.id, parentId);
+    if (file.truncated && file.mtimeMs >= start && (!file.events.length || file.events[0].time > start)) complete = false;
+    let active = file.visibleActive && file.truncated ? { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0, partial: true } : null;
+    let model = file.initialModel ?? null, previous = null;
+    if (active) Object.assign(active, { model, effort: file.initialEffort });
+    for (const event of file.events) {
+      const data = event.data;
+      if (!data) continue;
+      if (event.type === "turn_context") {
+        model = typeof data.model === "string" ? data.model : null;
+        if (active) Object.assign(active, { model, effort: data.effort });
+        continue;
+      }
+      if (event.type !== "event_msg") continue;
+      if (data.type === "task_started") {
+        active = { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0 };
+        model = null;
+      } else if (data.type === "task_complete" || data.type === "turn_aborted") active = null;
+      else if (data.type === "token_count") {
+        const current = data.info?.total_token_usage?.total_tokens;
+        const usage = data.info?.last_token_usage;
+        const window = [data.rate_limits?.primary, data.rate_limits?.secondary]
+          .map(item => normalizeWindow(item, ""))
+          .find(item => item && weeklyWindow && item.windowMinutes === weeklyWindow.windowMinutes && item.resetsAt === weeklyWindow.resetsAt && data.rate_limits?.limit_id === weeklyWindow.limitId);
+        if (window && event.time >= now - 6 * 3600000 && event.time <= now) quota.push({ time: event.time, used: window.usedPercent });
+        if (!usage || (Number.isFinite(current) && current === previous)) continue;
+        if (Number.isFinite(current)) previous = current;
+        const totals = tokenTotals(usage);
+        const cost = requestCost(model, usage);
+        if (model) samples.push({ time: event.time, model, total: totals.total, usd: cost });
+        if (active) {
+          active.model = model;
+          addTokenTotals(active, totals);
+          active.usd = active.usd === null || cost === null ? null : active.usd + cost;
+        }
+        if (start !== null && event.time >= start && event.time < reset) {
+          const key = model || "unknown";
+          const item = byModel.get(key) || { model: key, total: 0, usd: 0 };
+          item.total += totals.total;
+          item.usd = item.usd === null || cost === null ? null : item.usd + cost;
+          byModel.set(key, item);
+        }
+      }
+    }
+    if (parentId) {
+      if (active && file.mtimeMs >= now - 1800000) activeChildren.push(active);
+      continue;
+    }
+    if (active && file.id && (file.visibleActive || (typeof file.source === "string" && file.mtimeMs >= now - 1800000))) {
+      if (!/^(minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(active.effort)) active.effort = null;
+      threads.push(active);
+    }
+  }
+  const parents = new Map(threads.map(thread => [thread.id, thread]));
+  for (const child of activeChildren) {
+    let id = child.id;
+    const visited = new Set();
+    while (childParents.has(id) && !visited.has(id)) {
+      visited.add(id);
+      id = childParents.get(id);
+    }
+    const parent = parents.get(id);
+    if (parent) parent.agentCount = (parent.agentCount || 0) + 1;
+  }
+  const total = threads.reduce((sum, item) => sum + item.total, 0);
+  for (const item of threads) item.sharePercent = total > 0 ? 100 * item.total / total : null;
+  quota.sort((a, b) => a.time - b.time);
+  let etaSeconds = null;
+  const first = quota[0], last = quota.at(-1);
+  if (first && last && now - last.time <= 300000 && last.time - first.time >= 60000 && last.used > first.used &&
+      weeklyWindow.remainingPercent > 0) {
+    etaSeconds = weeklyWindow.remainingPercent * ((last.time - first.time) / 1000) / (last.used - first.used);
+  }
+  const used = weeklyWindow?.usedPercent;
+  const delta = first && last && last.time - first.time >= 60000 ? last.used - first.used : 0;
+  const sampleModels = new Map();
+  if (delta > 0) for (const sample of samples) {
+    if (sample.time <= first.time || sample.time > last.time) continue;
+    const item = sampleModels.get(sample.model) || { total: 0, usd: 0 };
+    item.total += sample.total;
+    item.usd = item.usd === null || sample.usd === null ? null : item.usd + sample.usd;
+    sampleModels.set(sample.model, item);
+  }
+  const models = [...byModel.values()].map(item => {
+    const sample = sampleModels.get(item.model);
+    return { ...item,
+      estimatedTokens: complete && used > 0 ? item.total * 100 / used : sample ? sample.total * 100 / delta : null,
+      estimatedUsd: complete && used > 0 ? (item.usd === null ? null : item.usd * 100 / used) :
+        (sample?.usd != null ? sample.usd * 100 / delta : null),
+    };
+  });
+  return { threads, childIds: [...childParents.keys()], etaSeconds, models, complete, weekStart: start, weekReset: reset,
+    sample: delta > 0 ? { start: first.time, end: last.time, quotaPercent: delta, complete: false } : null,
+    basis: "Local token_count snapshots. Incomplete weekly estimates extrapolate attributable model usage in the observed quota interval; omitted files or truncated logs can reduce the sample. ETA uses quota change over up to six hours." };
+
+}
+
+export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set()) {
   const today = localDayKey(new Date());
   const aggregate = { input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0 };
   const seenDeltas = new Set();
@@ -574,10 +763,13 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   let latestLimits = null;
   let contextWindow = null;
 
-  for (const entry of await usageFiles(codexHome)) {
+  const entries = await usageFiles(codexHome);
+  const analyticsFiles = [];
+  for (const entry of entries) {
     const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(entry.path)?.[1];
     if (sessions && id) sessions.set(id.toLowerCase(), entry);
     const records = await readUsageRecords(entry);
+    analyticsFiles.push({ id: id?.toLowerCase() ?? null, mtimeMs: entry.mtimeMs, visibleActive: activeIds.has(id?.toLowerCase()), ...await analyticsRecords(entry, activeIds.has(id?.toLowerCase())) });
     if (!records.length) continue;
     const sorted = [...records].sort((a, b) => a.timestampMs - b.timestampMs);
     for (const item of sorted) {
@@ -624,9 +816,16 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
     normalizeWindow(limits.secondary, "Secondary"),
     normalizeWindow(limits.primary, "Primary"),
   ].filter(Boolean).sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity)) : [];
+  const weeklyWindow = windows.find(window => window.label === "7d");
+  if (weeklyWindow) weeklyWindow.limitId = limits?.limit_id;
+  const analytics = summarizeAnalytics(analyticsFiles, weeklyWindow, Date.now(), entries.length >= MAX_USAGE_FILES);
+  const selectedPaths = new Set(entries.map(entry => entry.path));
+  for (const key of usageRecordCache.keys()) if (!selectedPaths.has(key)) usageRecordCache.delete(key);
+  for (const key of analyticsCache.keys()) if (!selectedPaths.has(key)) analyticsCache.delete(key);
   return {
     capturedAt: latest ? String(latest.record.timestamp || new Date(latest.timestampMs).toISOString()) : null,
     planType: typeof limits?.plan_type === "string" ? limits.plan_type : null,
+    analytics,
     windows,
     tokens: {
       ...aggregate,
@@ -686,13 +885,46 @@ const serveFile = async (request, response, filePath) => {
   stream.pipe(response);
 };
 
+// Magpie owns provider authentication. Only export numeric allowance windows.
+async function openCodeAllowances() {
+  if (process.platform !== "win32" || !await exists(path.join(os.homedir(), ".config", "magpie"), "directory")) return [];
+  const labels = new Map([["5 hours", "5h"], ["7 days", "7d"], ["Month", "月"]]);
+  for (const directory of (process.env.PATH || "").split(path.delimiter)) {
+    if (!/^[A-Za-z]:[\\\\/]/.test(directory)) continue;
+    const exe = path.join(directory, "magpie.exe");
+    if (!await exists(exe)) continue;
+    if ((await fs.realpath(exe)).toLowerCase() !== path.resolve(exe).toLowerCase()) continue;
+    const { stdout } = await execFileAsync(exe, ["quota", "opencode-go", "--json"],
+      { windowsHide: true, timeout: 15000, maxBuffer: 256 * 1024 });
+    const rows = JSON.parse(stdout);
+    if (!Array.isArray(rows) || rows.length > 256) throw new Error("Invalid Magpie allowance response");
+    return rows.filter(row => row?.provider === "opencode-go").map(row => ({
+      active: row.last === true,
+      windows: (Array.isArray(row.windows) ? row.windows : []).flatMap(w => {
+        const label = labels.get(w?.name);
+        return label && Number.isFinite(w.remaining) && w.remaining >= 0 && w.remaining <= 100
+          ? [{ label, remaining: w.remaining, resetsAt: Date.parse(w.resetsAt) || null }] : [];
+      }),
+    }));
+  }
+  return [];
+}
+
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
   const sessions = new Map();
   const summaries = new WeakMap();
-  const refreshUsage = () => {
+  let nextQuotaCheck = 0, openCode = null;
+  const refreshUsage = async (activeIds = new Set()) => {
+    if (!options.codexHome && Date.now() >= nextQuotaCheck) {
+      nextQuotaCheck = Date.now() + 60000;
+      openCodeAllowances().then(rows => { openCode = rows; }, () => {
+        openCode = null;
+        console.warn("[dream-skin] Magpie allowance unavailable");
+      });
+    }
     sessions.clear();
-    return readLatestCodexUsage(options.codexHome, sessions);
+    return { ...await readLatestCodexUsage(options.codexHome, sessions, activeIds), openCode };
   };
   let usage = null;
   try {

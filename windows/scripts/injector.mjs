@@ -2096,7 +2096,12 @@ async function runWatch(options) {
       if (!paused && Date.now() - lastUsageRefreshAt >= 5000) {
         lastUsageRefreshAt = Date.now();
         try {
-          const usage = await localBridge.refreshUsage();
+          const visibleIds = await Promise.allSettled([...sessions.values()].map((session) =>
+            session.evaluate(`Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="working"]'), row => row.getAttribute('data-app-action-sidebar-thread-id'))`)));
+          const activeIds = new Set(visibleIds.flatMap(result => result.status === "fulfilled" && Array.isArray(result.value)
+            ? result.value.map(value => /^local:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(value)?.[1]?.toLowerCase()).filter(Boolean)
+            : []));
+          const usage = await localBridge.refreshUsage(activeIds);
           localBridge.config.usage = usage;
           const updates = await Promise.allSettled([...sessions.values()].map((session) =>
             updateUsageInSession(session, usage, localBridge)));
