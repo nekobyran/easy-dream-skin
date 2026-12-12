@@ -31,7 +31,7 @@
 
 安装包包含运行时。首次运行、更新和卸载见 [Windows 安装说明](./docs/install-windows.md)。
 
-本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。在 DreamSkin 的「设置与维护」中手动添加 OpenCode Go 密钥，周额度面板可显示最多 8 个账户的余额。密钥按当前 Windows 用户加密保存在本机，仅发送给 OpenCode 查询额度。详见[版本说明](docs/releases/v1.6.0.md)。
+本版默认尝试恢复因桌面退出而中断的本地任务，可能继续调用工具并消耗额度。在 DreamSkin 的「设置与维护」中手动添加 OpenCode Go 密钥，周额度面板可显示最多 8 个账户的余额。密钥按当前 Windows 用户加密保存在本机，仅发送给 OpenCode 查询额度。详见[版本说明](docs/releases/v1.6.1.md)。
 
 ## 主题库和外观编辑
 

@@ -3,8 +3,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -1073,13 +1073,166 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "-
   await observePlainDesktop(...args);
 }
 
+// Never infer a quota increase from a missing window, a plan switch or a
+// different account. Only the official client's live 7-day meter can trigger.
+export function weeklyReading(result) {
+  const limits = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+  const window = [limits?.primary, limits?.secondary].find(w => w?.windowDurationMins === 10080);
+  if (limits?.limitId !== "codex" || !window || !Number.isFinite(window.usedPercent) ||
+      window.usedPercent < 0 || window.usedPercent > 100 || !Number.isSafeInteger(window.resetsAt) ||
+      typeof result.accountId !== "string" || !result.accountId) return null;
+  const account = createHash("sha256").update(JSON.stringify([result.accountId, limits.planType])).digest("hex");
+  return { account, remaining: 100 - window.usedPercent, reset: window.resetsAt };
+}
+
+export function weeklyRise(previous, current) {
+  return !!current && previous?.account === current.account &&
+    Number.isFinite(previous.remaining) && previous.remaining >= 0 && previous.remaining < current.remaining &&
+    Number.isSafeInteger(previous.reset) && current.reset >= previous.reset &&
+    (current.remaining === 100 || current.remaining - previous.remaining >= 1);
+}
+
+async function withQuotaClient(executable, root, run) {
+  const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
+    cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+  });
+  const pending = new Map();
+  let seq = 0, buffer = "", finished, activeId;
+  const fail = () => {
+    for (const p of pending.values()) p.reject(new Error("Quota client unavailable"));
+    pending.clear();
+    finished?.(false);
+  };
+  const timeout = setTimeout(() => { fail(); child.kill(); }, 60000);
+  child.once("error", fail);
+  child.once("exit", () => { clearTimeout(timeout); fail(); });
+  child.stdin.on("error", fail);
+  const send = message => child.stdin.write(JSON.stringify(message) + "\n");
+  const ask = (method, params) => new Promise((resolve, reject) => {
+    if (child.exitCode !== null || !child.stdin.writable) return reject(new Error("Quota client stopped"));
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => {
+    buffer += chunk;
+    if (buffer.length > 1024 * 1024) { fail(); child.kill(); return; }
+    let end;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      let msg;
+      try { msg = JSON.parse(line); } catch { fail(); child.kill(); return; }
+      if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
+        finished?.(msg.params.turn?.status === "completed");
+      } else if (msg?.method && msg.id != null) {
+        send({ id: msg.id, error: { code: -32601, message: "Unsupported request" } });
+      } else if (pending.has(msg?.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error("Quota request failed"));
+        else p.resolve(msg.result);
+      }
+    }
+  });
+  try {
+    await ask("initialize", { clientInfo: { name:"dream_skin", version:"1.6.1" }, capabilities:{ experimentalApi:true } });
+    send({ method:"initialized" });
+    const read = async () => weeklyReading(await ask("account/rateLimits/read", {}));
+    const probe = async account => {
+      const start = await ask("thread/start", {
+        ephemeral:true, approvalPolicy:"never", sandbox:"read-only", config:{ project_doc_max_bytes:0 },
+        baseInstructions:"Reply with OK only. Do not use tools or access files.",
+      });
+      activeId = start?.thread?.id;
+      if (!recoveryId.test(activeId) || start.thread.ephemeral !== true || start.thread.path) throw new Error("Temporary thread required");
+      try {
+        if (start.modelProvider !== "openai" || (await read())?.account !== account) throw new Error("Quota account changed");
+        const complete = new Promise(resolve => { finished = resolve; });
+        await ask("turn/start", { threadId:activeId, input:[{ type:"text", text:"Reply OK.", text_elements:[] }], effort:"low" });
+        if (!await complete) throw new Error("Quota turn failed");
+      } finally {
+        await ask("thread/unsubscribe", { threadId:activeId });
+      }
+      return read();
+    };
+    return await run(read, probe);
+  } finally {
+    child.stdin.end();
+  }
+}
+
+export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
+  const optIn = path.join(root, "weekly-probe.enabled");
+  const file = path.join(root, "weekly-probe.json");
+  let busy = false, next = 0, lastHint, status = null;
+  const enabled = async () => {
+    if (!active() || !await exists(optIn)) return false;
+    const stat = await fs.lstat(optIn);
+    return stat.isFile() && stat.size === 1 && (await readBoundedText(optIn, 1)) === "\x01";
+  };
+  const save = async value => {
+    const tmp = file + "." + randomBytes(8).toString("hex") + ".tmp";
+    await fs.writeFile(tmp, JSON.stringify(value), { flag:"wx", mode:0o600 });
+    await fs.rename(tmp, file);
+  };
+  return {
+    get status() { return status; },
+    async tick(hint) {
+      if (busy || !client || !active()) return;
+      busy = true;
+      try {
+        if (!await enabled()) { status = null; next = 0; return; }
+        const rising = Number.isFinite(hint) && hint > lastHint;
+        if (Number.isFinite(hint)) lastHint = hint;
+        if (!rising && Date.now() < next) return;
+        next = Date.now() + 60000;
+        const saved = await exists(file) ? JSON.parse(await readBoundedText(file, 2048)) : null;
+        await connect(client, root, async (read, probe) => {
+          const current = await read();
+          if (!current) throw new Error("Missing Codex week");
+          const same = saved?.account === current.account;
+          const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
+          const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
+          status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent };
+          if (trigger && await enabled()) {
+            // Commit the observed rise before sending. Never retry a possibly billed turn.
+            status.sent = Date.now();
+            status.result = "sending";
+            await save({ ...current, ...status });
+            let after;
+            try {
+              after = await probe(current.account);
+              status.result = after?.account === current.account && after.remaining < current.remaining ? "decreased" : "completed";
+            } catch {
+              status.result = "failed";
+              console.warn("[dream-skin] weekly quota probe did not confirm completion");
+            }
+            const final = after?.account === current.account ? after : current;
+            status.remaining = final.remaining;
+            await save({ ...final, ...status });
+          } else if (!same || current.remaining !== saved.remaining || current.reset !== saved.reset) {
+            await save({ ...current, ...status });
+          }
+        });
+      } catch {
+        status = { result:"unavailable" };
+        console.warn("[dream-skin] weekly quota check unavailable");
+      } finally { busy = false; }
+    },
+  };
+}
+
 export async function createLocalRuntimeBridge(options = {}) {
   const catalog = await discoverWallpaperEngineCatalog();
   let sessions = new Map();
   const selectedTurns = new Map();
   const selectedReads = new Map();
   let nextQuotaCheck = 0, openCode = null;
-  const refreshUsage = async (activeIds = new Set()) => {
+  const weekly = options.quotaClient && process.platform === "win32"
+    ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
+  const refreshUsage = async (activeIds = new Set(), hint = null) => {
     if (!options.codexHome && Date.now() >= nextQuotaCheck) {
       nextQuotaCheck = Date.now() + 60000;
       openCodeAllowances().then(rows => { openCode = rows; }, () => {
@@ -1090,8 +1243,11 @@ export async function createLocalRuntimeBridge(options = {}) {
     const nextSessions = new Map();
     const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds);
     sessions = nextSessions;
-    return { ...snapshot, openCode };
+    if (weekly && sessionsInitialized) void weekly.tick(Number.isFinite(hint) ? hint :
+      snapshot.windows.find(w => w.label === "7d")?.remainingPercent);
+    return { ...snapshot, openCode, weeklyProbe: weekly?.status };
   };
+  let sessionsInitialized = false;
   let usage = null;
   try {
     usage = await refreshUsage();
@@ -1099,6 +1255,7 @@ export async function createLocalRuntimeBridge(options = {}) {
     console.error("[dream-skin] local usage snapshot unavailable during startup");
   }
   const token = randomBytes(24).toString("base64url");
+  sessionsInitialized = true;
   const pauseBinding = `__CODEX_DREAM_SKIN_PAUSE_${randomBytes(16).toString("hex")}`;
   const byId = new Map(catalog.map((item) => [item.id, item]));
   const server = http.createServer(async (request, response) => {

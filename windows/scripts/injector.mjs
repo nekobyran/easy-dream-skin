@@ -45,7 +45,7 @@ const stableTestidLiteral = (testid) => {
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
 const READINESS_EXPRESSION = rendererReadinessExpression(SELECTOR_CONTRACT);
-const SKIN_VERSION = "1.6.0";
+const SKIN_VERSION = "1.6.1";
 // .github/workflows/ci.yml's version-consistency check greps this file for a
 // literal `const SKIN_VERSION = "...";` line, so the export stays a separate
 // statement rather than an inline `export const`.
@@ -194,6 +194,7 @@ function parseArgs(argv) {
     if (arg === "--port") options.port = Number(argv[++i]);
     else if (arg === "--once") options.mode = "once";
     else if (arg === "--watch") options.mode = "watch";
+    else if (arg === "--quota-client") options.quotaClient = argv[++i];
     else if (arg === "--edit-appearance") options.mode = "edit-appearance";
     else if (arg === "--verify") options.mode = "verify";
     else if (arg === "--remove") options.mode = "remove";
@@ -2203,7 +2204,10 @@ async function runWatch(options) {
   process.on("SIGTERM", stop);
 
   try {
-    localBridge = await createLocalRuntimeBridge();
+    localBridge = await createLocalRuntimeBridge({
+      quotaClient: options.quotaClient,
+      active: () => !paused && !stopping && !identityAnchor.closed,
+    });
     turnTimer = setInterval(pushSelectedTurn, 500);
     if (options.pauseFile && process.platform === "win32") {
       recovery = desktopRecovery(path.join(path.dirname(options.pauseFile), "desktop-turns.json"), options.browserId, localBridge);
@@ -2281,10 +2285,12 @@ async function runWatch(options) {
           const activeIds = new Set(visibleIds.flatMap(result => result.status === "fulfilled" && Array.isArray(result.value)
             ? result.value.map(value => /^local:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(value)?.[1]?.toLowerCase()).filter(Boolean)
             : []));
-          const usage = await localBridge.refreshUsage(activeIds);
-          localBridge.config.usage = usage;
           const primary = [...sessions.values()].find((_, i) => visibleIds[i]?.status === "fulfilled" &&
             Array.isArray(visibleIds[i].value));
+          const hint = primary && options.quotaClient
+            ? await primary.evaluate('globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.weeklyHint?.()') : null;
+          const usage = await localBridge.refreshUsage(activeIds, hint);
+          localBridge.config.usage = usage;
           if (recovery && primary && !recovering && (await probeSession(primary))?.codex) {
             recovering = true;
             recovery.tick(primary, activeIds).catch(() => {
