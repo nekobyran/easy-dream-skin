@@ -2359,14 +2359,14 @@ html[data-dream-skin="active"] .thread-scroll-container
 @supports (background-clip: text) {
   @media screen and (forced-colors: none) {
     html[data-dream-skin="active"] {
-      --nahida-start: #083c88;
+      --nahida-start: #074bb0;
       --nahida-halo: rgb(72 107 155 / .19);
-      --nahida-ink: var(--nahida-start), #502d95, #8c2b68, #823a2a, #4e5726, #056c55, #055978, #20408c;
+      --nahida-ink: var(--nahida-start), #5323b1, #8a208e, #ac1859, #76249d, #1752aa, #006b78, #007059;
     }
     html[data-dream-skin="active"][data-dream-shell="dark"] {
       --nahida-start: #a7d8ff;
       --nahida-halo: rgb(164 207 249 / .22);
-      --nahida-ink: var(--nahida-start), #cdbbff, #fdb3d9, #ffc4a1, #f6e398, #99f9d2, #94edf5, #b6ccff;
+      --nahida-ink: var(--nahida-start), #c5aaff, #f0a6ff, #ffa4cf, #dda5ff, #9ecaff, #74f0ff, #82ffcf;
     }
     /* The first paint must not wait for the visibility observer. */
     html[data-dream-skin="active"] .thread-scroll-container
@@ -2430,7 +2430,7 @@ html[data-dream-skin="active"] .thread-scroll-container
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    padding: 1.6px;
+    padding: 2px;
     background: conic-gradient(from var(--nahida-ring-angle), #18b58b, #39c8ef, #8067ff, #f05baf, #ffab45, #83d445, #18b58b);
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
@@ -2443,7 +2443,8 @@ html[data-dream-skin="active"] .thread-scroll-container
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    box-shadow: 0 0 6px #499eff66, 0 0 10px #b776ff40, inset 0 0 5px #56e7b650;
+    box-shadow: 0 0 7px 1px #45bfff99, 0 0 15px 2px #9961ff66,
+      inset 0 0 9px 1px #58e7ce73;
   }
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
