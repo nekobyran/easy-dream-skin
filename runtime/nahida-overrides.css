@@ -332,14 +332,14 @@ html[data-dream-skin="active"] .thread-scroll-container
 @supports (background-clip: text) {
   @media screen and (forced-colors: none) {
     html[data-dream-skin="active"] {
-      --nahida-start: #074bb0;
+      --nahida-start: #0057de;
       --nahida-halo: rgb(72 107 155 / .19);
-      --nahida-ink: var(--nahida-start), #5323b1, #8a208e, #ac1859, #76249d, #1752aa, #006b78, #007059;
+      --nahida-ink: var(--nahida-start), #6321dd, #a609b6, #d00b65, #8e1fc4, #125cdb, #007e97, #008360;
     }
     html[data-dream-skin="active"][data-dream-shell="dark"] {
-      --nahida-start: #a7d8ff;
+      --nahida-start: #b7e4ff;
       --nahida-halo: rgb(164 207 249 / .22);
-      --nahida-ink: var(--nahida-start), #c5aaff, #f0a6ff, #ffa4cf, #dda5ff, #9ecaff, #74f0ff, #82ffcf;
+      --nahida-ink: var(--nahida-start), #d6baff, #f8baff, #ffbcdc, #e7bcff, #b0d9ff, #8bf8ff, #9cffda;
     }
     /* The first paint must not wait for the visibility observer. */
     html[data-dream-skin="active"] .thread-scroll-container
@@ -428,5 +428,28 @@ html[data-dream-skin="active"] .thread-scroll-container
   html[data-dream-skin="active"] .thread-scroll-container
     :is([data-dream-ink-visible], [data-response-update-host] [data-markdown-animated]) {
     --nahida-motion: nahida-flow 3s steps(90) infinite;
+  }
+}
+
+/* Keep native spin, status semantics and dimensions, including reduced motion. */
+@media screen and (forced-colors: none) {
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    [data-app-action-sidebar-thread-row][data-sidebar-indicator="working"] [data-loading-indicator] {
+    position: relative;
+    filter: drop-shadow(0 0 2px #49ccffcc) drop-shadow(0 0 3px #ab66ff80);
+  }
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    [data-app-action-sidebar-thread-row][data-sidebar-indicator="working"] [data-loading-indicator] > svg {
+    opacity: 0;
+  }
+  html[data-dream-skin="active"] [data-ds-part="sidebar"]
+    [data-app-action-sidebar-thread-row][data-sidebar-indicator="working"] [data-loading-indicator]::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border-radius: 50%;
+    background: conic-gradient(#00ddaf, #008aff, #8038ff, #f32baa, #ff9524, #d7f433, #00ddaf);
+    mask: radial-gradient(closest-side, transparent 57%, #000 66%);
+    pointer-events: none;
   }
 }

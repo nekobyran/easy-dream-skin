@@ -890,7 +890,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       </div>
       <section class="panel" aria-label="DreamSkin 控制中心" hidden>
         <header>
-          <div><strong>DreamSkin 控制中心</strong><small>壁纸、玻璃、字体与性能</small></div>
+          <strong>DreamSkin 控制中心</strong>
           <button type="button" data-action="close" aria-label="关闭">×</button>
         </header>
         <nav>
@@ -929,7 +929,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
                 value="${clamp(Number(settings.wallpaper.clarity) || 100, 80, 130)}"
                 data-wallpaper-setting="clarity"></label>
             </div>
-            <div class="section-title"><span>壁纸延伸范围</span><small>默认全部开启</small></div>
+            <div class="section-title"><span>壁纸延伸范围</span></div>
             <div class="range-grid">
               ${WALLPAPER_RANGES.map((range) => `<label class="check"><input type="checkbox" data-wallpaper-range="${range}" ${settings.wallpaperRanges[range] === false ? "" : "checked"}><span>${RANGE_LABELS[range]}</span></label>`).join("")}
             </div>
@@ -938,19 +938,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
               <label>自定义主题色<input type="color" data-setting="customAccent" value="${escapeHtml(settings.customAccent)}" ${settings.autoAccent ? "disabled" : ""}></label>
             </div>
             <div class="split">
-              <label class="check"><input type="checkbox" data-setting="ripples" ${settings.ripples ? "checked" : ""}><span>鼠标水波纹（默认关）</span></label>
-              <label class="check"><input type="checkbox" data-setting="leaves" ${settings.leaves ? "checked" : ""}><span>落叶（默认关）</span></label>
+              <label class="check"><input type="checkbox" data-setting="ripples" ${settings.ripples ? "checked" : ""}><span>鼠标水波纹</span></label>
+              <label class="check"><input type="checkbox" data-setting="leaves" ${settings.leaves ? "checked" : ""}><span>落叶</span></label>
             </div>
           </article>
           <article data-page="glass" hidden>
-            <p class="hint">高斯模糊为默认全局效果。各范围可单独覆盖，性能档位不会缩小高斯模糊范围或强度。</p>
             <div class="settings-grid">
               ${EFFECT_RANGES.map((range) => `<label><span>${RANGE_LABELS[range]}</span><select data-effect-range="${range}">${effectOptions.map(([value, label]) => `<option value="${value}" ${settings.effects[range] === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`).join("")}
             </div>
             <label class="check"><input type="checkbox" data-setting="glassMotion" ${settings.glassMotion ? "checked" : ""}><span>全窗口鼠标光晕与卡片倾斜</span></label>
           </article>
           <article data-page="type" hidden>
-            <p class="hint">字体与颜色可以按区域分别应用。导入字体仅保存在本机 IndexedDB。</p>
             <div class="button-row">
               <button type="button" data-action="font-yahei">一键全局微软雅黑</button>
               <label class="file-button">导入字体<input data-input="font-file" type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"></label>
@@ -960,7 +958,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             </div>
           </article>
           <article data-page="performance" hidden>
-            <p class="hint">性能设置只调整动画与特效采样，不减少高斯模糊覆盖。隐藏窗口时默认暂停可选动画。</p>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -968,13 +965,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             ${[["antialias", "Canvas 抗锯齿"], ["pauseHidden", "后台暂停可选动画"], ["domOptimization", "限制 DOM 扫描与合并更新"], ["gpuHints", "启用 GPU 合成提示"]].map(([key, label]) => `<label class="check"><input type="checkbox" data-performance="${key}" ${settings.performance[key] ? "checked" : ""}><span>${label}</span></label>`).join("")}
           </article>
           <article data-page="usage" hidden>
-            <p class="hint">从本机 Codex 会话的 token_count 快照读取；不访问 auth.json，不上传凭据。</p>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
             <div class="usage-detail"></div>
           </article>
         </main>
         <footer>
-          <span data-control-status>本机配置 · 无云同步</span>
+          <span data-control-status></span>
           <div class="footer-actions">
             <button type="button" data-action="reset">恢复默认</button>
             ${runtime.control?.pauseBinding
@@ -1024,22 +1020,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .usage-unavailable { color:rgba(17,17,17,.62); font-size:11px; white-space:nowrap; }
     .panel { position:fixed; z-index:1600; top:45px; right:14px; bottom:14px; width:min(430px,calc(100vw - 28px)); min-width:0; max-width:calc(100vw - 28px); overflow:hidden; border:1px solid rgba(255,255,255,.5); border-radius:24px; color:#111; background:rgba(255,255,255,.08); -webkit-backdrop-filter:blur(34px) saturate(1.48); backdrop-filter:blur(34px) saturate(1.48); box-shadow:inset 0 1px rgba(255,255,255,.72),0 22px 70px rgba(22,45,31,.2); transform-origin:top right; animation:panel-in .2s cubic-bezier(.2,.8,.2,1); }
     @keyframes panel-in { from { opacity:0; transform:translateY(-5px) scale(.985); } }
-    .panel>header { height:68px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
-    .panel>header div { display:grid; gap:2px; }
+    .panel>header { height:54px; padding:14px 16px 12px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(17,17,17,.1); background:rgba(255,255,255,.12); }
     .panel>header strong { font-size:17px; font-weight:700; }
-    .panel>header small { font-size:11px; color:rgba(17,17,17,.58); }
     .panel>header button { width:32px; height:32px; border:0; border-radius:10px; background:transparent; font-size:24px; cursor:pointer; }
     .panel>header button:hover { background:rgba(17,17,17,.08); }
     nav { height:46px; padding:6px 10px; display:flex; gap:3px; border-bottom:1px solid rgba(17,17,17,.08); }
     nav button { flex:1; border:0; border-radius:10px; background:transparent; font-size:12px; cursor:pointer; }
     nav button[aria-selected="true"] { background:rgba(255,255,255,.36); box-shadow:inset 0 1px rgba(255,255,255,.62); font-weight:650; }
-    main { position:absolute; inset:114px 0 45px; min-width:0; max-width:100%; overflow-x:hidden; overflow-y:auto; padding:16px 18px 28px; scrollbar-width:thin; }
+    main { position:absolute; inset:100px 0 45px; min-width:0; max-width:100%; overflow-x:hidden; overflow-y:auto; padding:16px 18px 28px; scrollbar-width:thin; }
     article { display:grid; width:100%; min-width:0; max-width:100%; gap:14px; overflow-x:hidden; }
     article[hidden] { display:none !important; }
     .section-title { display:flex; min-width:0; max-width:100%; align-items:baseline; justify-content:space-between; gap:12px; }
     .section-title>* { min-width:0; max-width:100%; }
     .section-title span { font-size:13px; font-weight:700; }
-    .section-title b,.section-title small { color:rgba(17,17,17,.58); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .section-title b { color:rgba(17,17,17,.58); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     label { display:grid; gap:6px; color:rgba(17,17,17,.72); font-size:11px; }
     select,input[type="color"] { width:100%; min-width:0; max-width:100%; height:34px; border:1px solid rgba(17,17,17,.12); border-radius:10px; background:rgba(255,255,255,.26); padding:0 10px; outline:none; text-overflow:ellipsis; }
     select:focus,input:focus { border-color:rgba(61,151,78,.52); box-shadow:0 0 0 3px rgba(83,180,102,.12); }
@@ -1056,7 +1050,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
     .settings-grid label { min-width:0; }
     .settings-grid label>span { font-weight:650; color:#111; }
-    .hint { margin:0; padding:11px 12px; border-radius:12px; background:rgba(255,255,255,.2); color:rgba(17,17,17,.68); font-size:11px; line-height:1.55; }
     .type-grid { display:block; }
     .type-row { display:grid; grid-template-columns:58px 1fr 54px 44px; align-items:center; gap:7px; min-height:48px; border-bottom:1px solid rgba(17,17,17,.08); }
     .type-row b { font-size:11px; }
@@ -1079,12 +1072,28 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     @media (prefers-reduced-motion:reduce) { .panel { animation:none; } }
   `;
 
+  let tabFade;
   const showTab = (name) => {
+    const content = panel.querySelector("main");
+    const pages = content.querySelectorAll("[data-page]");
+    if (shadow.querySelector('[data-tab][aria-selected="true"]')?.dataset.tab === name) return;
     for (const button of shadow.querySelectorAll("[data-tab]")) {
       button.setAttribute("aria-selected", button.dataset.tab === name ? "true" : "false");
     }
-    for (const page of shadow.querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== name;
-    if (name === "usage") renderUsage();
+    const swap = () => {
+      for (const page of pages) page.hidden = page.dataset.page !== name;
+      content.scrollTop = 0;
+      if (name === "usage") renderUsage();
+    };
+    const opacity = getComputedStyle(content).opacity;
+    tabFade?.cancel();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return swap();
+    tabFade = content.animate([{ opacity }, { opacity: 0 }], { duration: 90, easing: "ease-in" });
+    tabFade.onfinish = event => {
+      if (event.target !== tabFade) return;
+      swap();
+      tabFade = content.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+    };
   };
   const setPanelOpen = (open) => {
     panelOpen = Boolean(open);
@@ -1535,6 +1544,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    tabFade?.cancel();
+    tabFade = null;
     if (destroyed) return;
     destroyed = true;
     mediaGeneration += 1;
