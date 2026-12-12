@@ -1010,10 +1010,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!row || event.target.closest("button,a,[role=button]")?.matches(":not([data-interactive-row-button])")) return;
     const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
     if (!id) return;
-    if (row.dataset.sidebarIndicator === "input") {
-      if (!waiting.has(id)) waiting.set(id, "input");
-      return;
-    }
+    if (row.dataset.sidebarIndicator === "input") return;
     void readAfterNavigation(id);
   };
   const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
@@ -1034,12 +1031,34 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     island.querySelector(".island-title").textContent = item.title;
     islandTimer = setTimeout(() => pendingNotices.length ? showNotice(pendingNotices.shift()) : foldIsland(), 5500);
   };
+  const observedInputs = new Set();
+  const resolveQuestion = id => {
+    observedInputs.delete(id);
+    if (!waiting.delete(id)) return;
+    const pending = n => n.id === id && (n.kind === "input" || n.kind === "approval");
+    for (const list of [notices, pendingNotices]) {
+      const index = list.findIndex(pending);
+      if (index >= 0) list.splice(index, 1);
+    }
+    if (shownNotice && pending(shownNotice)) {
+      if (pendingNotices.length) showNotice(pendingNotices.shift());
+      else foldIsland();
+    }
+  };
   const renderIslandBoard = (rows) => {
     if (!island) return;
     rows ??= threadRows();
     const grid = islandBoard.querySelector(".island-groups");
     const active = new Map(rows.map(row => [row.id, row]));
-    const recent = new Map(notices.map(n => [n.id, n]));
+    // A click only navigates. Require the native input -> working transition
+    // before resolving a request whose RPC status notification was missed.
+    for (const id of observedInputs) {
+      const row = islandRow(id);
+      if (row?.dataset.sidebarIndicator !== "working") continue;
+      if (row.matches('[aria-current="page"]') && document.querySelector(
+        '[data-app-shell-active-page="true"] :is([data-composer-request-card],[data-request-input-other-row])')) continue;
+      resolveQuestion(id);
+    }
     const card = (id, kind, title) => {
       const row = active.get(id);
       const label = islandLabels[kind] || "运行中";
@@ -1049,11 +1068,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         <strong>${escapeHtml(name)}</strong><span>${label}</span><small>${escapeHtml(detail)}</small></button>`;
     };
     const group = (title, cards) => cards.length ? `<h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div>` : "";
-    const questions = new Map(waiting);
     for (const row of document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="input"]')) {
       const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
-      if (id && !questions.has(id) && !usageSnapshot?.analytics?.childIds?.includes(id)) questions.set(id, "input");
+      if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
+      observedInputs.add(id);
+      if (!waiting.has(id)) waiting.set(id, "input");
     }
+    const questions = new Map(waiting);
+    const recent = new Map(notices.map(n => [n.id, n]));
     const failed = [], done = [];
     for (const n of notices) {
       if (questions.has(n.id)) continue;
@@ -1090,8 +1112,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const onTaskEvent = event => {
     if (event.origin !== window.location.origin || event.source !== window) return;
     const { type, method, params } = event.data || {};
-    if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error"].includes(method)) return;
+    if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
+    if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     const row = islandRow(id);
     if (!row && threadId() !== id && !usageSnapshot?.analytics?.threads?.some(t => t.id === id) && !waiting.has(id)) return;
@@ -1116,7 +1139,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (turn) seenTurns.add(turn);
       if (seenTurns.size > 128) seenTurns.delete(seenTurns.values().next().value);
     }
-    waiting.delete(id);
+    resolveQuestion(id);
     const old = notices.findIndex(n => n.id === id);
     if (old >= 0) notices.splice(old, 1);
     const queued = pendingNotices.findIndex(n => n.id === id);
@@ -1129,7 +1152,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       renderIslandBoard();
       return;
     }
-    if (kind === "input" || kind === "approval") waiting.set(id, kind);
+    if (kind === "input" || kind === "approval") {
+      waiting.set(id, kind);
+      if (row?.dataset.sidebarIndicator === "input") observedInputs.add(id);
+    }
     const item = { id, kind, receivedAt: Date.now(), title: row?.getAttribute("data-app-action-sidebar-thread-title") || "对话 " + id.slice(0, 8) };
     notices.unshift(item);
     if (notices.length > 20) notices.pop();
@@ -1155,10 +1181,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const outsideIsland = event => {
     if (island.hasAttribute("data-open") && !event.composedPath().includes(island)) setIslandOpen(false);
   };
+  let islandStatusObserver;
   const installIsland = () => {
     island = shadow.querySelector(".task-island");
     if (!island) return;
     islandBoard = shadow.querySelector(".island-board");
+    islandStatusObserver = new MutationObserver(() => renderIslandBoard());
+    islandStatusObserver.observe(document.body, { subtree:true, attributes:true, attributeFilter:["data-sidebar-indicator"] });
     const meter = shadow.querySelector(".usage-meter");
     const layout = () => {
       const edge = meter.getBoundingClientRect().left || shadow.querySelector(".launcher").getBoundingClientRect().left;
@@ -1185,7 +1214,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         islandBoard.querySelector("[role=status]").textContent = "侧栏未加载这条对话，请先展开对应项目";
         return;
       }
-      if (card.dataset.kind === "input" || card.dataset.kind === "approval") waiting.set(id, card.dataset.kind);
       setIslandOpen(false);
       if (threadId() !== id) target.click();
       void readAfterNavigation(id);
@@ -2248,6 +2276,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const cleanup = () => {
     clearTimeout(islandTimer);
     islandResize?.disconnect();
+    islandStatusObserver?.disconnect();
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);
     if (island) document.removeEventListener("click", onSidebarVisit, true);
     window.removeEventListener("message", onTaskEvent);
