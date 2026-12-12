@@ -11,7 +11,7 @@ Node.js 或执行 PowerShell 脚本。
    `NahidaCodexDreamSkin-Setup-vX.Y.Z.exe`。`SHA256SUMS.txt` 是可选的完整性校验文件。
 2. 双击安装器，按向导完成安装。默认安装到当前用户的 LocalAppData，不需要管理员权限；安装前
    请先退出 Codex。
-3. 安装完成后，从开始菜单启动 Codex Dream Skin，系统托盘会显示主题图标。
+3. 安装完成后，从开始菜单打开 Nahida Codex Dream Skin，选中主题并点击应用。
 
 ### 为什么有时会看到“Windows 已保护你的电脑”
 
@@ -34,7 +34,7 @@ Node.js 或执行 PowerShell 脚本。
 
 ## 日常使用
 
-从“Codex Dream Skin”快捷方式或双击托盘图标打开主题库。导入 ZIP 后选择主题，点击应用才会切换。可在外观编辑器中调整侧栏、消息和输入框等部件。主题和运行状态
+直接点击官方 Codex 图标可以使用原版界面。要加载皮肤，请先完全退出普通启动的 Codex，再从“Nahida Codex Dream Skin”快捷方式或托盘打开主题库。已有可见的换肤会话时，可以直接切换主题。导入 ZIP 后选择主题，点击应用才会切换。可在外观编辑器中调整侧栏、消息和输入框等部件。主题和运行状态
 保存在 `%LOCALAPPDATA%\CodexDreamSkin`，安装目录可以更新而不会删除这些数据。
 
 安装后的快捷方式使用受限的 `RemoteSigned` 策略；普通用户不需要打开 PowerShell，也不需要手动

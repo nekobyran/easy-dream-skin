@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import vm from "node:vm";
+import { attachEmergencyPauseBinding } from "../scripts/injector.mjs";
 
 const source = await fs.readFile(new URL("../scripts/injector.mjs", import.meta.url), "utf8");
 const start = source.indexOf("async function runWatch(options) {");
@@ -16,6 +17,12 @@ const applications = [];
 const verifications = [];
 const failures = [];
 const connections = [];
+const bridge = {
+  config: { control: {} },
+  refreshUsage: async () => ({}),
+  closed: false,
+  close() { this.closed = true; },
+};
 const anchor = { closed: false, close() { this.closed = true; } };
 const candidate = () => ({
   fingerprint: revision, sourceStamp: "same", theme: { id: "fixture" }, preferences,
@@ -23,7 +30,15 @@ const candidate = () => ({
 const context = {
   Map, Set, Math, JSON, Promise,
   Date: { now: () => tick },
-  process: { on: (name, callback) => handlers.set(name, callback) },
+  process: {
+    on: (name, callback) => handlers.set(name, callback),
+    off(name, callback) {
+      assert.equal(handlers.get(name), callback);
+      handlers.delete(name);
+    },
+  },
+  createLocalRuntimeBridge: async () => bridge,
+  attachEmergencyPauseBinding,
   console: { log() {}, error(message) { failures.push(message); } },
   STRONG_THEME_AUDIT_MS: 30000,
   CdpIdentityMismatchError: class extends Error {},
@@ -34,9 +49,11 @@ const context = {
   themePreferencesPath: () => "/fixture/preferences.json",
   readThemeSourceStamp: async () => "same",
   loadTheme: async () => candidate(),
-  loadPayload: async (_directory, loaded = candidate()) => ({
-    ...loaded, payload: loaded.fingerprint, revision: loaded.fingerprint,
-  }),
+  loadPayload: async (_directory, loaded, config) => {
+    assert.equal(config, bridge.config);
+    const theme = loaded ?? candidate();
+    return { ...theme, payload: theme.fingerprint, revision: theme.fingerprint };
+  },
   connectTarget: async ({ id }) => {
     const session = {
       id, installed: null, closed: false,
@@ -82,4 +99,6 @@ assert.equal(applications.filter(([id, revision]) => id === "two" && revision ==
 assert.ok(failures.some((message) => message.includes("Theme refresh verification failed")));
 assert.ok(connections.every((session) => session.closed));
 assert.equal(anchor.closed, true);
+assert.equal(bridge.closed, true);
+assert.equal(handlers.size, 0);
 console.log("PASS: Windows polls appearance-only changes, verifies initial and refreshed payloads, and reconnects after failed verification");

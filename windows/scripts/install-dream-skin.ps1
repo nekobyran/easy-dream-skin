@@ -92,7 +92,7 @@ try {
   if ($NoShortcuts) {
     Write-Host "Codex Dream Skin base theme installed at $($engine.Root). Run $($engine.Start) to launch it."
   } else {
-    Write-Host 'Codex Dream Skin installed. The launch shortcut asks before restarting an open Codex window.'
+    Write-Host 'Codex Dream Skin installed. Open the theme manager and apply a theme. Close Codex first if it was launched without Dream Skin.'
   }
 } finally {
   Exit-DreamSkinOperationLock -Mutex $operationLock
