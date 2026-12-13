@@ -4,6 +4,7 @@ param(
   [switch]$RestartExisting,
   [switch]$OpenDesktop,
   [switch]$TakeOverPlain,
+  [switch]$FastTakeover,
   [switch]$PromptRestart,
   [string]$ProfilePath,
   [switch]$ForegroundInjector,
@@ -272,7 +273,8 @@ try {
     if (-not $restartAuthorized) {
       throw 'Codex is open without a verified Dream Skin CDP endpoint. Close it first or explicitly use -RestartExisting.'
     }
-    Stop-DreamSkinCodex -Codex $codexToStop -AllowForce
+    $gracefulCloseSeconds = if ($FastTakeover) { 2 } else { 15 }
+    Stop-DreamSkinCodex -Codex $codexToStop -AllowForce -GracefulCloseSeconds $gracefulCloseSeconds
     $closedExistingCodex = $true
     $codex = $currentCodex
   }
@@ -661,7 +663,7 @@ try {
       }
       if ($daemon.HasExited) { throw "The injector exited during startup. See $StderrPath" }
       if ((Get-Date) -ge $verifyDeadline) { throw "Dream Skin verification failed. See $VerifyPath" }
-      Start-Sleep -Seconds 3
+      Start-Sleep -Seconds $(if ($FastTakeover) { 1 } else { 3 })
     }
     if ($null -ne $appearanceTransaction) {
       Complete-DreamSkinAppearanceTransaction `

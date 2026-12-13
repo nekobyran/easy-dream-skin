@@ -1495,6 +1495,7 @@ function Stop-DreamSkinCodex {
   param(
     [Parameter(Mandatory = $true)][object]$Codex,
     [AllowEmptyCollection()][int[]]$PreserveProcessIds = @(),
+    [ValidateRange(0, 120)][int]$GracefulCloseSeconds = 15,
     [switch]$AllowForce
   )
   $preserved = @{}
@@ -1515,7 +1516,7 @@ function Stop-DreamSkinCodex {
     try { [void](Get-Process -Id $processId -ErrorAction Stop).CloseMainWindow() } catch {}
   }
 
-  $deadline = (Get-Date).AddSeconds(15)
+  $deadline = (Get-Date).AddSeconds($GracefulCloseSeconds)
   while ((Get-Date) -lt $deadline) {
     $stillRunning = (Get-DreamSkinCodexProcessesExcept -Codex $Codex `
         -PreserveProcessIds $PreserveProcessIds).Count -gt 0 -or
@@ -1527,7 +1528,7 @@ function Stop-DreamSkinCodex {
   $liveMains = @($mainIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
   if ($remaining.Count -eq 0 -and $liveMains.Count -eq 0) { return }
   if (-not $AllowForce) {
-    throw 'Codex did not close within 15 seconds. Close it manually or explicitly authorize a forced restart.'
+    throw "Codex did not close within $GracefulCloseSeconds seconds. Close it manually or explicitly authorize a forced restart."
   }
   foreach ($item in $remaining) {
     # The list above was already filtered to this Codex install. Re-reading
