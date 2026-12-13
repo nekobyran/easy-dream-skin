@@ -3,6 +3,7 @@ param(
   [int]$Port = 9335,
   [switch]$RestartExisting,
   [switch]$OpenDesktop,
+  [switch]$TakeOverPlain,
   [switch]$PromptRestart,
   [string]$ProfilePath,
   [switch]$ForegroundInjector,
@@ -133,10 +134,15 @@ try {
         return
       }
       if (-not $verified) {
-        [void](Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)
-        Add-Type -AssemblyName System.Windows.Forms
-        [void][System.Windows.Forms.MessageBox]::Show('普通版正在运行。请在文件菜单中退出 ChatGPT，再从桌面打开以启用换肤。', 'DreamSkin')
-        return
+        if (-not $TakeOverPlain) {
+          [void](Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)
+          Add-Type -AssemblyName System.Windows.Forms
+          [void][System.Windows.Forms.MessageBox]::Show('普通版正在运行。请在文件菜单中退出 ChatGPT，再从桌面打开以启用换肤。', 'DreamSkin')
+          return
+        }
+        # The desktop shortcut explicitly asks to take over a plain launch so
+        # the skin is applied without asking the user to quit Codex by hand.
+        $RestartExisting = $true
       }
     }
     if (Test-DreamSkinPaused -StateRoot $StateRoot) {
@@ -795,6 +801,15 @@ try {
   }
 } catch {
   $startError = $_
+  try {
+    $detail = @(
+      "time=$((Get-Date).ToString('o'))",
+      "category=$startFailureCategory",
+      "message=$($startError.Exception.Message)",
+      "stack=$($startError.ScriptStackTrace)"
+    ) -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $StateRoot 'start-error.log'), $detail, [System.Text.Encoding]::UTF8)
+  } catch {}
   if ($OpenDesktop) {
     Add-Type -AssemblyName System.Windows.Forms
     [void][System.Windows.Forms.MessageBox]::Show('换肤启动未完成。请通过 DreamSkin 检查运行时，已保留当前主题。', 'DreamSkin')
