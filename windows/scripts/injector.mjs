@@ -2143,7 +2143,8 @@ async function runWatch(options) {
           globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()`);
         if (!id || typeof id !== "string") continue;
         const turn = await localBridge.turnUsage(id);
-        const label = JSON.stringify([id, turn?.startedAt, turn?.tps?.toFixed(1), turn?.tokens, turn?.usd, turn?.quota, turn?.ended]);
+        const label = JSON.stringify([id, turn?.startedAt, turn?.tps, turn?.tokens, turn?.usd, turn?.quota,
+          turn?.ended, turn?.model, turn?.effort]);
         if (lastTurns.get(session) === label || paused || stopping) continue;
         if (!(await probeSession(session))?.codex) continue;
         const applied = await session.evaluate(`(() => {
@@ -2208,7 +2209,7 @@ async function runWatch(options) {
       quotaClient: options.quotaClient,
       active: () => !paused && !stopping && !identityAnchor.closed,
     });
-    turnTimer = setInterval(pushSelectedTurn, 500);
+    turnTimer = setInterval(pushSelectedTurn, 100);
     if (options.pauseFile && process.platform === "win32") {
       recovery = desktopRecovery(path.join(path.dirname(options.pauseFile), "desktop-turns.json"), options.browserId, localBridge);
     }

@@ -483,17 +483,25 @@ const standardRates = new Map([
   ["gpt-5.4", [2.5, 0.25, 15]], ["gpt-5.4-mini", [0.75, 0.075, 4.5]],
 ]);
 
-function requestCost(model, usage) {
-  const rate = standardRates.get(model);
+function requestCostParts(model, usage) {
+  const name = typeof model === "string" && model.startsWith("codex/") ? model.slice(6) : model;
+  const rate = standardRates.get(name);
   if (!rate) return null;
   const [input, hit, output] = rate;
-  const long = !model.startsWith("opencode-go/") && usage.input_tokens > 272000;
+  const long = !name.startsWith("opencode-go/") && usage.input_tokens > 272000;
   const cached = usage.cached_input_tokens ?? 0;
   const written = usage.cache_write_input_tokens ?? 0;
   const normal = usage.input_tokens - cached - written;
   if (![normal, cached, written, usage.output_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
-  return ((normal * input + cached * hit + written * input * 1.25) * (long ? 2 : 1)
-    + usage.output_tokens * output * (long ? 1.5 : 1)) / 1e6;
+  const inputUsd = normal * input * (long ? 2 : 1) / 1e6;
+  const cachedUsd = cached * hit * (long ? 2 : 1) / 1e6;
+  const writeUsd = written * input * 1.25 * (long ? 2 : 1) / 1e6;
+  const outputUsd = usage.output_tokens * output * (long ? 1.5 : 1) / 1e6;
+  return { inputUsd, cachedUsd, writeUsd, outputUsd, usd: inputUsd + cachedUsd + writeUsd + outputUsd };
+}
+
+function requestCost(model, usage) {
+  return requestCostParts(model, usage)?.usd ?? null;
 }
 
 function applyTurnRecords(state, text) {
@@ -504,11 +512,18 @@ function applyTurnRecords(state, text) {
     const data = record.payload;
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
-    if (record.type === "turn_context") { state.model = data.model; continue; }
+    if (record.type === "turn_context") {
+      state.model = data.model;
+      state.requestedModel = data.model;
+      state.requestedEffort = data.effort;
+      continue;
+    }
     if (record.type !== "event_msg") continue;
     if (data.type === "task_started") {
       state.turn = { start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
       state.model = null;
+      state.requestedModel = null;
+      state.requestedEffort = null;
     } else if (state.turn && ["task_complete", "turn_aborted"].includes(data.type)) {
       state.turn.end = time;
     } else if (data.type === "token_count") {
@@ -548,7 +563,9 @@ function turnResult(state, live = false) {
   }
   const result = { tps: turn.sample && seconds > 0 ? turn.output / seconds : null,
     tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
-  return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end) } : result;
+  return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end),
+    model: typeof state.requestedModel === "string" ? state.requestedModel : null,
+    effort: typeof state.requestedEffort === "string" ? state.requestedEffort : null } : result;
 }
 
 export function summarizeTurn(text) {
@@ -812,6 +829,259 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
 
 }
 
+const MAX_HISTORY_FILES = 16000;
+const MAX_HISTORY_BUCKETS = 64000;
+const MAX_HISTORY_LINE_BYTES = 1024 * 1024;
+const HISTORY_CHUNK_BYTES = 64 * 1024;
+const HISTORY_RESCAN_MS = 10000;
+const historyFields = ["input", "cachedInput", "cacheWrite", "output", "reasoning", "total",
+  "usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
+const historyPriceFields = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
+
+// Scan all session dates outside the refresh path. Keep only counters and the
+// read position for each file, so a growing rollout is never counted twice.
+function createUsageHistory(codexHome) {
+  const files = new Map();
+  const totals = new Map();
+  let buckets = 0, revision = 0, snapshotRevision = -1, days = [];
+  let loading = false, partial = false, scanPartial = false, scanDirectoryError = false;
+  let nextScan = 0, stopped = false;
+  const empty = (day, model) => Object.fromEntries([
+    ["day", day], ["model", model], ["unknownPrice", 0], ...historyFields.map(key => [key, 0]),
+  ]);
+  const removeFile = item => {
+    for (const [key, row] of item.buckets) {
+      const total = totals.get(key);
+      for (const field of historyFields) total[field] -= row[field];
+      total.unknownPrice -= row.unknownPrice;
+      if (--total.references === 0) totals.delete(key);
+      buckets--;
+    }
+    revision++;
+  };
+  const markFilePartial = item => { item.partial = true; scanPartial = true; };
+  const consume = (item, text) => {
+    if (!/"(?:turn_context|task_started|token_count)"/.test(text)) return true;
+    let record;
+    try { record = JSON.parse(text); } catch { return false; }
+    const data = record?.payload;
+    if (record.type === "turn_context") {
+      if (typeof data?.model === "string" && data.model.length <= 256) item.model = data.model;
+      else item.model = null;
+      return true;
+    }
+    if ((record.type !== "event_msg" && record.type != null) || !data) return true;
+    if (data.type === "task_started") {
+      item.model = null;
+      return true;
+    }
+    if (data.type !== "token_count") return true;
+    const usage = data.info?.last_token_usage;
+    if (!usage || typeof usage !== "object") return true;
+    const number = key => usage[key] == null ? 0 : usage[key];
+    const input = number("input_tokens"), cachedInput = number("cached_input_tokens");
+    const cacheWrite = number("cache_write_input_tokens"), output = number("output_tokens");
+    const reasoning = number("reasoning_output_tokens");
+    const sum = usage.total_tokens == null ? input + output : usage.total_tokens;
+    if (![input, cachedInput, cacheWrite, output, reasoning, sum].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        cachedInput + cacheWrite > input || reasoning > output) {
+      markFilePartial(item);
+      return true;
+    }
+    const cumulative = data.info?.total_token_usage?.total_tokens;
+    if (Number.isSafeInteger(cumulative) && cumulative >= 0) {
+      if (cumulative === item.previous) return true;
+      item.previous = cumulative;
+      item.lastUsage = null;
+    } else {
+      // Without a cumulative total equal consecutive samples are ambiguous.
+      const signature = [input, cachedInput, cacheWrite, output, reasoning, sum].join(":");
+      markFilePartial(item);
+      if (signature === item.lastUsage) return true;
+      item.lastUsage = signature;
+    }
+    const day = typeof record.timestamp === "string" && record.timestamp
+      ? localDayKey(record.timestamp) : null;
+    if (!day) {
+      markFilePartial(item);
+      return true;
+    }
+    if (!input && !output && !sum) return true;
+    const model = item.model || "unknown", key = day + "\0" + model;
+    let row = item.buckets.get(key), aggregate = totals.get(key);
+    if (!row) {
+      if (buckets >= MAX_HISTORY_BUCKETS) {
+        markFilePartial(item);
+        return true;
+      }
+      row = empty(day, model);
+      item.buckets.set(key, row);
+      buckets++;
+      if (!aggregate) {
+        aggregate = { ...empty(day, model), references: 0 };
+        totals.set(key, aggregate);
+      }
+      aggregate.references++;
+    }
+    const cost = requestCostParts(model, {
+      input_tokens: input, cached_input_tokens: cachedInput, cache_write_input_tokens: cacheWrite,
+      output_tokens: output,
+    });
+    const values = { input, cachedInput, cacheWrite, output, reasoning, total: sum, ...cost };
+    for (const target of [row, aggregate]) {
+      for (const field of historyFields) target[field] += values[field] ?? 0;
+      if (!cost) target.unknownPrice++;
+    }
+    revision++;
+    return true;
+  };
+  const readFile = async (item, stat) => {
+    const handle = await fs.open(item.path, "r");
+    let position = item.offset, pending = Buffer.alloc(0), dropping = item.dropping;
+    try {
+      while (!stopped && position < stat.size) {
+        const chunk = Buffer.allocUnsafe(Math.min(HISTORY_CHUNK_BYTES, stat.size - position));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+        if (!bytesRead) break;
+        const start = position;
+        position += bytesRead;
+        let data = chunk.subarray(0, bytesRead);
+        if (dropping) {
+          const newline = data.indexOf(10);
+          if (newline < 0) {
+            item.offset = position;
+            continue;
+          }
+          item.offset = start + newline + 1;
+          data = data.subarray(newline + 1);
+          dropping = false;
+        }
+        pending = pending.length ? Buffer.concat([pending, data]) : data;
+        let newline;
+        while ((newline = pending.indexOf(10)) >= 0) {
+          const line = pending.subarray(0, newline);
+          if (line.length > MAX_HISTORY_LINE_BYTES) markFilePartial(item);
+          else if (!consume(item, line.toString("utf8"))) markFilePartial(item);
+          item.offset += newline + 1;
+          pending = pending.subarray(newline + 1);
+        }
+        if (pending.length > MAX_HISTORY_LINE_BYTES) {
+          markFilePartial(item);
+          item.offset = position;
+          pending = Buffer.alloc(0);
+          dropping = true;
+        }
+      }
+      if (!stopped && pending.length) {
+        // A complete final JSON record need not end with a newline. Otherwise
+        // reread only this unfinished line after the next append.
+        const tail = pending.toString("utf8");
+        try {
+          JSON.parse(tail);
+          if (!consume(item, tail)) markFilePartial(item);
+          item.offset = position;
+        } catch { /* An incomplete last line can be completed by the writer. */ }
+      }
+      item.dropping = dropping;
+      item.size = stat.size;
+      item.mtimeMs = stat.mtimeMs;
+    } finally {
+      await handle.close();
+    }
+  };
+  async function* walk(root, depth) {
+    let directory;
+    try { directory = await fs.opendir(root); }
+    catch (error) {
+      if (error?.code !== "ENOENT") scanPartial = scanDirectoryError = true;
+      return;
+    }
+    try {
+      for await (const entry of directory) {
+        if (stopped) return;
+        const fullPath = path.join(root, entry.name);
+        if (entry.isDirectory() && depth > 0) yield* walk(fullPath, depth - 1);
+        else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield fullPath;
+      }
+    } catch {
+      scanPartial = scanDirectoryError = true;
+    }
+  }
+  const scan = async () => {
+    const seen = new Set();
+    scanPartial = false;
+    scanDirectoryError = false;
+    for (const [root, depth] of [[path.join(codexHome, "sessions"), 4], [path.join(codexHome, "archived_sessions"), 1]]) {
+      for await (const filePath of walk(root, depth)) {
+        if (stopped) return;
+        const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(filePath)?.[1]?.toLowerCase();
+        const key = id || filePath;
+        if (seen.has(key)) continue;
+        let item = files.get(key);
+        if (!item && files.size >= MAX_HISTORY_FILES) {
+          scanPartial = true;
+          continue;
+        }
+        seen.add(key);
+        try {
+          const stat = await fs.stat(filePath);
+          if (!stat.isFile()) continue;
+          if (item && (item.path !== filePath || stat.size < item.size ||
+              (stat.size === item.size && stat.mtimeMs !== item.mtimeMs))) {
+            removeFile(item);
+            files.delete(key);
+            item = null;
+          }
+          if (!item) {
+            item = { path: filePath, offset: 0, size: -1, mtimeMs: -1, model: null,
+              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map() };
+            files.set(key, item);
+          }
+          if (stat.size !== item.size || stat.mtimeMs !== item.mtimeMs) await readFile(item, stat);
+        } catch {
+          scanPartial = true;
+        }
+      }
+    }
+    if (!scanDirectoryError) {
+      for (const [key, item] of files) {
+        if (seen.has(key)) continue;
+        removeFile(item);
+        files.delete(key);
+      }
+    }
+    partial = scanPartial || [...files.values()].some(item => item.partial);
+  };
+  return {
+    snapshot() {
+      if (!stopped && !loading && Date.now() >= nextScan) {
+        loading = true;
+        void scan().catch(() => { partial = true; console.warn("[dream-skin] incomplete usage history"); }).finally(() => {
+          loading = false;
+          nextScan = Date.now() + HISTORY_RESCAN_MS;
+        });
+      }
+      if (snapshotRevision !== revision) {
+        const byDay = new Map();
+        for (const row of totals.values()) {
+          const model = { model: row.model };
+          for (const field of historyFields) {
+            model[field] = historyPriceFields.includes(field) && row.unknownPrice ? null : row[field];
+          }
+          if (!byDay.has(row.day)) byDay.set(row.day, []);
+          byDay.get(row.day).push(model);
+        }
+        days = [...byDay].sort(([a], [b]) => b.localeCompare(a)).map(([day, models]) => ({
+          day, models: models.sort((a, b) => b.total - a.total || a.model.localeCompare(b.model)),
+        }));
+        snapshotRevision = revision;
+      }
+      return { days, loading, partial: partial || scanPartial };
+    },
+    stop() { stopped = true; },
+  };
+}
+
 export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set()) {
   const today = localDayKey(new Date());
   const aggregate = { input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0 };
@@ -841,14 +1111,20 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
       }
     }
 
-    const todayRecords = sorted.filter((item) => localDayKey(item.timestampMs) === today);
+    let previousTotal = null;
+    const todayRecords = sorted.filter((item) => {
+      const current = item.record.payload?.info?.total_token_usage?.total_tokens;
+      const duplicate = Number.isFinite(current) && current === previousTotal;
+      if (Number.isFinite(current)) previousTotal = current;
+      return localDayKey(item.timestampMs) === today && !duplicate;
+    });
     if (!todayRecords.length) continue;
     let addedDelta = false;
     for (const item of todayRecords) {
       const usage = item.record.payload?.info?.last_token_usage;
       if (!usage || typeof usage !== "object") continue;
       const delta = tokenTotals(usage);
-      const fingerprint = `${item.timestampMs}\0${Object.values(delta).join(":")}`;
+      const fingerprint = `${id?.toLowerCase() || entry.path}\0${item.timestampMs}\0${Object.values(delta).join(":")}`;
       if (seenDeltas.has(fingerprint)) continue;
       seenDeltas.add(fingerprint);
       addTokenTotals(aggregate, delta);
@@ -1224,15 +1500,35 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   };
 }
 
+async function subscriptionSettings() {
+  if (!process.env.LOCALAPPDATA) return null;
+  const file = path.join(process.env.LOCALAPPDATA, "CodexDreamSkin", "subscription.json");
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Invalid subscription settings");
+    const { go, chat, units, day } = JSON.parse(await readBoundedText(file, 1024));
+    if (![go, chat, units].every(n => Number.isFinite(n) && n > 0 && n <= 1000000) ||
+        typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Invalid subscription settings");
+    return { go, chat, units, day };
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("[dream-skin] invalid local subscription settings");
+    return null;
+  }
+}
+
 export async function createLocalRuntimeBridge(options = {}) {
+  const subscription = options.codexHome ? null : await subscriptionSettings();
   const catalog = await discoverWallpaperEngineCatalog();
   let sessions = new Map();
   const selectedTurns = new Map();
   const selectedReads = new Map();
+  const codexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const history = createUsageHistory(codexHome);
   let nextQuotaCheck = 0, openCode = null;
   const weekly = options.quotaClient && process.platform === "win32"
     ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
   const refreshUsage = async (activeIds = new Set(), hint = null) => {
+    history.snapshot();
     if (!options.codexHome && Date.now() >= nextQuotaCheck) {
       nextQuotaCheck = Date.now() + 60000;
       openCodeAllowances().then(rows => { openCode = rows; }, () => {
@@ -1245,7 +1541,7 @@ export async function createLocalRuntimeBridge(options = {}) {
     sessions = nextSessions;
     if (weekly && sessionsInitialized) void weekly.tick(Number.isFinite(hint) ? hint :
       snapshot.windows.find(w => w.label === "7d")?.remainingPercent);
-    return { ...snapshot, openCode, weeklyProbe: weekly?.status };
+    return { ...snapshot, history: history.snapshot(), subscription, openCode, weeklyProbe: weekly?.status };
   };
   let sessionsInitialized = false;
   let usage = null;
@@ -1327,6 +1623,9 @@ export async function createLocalRuntimeBridge(options = {}) {
       selectedReads.set(key, pending);
       try { return await pending; } finally { selectedReads.delete(key); }
     },
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => {
+      history.stop();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }

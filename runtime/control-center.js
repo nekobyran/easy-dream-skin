@@ -920,11 +920,139 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     return null;
   };
-  let turnMeter, accessButton, modelButton, turnResize;
+  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer;
+  let effortCapsule, effortThumb, effortLabels = [], effortLevels = [], effortSignature = "";
+  let effortActive = 0, effortDrag = null, effortSwitching = false;
+  const effortName = value => String(value || "");
+  const modelShort = value => {
+    const text = String(value || "").split("/").filter(Boolean).at(-1) || "";
+    return text.length > 28 ? text.slice(0, 27) + "…" : text;
+  };
+  const selectedModelId = () => modelButton
+    ?.querySelector("[data-model-selection-label]")?.getAttribute("data-model-selection-label") || null;
+  const selectedEffort = () => modelButton?.getAttribute("data-selected-reasoning-effort") || null;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const waitFor = async (read, timeout) => {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const value = read();
+      if (value) return value;
+      await delay(16);
+    }
+    return null;
+  };
+  const effortWidth = () => Number.parseFloat(effortCapsule?.style.width) ||
+    Number(effortCapsule?.clientWidth) || 0;
+  const paintEffort = (index) => {
+    if (!effortLevels.length) return 0;
+    const active = Math.max(0, Math.min(effortLevels.length - 1, Number(index) || 0));
+    effortActive = active;
+    effortLabels.forEach((item, i) => {
+      const selected = i === active;
+      if (selected && !item.hasAttribute("data-active")) item.setAttribute("data-active", "");
+      if (!selected && item.hasAttribute("data-active")) item.removeAttribute("data-active");
+    });
+    const segment = effortWidth() > 2 ? (effortWidth() - 2) / effortLevels.length : 0;
+    if (effortThumb) {
+      const widthStyle = segment ? segment + "px" : "";
+      const transformStyle = "translateX(" + (active * segment) + "px)";
+      if (effortThumb.style.width !== widthStyle) effortThumb.style.width = widthStyle;
+      if (effortThumb.style.transform !== transformStyle) effortThumb.style.transform = transformStyle;
+      const svg = effortThumb.querySelector?.("svg");
+      const rect = svg?.querySelector?.("rect");
+      if (svg && rect && segment && svg.getAttribute("viewBox") !== "0 0 " + segment + " 20") {
+        svg.setAttribute("viewBox", "0 0 " + segment + " 20");
+        rect.setAttribute("width", String(Math.max(0, segment - 2)));
+      }
+    }
+    if (effortCapsule) {
+      effortCapsule.setAttribute("aria-valuenow", String(active + 1));
+      effortCapsule.setAttribute("aria-valuemax", String(effortLevels.length));
+      effortCapsule.setAttribute("aria-valuetext", effortName(effortLevels[active]));
+      effortCapsule.title = "推理档位 " + effortName(effortLevels[active]) + " · 点击或拖动切换";
+    }
+    return active;
+  };
+  const ensureEffortCapsule = () => {
+    if (effortCapsule || !shadow) return;
+    effortCapsule = document.createElement("div");
+    effortCapsule.className = "effort-capsule";
+    effortCapsule.hidden = true;
+    effortCapsule.tabIndex = 0;
+    effortCapsule.setAttribute("role", "slider");
+    effortCapsule.setAttribute("aria-label", "模型推理档位");
+    effortCapsule.setAttribute("aria-valuemin", "1");
+    effortThumb = document.createElement("span");
+    effortThumb.className = "effort-thumb";
+    effortThumb.setAttribute("aria-hidden", "true");
+    const motion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "" : '<animateTransform attributeName="gradientTransform" type="rotate" from="0 .5 .5" to="360 .5 .5" dur="4s" repeatCount="indefinite"/>';
+    effortThumb.innerHTML = `<svg class="effort-thumb-ring" aria-hidden="true">
+      <defs><linearGradient id="dream-effort-rainbow" x1="0" y1="0" x2="1" y2="0">
+        ${motion}
+        <stop offset="0" stop-color="#18b58b"/><stop offset=".2" stop-color="#39c8ef"/>
+        <stop offset=".4" stop-color="#8067ff"/><stop offset=".6" stop-color="#f05baf"/>
+        <stop offset=".8" stop-color="#ffab45"/><stop offset="1" stop-color="#83d445"/>
+      </linearGradient></defs>
+      <rect x="1" y="1" width="58" height="18" rx="9" ry="9" fill="none"
+        stroke="url(#dream-effort-rainbow)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    </svg>`;
+    effortCapsule.appendChild(effortThumb);
+    shadow.appendChild(effortCapsule);
+    effortCapsule.addEventListener("pointerdown", onEffortPointerDown);
+    effortCapsule.addEventListener("pointermove", onEffortPointerMove);
+    effortCapsule.addEventListener("pointerup", onEffortPointerUp);
+    effortCapsule.addEventListener("pointercancel", onEffortPointerCancel);
+    effortCapsule.addEventListener("keydown", onEffortKeyDown);
+  };
+  const renderEffortLabels = (levels, model) => {
+    const signature = levels.join("|");
+    if (signature === effortSignature && effortCapsule?.getAttribute("data-model") === (model || "")) return;
+    effortSignature = signature;
+    effortLevels = [...levels];
+    if (effortCapsule) effortCapsule.setAttribute("data-model", model || "");
+    for (const label of effortLabels) label.remove();
+    effortLabels = levels.map((level) => {
+      const label = document.createElement("span");
+      label.className = "effort-label";
+      label.textContent = effortName(level);
+      label.setAttribute("data-effort", level);
+      effortCapsule.appendChild(label);
+      return label;
+    });
+  };
+  const positionEffortCapsule = (left, right, width) => {
+    if (!effortCapsule) return;
+    const native = selectedEffort();
+    const all = activeOptions(nativePicker()).map(o => o.reasoningEffort);
+    if (!all.length || !all.includes(native) || width < 100) {
+      effortCapsule.hidden = true;
+      return;
+    }
+    renderEffortLabels(all, selectedModelId());
+    if (width < 28 * all.length) {
+      effortCapsule.hidden = true;
+      return;
+    }
+    effortCapsule.hidden = false;
+    effortCapsule.setAttribute("data-shell", root.getAttribute("data-dream-shell") || "light");
+    effortCapsule.setAttribute("data-pending", effortSwitching ? "true" : "false");
+    const capsuleWidth = Math.floor(Math.min(width, Math.max(240, Math.min(440, all.length * 62))));
+    effortCapsule.style.fontSize = Math.min(11, (capsuleWidth / all.length - 3) / (all.includes("persistent") ? 5.1 : 3.9)) + "px";
+    const widthValue = capsuleWidth + "px";
+    const leftValue = ((left.right + right.left) / 2) + "px";
+    const topValue = (left.top + left.height / 2) + "px";
+    if (effortCapsule.style.width !== widthValue) effortCapsule.style.width = widthValue;
+    if (effortCapsule.style.left !== leftValue) effortCapsule.style.left = leftValue;
+    if (effortCapsule.style.top !== topValue) effortCapsule.style.top = topValue;
+    const nativeIndex = Math.max(0, all.indexOf(native));
+    paintEffort(effortDrag || effortSwitching ? Math.min(effortActive, all.length - 1) : nativeIndex);
+  };
   const positionTurnMeter = () => {
     if (!turnMeter) return;
     if (!accessButton?.isConnected || !modelButton?.isConnected) {
       turnMeter.hidden = true;
+      if (effortCapsule) effortCapsule.hidden = true;
       return;
     }
     const left = accessButton.getBoundingClientRect();
@@ -938,28 +1066,214 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
-    const full = speed + " TPS  ·  本轮 " + amount + "  ·  API ≈" + cost;
+    const requested = current?.model;
+    const model = modelShort(requested);
+    const effort = current?.effort;
+    const effortText = effort ? effortName(effort) : "";
+    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "本轮 " + amount, "API ≈" + cost]
+      .filter(Boolean).join("  ·  ");
     turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
-    if (turnMeter.hidden) return;
-    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
-    turnMeter.style.top = (left.top + left.height / 2) + "px";
-    turnMeter.style.maxWidth = width + "px";
+    if (turnMeter.hidden) {
+      if (effortCapsule) effortCapsule.hidden = true;
+      return;
+    }
+    positionEffortCapsule(left, right, width);
     const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
-    const label = width >= 254 ? full : width >= 154
-      ? speed + " TPS · " + shortQuota + " · " + cost
-      : speed + "t/s " + shortQuota + " " + cost;
+    const meterWidth = Math.max(width, (turnToolbar?.getBoundingClientRect?.().width || 0) - 160);
+    const label = meterWidth >= (model ? 390 : 254) ? full : meterWidth >= 200
+      ? speed + " TPS" + (model ? " · " + model : "") + (effortText ? " · " + effortText : "") +
+        " · " + shortQuota + " · " + cost
+      : speed + "t/s " + effortText + " " + model;
     if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    const toolbarRect = turnToolbar?.getBoundingClientRect?.();
+    const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
+    const rightBottom = Number.isFinite(right.bottom) ? right.bottom : right.top + (right.height || 0);
+    const barBottom = Number.isFinite(toolbarRect?.bottom) ? toolbarRect.bottom : 0;
+    const rowBottom = Math.max(leftBottom, rightBottom, barBottom);
+    const viewport = Number(window.innerHeight) || 0;
+    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
+    turnMeter.style.top = (viewport > 20 ? Math.min(rowBottom + 6, viewport - 12) : rowBottom + 6) + "px";
+    turnMeter.style.maxWidth = meterWidth + "px";
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+        requested ? "实际请求模型 " + requested : "请求模型等待记录",
+        effortText ? "本轮实际档位 " + effortText : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
-        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].join("\n")
+        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
       : "等待当前会话的本轮用量快照";
     turnMeter.setAttribute("aria-label", turnMeter.title);
     turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
   };
+  const setEffortHighlight = (index) => paintEffort(index);
+  const effortIndexFromX = (clientX) => {
+    const rect = effortCapsule?.getBoundingClientRect?.();
+    if (!rect?.width || !effortLevels.length) return effortActive;
+    const segment = (rect.width - 2) / effortLevels.length;
+    return Math.max(0, Math.min(effortLevels.length - 1,
+      Math.floor((clientX - rect.left - 1) / segment)));
+  };
+  const previewEffortFromX = (clientX) => {
+    return setEffortHighlight(effortIndexFromX(clientX));
+  };
+  const nativePicker = () => {
+    if (!modelButton) return null;
+    const key = Object.keys(modelButton).find(k => k.startsWith("__reactFiber$"));
+    let node = modelButton[key];
+    while (node && !node.memoizedProps?.powerSelections) node = node.return;
+    if (!node) return null;
+    let owner = node;
+    while (owner.return) owner = owner.return;
+    const props = (owner.stateNode?.current === owner ? node : node.alternate)?.memoizedProps;
+    return Array.isArray(props?.powerSelections) && typeof props.onSelectPower === "function" ? props : null;
+  };
+  const activeOptions = picker => picker?.powerSelections.filter(o =>
+    o.model === selectedModelId() && !o.isLocked && (!o.isCurrentOnly || o.reasoningEffort === selectedEffort())) || [];
+  let restartTimer, restartTicket, queuedLevel, noticeTimer;
+  const hintEffort = text => {
+    if (destroyed) return;
+    effortCapsule.setAttribute("data-note", text);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => effortCapsule?.removeAttribute("data-note"), 4800);
+  };
+  const cancelRestart = () => {
+    clearTimeout(restartTimer);
+    restartTicket = null;
+    effortCapsule?.removeAttribute("data-note");
+  };
+  const composerAction = pattern => [...(modelButton?.closest("[data-codex-composer-root]")?.querySelectorAll("button") || [])]
+    .find(b => b.offsetWidth && !b.disabled && pattern.test(b.getAttribute("aria-label")));
+  const stopAction = () => composerAction(/^(停止|停止生成|Stop|Stop generating)$/i);
+  const scheduleRestart = (id, model, level) => {
+    const turn = usageSnapshot?.turn;
+    if (!id || turn?.id !== id || !turn.startedAt || turn.ended || !turn.effort ||
+        turn.effort === level || !stopAction()) return;
+    const ticket = restartTicket = { id, startedAt:turn.startedAt };
+    const valid = () => !destroyed && ticket === restartTicket && threadId() === id &&
+      selectedModelId() === model && selectedEffort() === level &&
+      usageSnapshot?.turn?.id === id && usageSnapshot.turn.startedAt === ticket.startedAt &&
+      !document.hidden && !waiting.has(id) && modelButton?.isConnected &&
+      !document.querySelector('[aria-modal=true][data-state=open],[data-app-shell-active-page=true] [data-composer-request-card]') &&
+      !modelButton.closest("[data-codex-composer-root]")?.querySelector(".ProseMirror")?.textContent.trim();
+    hintEffort("5 秒后停止并续聊 · 再点当前档取消");
+    restartTimer = setTimeout(async () => {
+      const stop = stopAction();
+      if (!valid() || !stop || usageSnapshot.turn.ended || usageSnapshot.turn.effort === level) {
+        if (ticket === restartTicket) cancelRestart();
+        return;
+      }
+      ticket.stopping = true;
+      stop.click();
+      const resume = await waitFor(() => !valid() || (!stopAction() &&
+        composerAction(/^(继续|Continue|Resume)$/i)), 12000);
+      if (!valid()) {
+        if (ticket === restartTicket) {
+          restartTicket = null;
+          if (id === threadId() && usageSnapshot.turn?.ended) hintEffort("对话已停止，请检查后继续");
+        }
+        return;
+      }
+      restartTicket = null;
+      if (!resume || resume === true) return hintEffort("未找到继续按钮，请手动继续");
+      resume.click();
+      hintEffort("已点击继续 · 等待新请求");
+    }, 5000);
+  };
+  const applyEffort = async index => {
+    const level = effortLevels[index], id = threadId(), model = selectedModelId();
+    cancelRestart();
+    if (effortSwitching) {
+      queuedLevel = { level, id, model };
+      return;
+    }
+    if (!level || selectedEffort() === level) return positionTurnMeter();
+    const picker = nativePicker();
+    const target = activeOptions(picker).find(o => o.reasoningEffort === level);
+    if (!target || picker.powerSelectionDisabled || modelButton.disabled) {
+      hintEffort("当前档位不可用，请使用原生模型菜单");
+      return positionTurnMeter();
+    }
+    const same = () => !destroyed && threadId() === id && selectedModelId() === model;
+    const dialogSelector = '[role=dialog][aria-modal=true][data-state=open]';
+    if (document.querySelector(dialogSelector)) return positionTurnMeter();
+    effortSwitching = true;
+    try {
+      picker.onSelectPower(target);
+      const result = await waitFor(() => !same() || selectedEffort() === level || document.querySelector(dialogSelector), 1600);
+      if (!same()) return;
+      if (result?.nodeType === 1 && ["ultra","persistent"].includes(level)) {
+        const heading = result.querySelector("h2")?.textContent.trim() || "";
+        const expected = new RegExp("^是否启用 " + level + " 搭配完整访问权限[？?]$", "i");
+        if (expected.test(heading)) {
+          const close = [...result.querySelectorAll('button[type=button]')].find(b => b.textContent.trim() === "关闭对话框");
+          close?.click();
+          hintEffort("已取消权限变更，请在模型菜单中确认");
+          return;
+        }
+      }
+      if (selectedEffort() !== level) return hintEffort("档位未生效，请检查原生模型菜单");
+      if (!queuedLevel) scheduleRestart(id,model,level);
+    } catch (error) {
+      console.warn("[dream-skin] reasoning switch failed",error);
+      hintEffort("切换失败，请使用原生模型菜单");
+    } finally {
+      effortSwitching = false;
+      const next = queuedLevel;
+      queuedLevel = null;
+      if (next && same() && next.model === model && next.id === id) applyEffort(effortLevels.indexOf(next.level));
+      else if (!destroyed) positionTurnMeter();
+    }
+  };
+  const onEffortPointerDown = (event) => {
+    if (!effortLevels.length) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelRestart();
+    effortDrag = { pointerId:event.pointerId, start:effortActive, id:threadId(), model:selectedModelId() };
+    effortCapsule.setAttribute("data-dragging", "true");
+    try { effortCapsule.setPointerCapture?.(event.pointerId); } catch { /* Pointer already released. */ }
+  };
+  const onEffortPointerMove = (event) => {
+    if (!effortDrag || event.pointerId !== effortDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    previewEffortFromX(event.clientX);
+  };
+  const onEffortPointerUp = (event) => {
+    if (!effortDrag || event.pointerId !== effortDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = effortIndexFromX(event.clientX);
+    const { start, id, model } = effortDrag;
+    effortDrag = null;
+    effortCapsule.removeAttribute("data-dragging");
+    try { effortCapsule.releasePointerCapture?.(event.pointerId); } catch { /* Pointer already released. */ }
+    if (id !== threadId() || model !== selectedModelId()) return positionTurnMeter();
+    if (target !== start || selectedEffort() !== effortLevels[target]) {
+      setEffortHighlight(target);
+      applyEffort(target);
+    }
+  };
+  const onEffortPointerCancel = () => {
+    effortDrag = null;
+    effortCapsule?.removeAttribute("data-dragging");
+    positionTurnMeter();
+  };
+  const onEffortKeyDown = (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || !effortLevels.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? effortLevels.length - 1
+      : Math.max(0, Math.min(effortLevels.length - 1,
+        effortActive + (event.key === "ArrowRight" ? 1 : -1)));
+    if (next === effortActive) return;
+    setEffortHighlight(next);
+    applyEffort(next);
+  };
   const reconcileTurnMeter = () => {
     if (!shadow || !runtime.control || destroyed) return;
+    if (restartTicket && restartTicket.id !== threadId()) cancelRestart();
     const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
       .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
     const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
@@ -967,12 +1281,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const label = el => [el.textContent, el.getAttribute("aria-label"), el.getAttribute("data-testid"), el.title].join(" ");
     const access = buttons.find(el => /完全访问|完整访问|默认权限|权限|只读|自动审查|full access|permissions?|read.only|auto.review/i.test(label(el)));
     const next = access ? buttons.slice(buttons.indexOf(access) + 1) : [];
-    const model = next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
+    const model = next.find(el => el.hasAttribute("data-selected-reasoning-effort"))
+      || next.find(el => el.querySelector("[data-model-selection-label]"))
+      || next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
       || next.find(el => el.querySelector("[data-composer-dropdown-foreground]"));
     if (!access || !model) {
       if (turnMeter) turnMeter.hidden = true;
+      if (effortCapsule) effortCapsule.hidden = true;
       return;
     }
+    ensureEffortCapsule();
     if (!turnMeter) {
       turnMeter = document.createElement("span");
       turnMeter.className = "turn-meter";
@@ -982,13 +1300,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       window.addEventListener("scroll", positionTurnMeter, true);
       window.addEventListener("resize", positionTurnMeter);
     }
-    if (access !== accessButton || model !== modelButton) {
+    if (access !== accessButton || model !== modelButton || toolbar !== turnToolbar) {
       accessButton = access;
       modelButton = model;
+      turnToolbar = toolbar;
       turnResize.disconnect();
-      for (const el of [toolbar, access, model]) turnResize.observe(el);
+      for (const el of [toolbar, access, model]) if (el) turnResize.observe(el);
     }
     positionTurnMeter();
+  };
+  const scheduleTurnSync = () => {
+    if (destroyed) return;
+    turnSyncTimer = setTimeout(() => {
+      if (destroyed) return;
+      if (!document.hidden && !root.hasAttribute("data-dream-idle")) reconcileTurnMeter();
+      scheduleTurnSync();
+    }, 250);
   };
   let usageView = "week", allowanceButton, profileShell;
   // Compact/expanded motion inspired by mrkai77/DynamicNotchKit (MIT).
@@ -1092,7 +1419,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       return `<button type="button" data-thread="${escapeHtml(id)}" data-kind="${kind}">
         <strong>${escapeHtml(name)}</strong><span>${label}</span><small>${escapeHtml(detail)}</small></button>`;
     };
-    const group = (title, cards) => cards.length ? `<h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div>` : "";
+    const group = (title, cards) => `<section class="island-group"><h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div></section>`;
     for (const row of document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="input"]')) {
       const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
       if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
@@ -1124,9 +1451,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!island.hasAttribute("data-open")) return;
     const issues = [...questions].map(([id, kind]) => card(id, kind, recent.get(id)?.title));
     const noticeCard = n => card(n.id, n.kind, n.title);
-    const html = group("待处理", issues) + group("报错", failed.map(noticeCard))
-      + group("运行中", running.map(r => card(r.id, "running", r.title)))
-      + group("最近完成", done.map(noticeCard)) || "<p>暂无任务动态</p>";
+    const html = group("进行中", running.map(r => card(r.id, "running", r.title)))
+      + group("完成", done.map(noticeCard)) + group("问题", issues) + group("报错", failed.map(noticeCard));
     if (html === islandMarkup) return;
     islandMarkup = html;
     const focused = shadow.activeElement?.dataset.thread;
@@ -1148,6 +1474,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const id = params?.threadId;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
+    if (restartTicket?.id === id && (method === "turn/started" ||
+        (method === "turn/completed" && (!restartTicket.stopping || params.turn?.status === "completed")))) cancelRestart();
     const row = islandRow(id);
     if (!row && threadId() !== id && !usageSnapshot?.analytics?.threads?.some(t => t.id === id) && !waiting.has(id)) return;
     let kind;
@@ -1224,7 +1552,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const layout = () => {
       const edge = meter.getBoundingClientRect().left || shadow.querySelector(".launcher").getBoundingClientRect().left;
       const tiny = edge < 450;
-      const left = Math.min(innerWidth / 2, edge - (tiny ? 58 : 70));
+      const left = Math.min(innerWidth / 2, edge - 126);
       island.toggleAttribute("data-tiny", tiny);
       island.style.left = (left < 372 ? innerWidth / 2 : left) + "px";
       island.style.top = left < 372 ? "40px" : "6px";
@@ -1326,6 +1654,35 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
     if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
   };
+  const subscriptionTable = () => {
+    const plan = usageSnapshot?.subscription;
+    if (!plan) return "";
+    const days = usageSnapshot?.history?.days || [];
+    const accounts = usageSnapshot?.openCode || [];
+    const month = usageSnapshot?.tokens?.day?.slice(0,7);
+    const monthly = accounts.map(a => a.windows.find(w => w.label === "月"));
+    const spent = monthly.length && monthly.every(Boolean)
+      ? monthly.reduce((sum,w) => sum + (100 - w.remaining) * plan.go / 100, 0) : null;
+    const oc = days.filter(d => d.day.startsWith(month)).flatMap(d => d.models)
+      .filter(m => m.model.startsWith("opencode-go/"));
+    const astra = days.find(d => d.day === plan.day)?.models
+      .filter(m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model)) || [];
+    const row = (title, list, budget) => {
+      const sum = field => list.reduce((s,m) => s + m[field],0);
+      const usd = sum("usd");
+      const usable = budget > 0 && usd > 0 && list.every(m => Number.isFinite(m.usd));
+      const rate = (amount,qty) => usable && qty > 0 ? "¥" + (budget * amount / usd * 1e6 / qty).toFixed(4) : "—";
+      return `<tr><th>${title}</th><td>${rate(sum("inputUsd"),sum("input")-sum("cachedInput")-sum("cacheWrite"))}</td>
+        <td>${rate(sum("outputUsd"),sum("output"))}</td><td>${rate(sum("cachedUsd"),sum("cachedInput"))}</td>
+        <td>${rate(sum("writeUsd"),sum("cacheWrite"))}</td><td>${rate(usd,sum("total"))}</td></tr>`;
+    };
+    return `<section class="usage-item pricing"><strong>订阅折算 · 元 / 百万 Token</strong>
+      <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th></tr></thead>
+      <tbody>${row("OpenCode Go",oc,spent)}${row("ChatGPT · Astra",astra,plan.chat / plan.units)}</tbody></table>
+      <div class="basis">${usageSnapshot.history?.partial ? "部分历史记录不完整。" : ""}按各类 API 估价占比分摊，推理计入输出。无样本或价格未知显示 —。</div>
+      <div class="basis">OpenCode 每账号 ¥${plan.go} · ${accounts.length} 个合计 ¥${accounts.length*plan.go} · 月额度已用折算 ${spent == null ? "—" : "¥"+spent.toFixed(2)}。按本月本机合计估算，重置日不同或其他设备用量会影响结果。</div>
+      <div class="basis">ChatGPT 按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的 6.3 Astra 用量估算。</div></section>`;
+  };
   const usageBreakdown = rows => {
     const a = usageSnapshot?.analytics;
     const week = usageView === "week";
@@ -1364,7 +1721,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       completed:"临时消息已完成，暂未确认百分比下降", failed:"未确认临时消息完成，不重复发送",
       unavailable:"暂时无法核对周额度",
     }[check?.result];
-    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
+    return tabs + subscriptionTable() + `<strong>OpenCode Go · 剩余额度</strong>`
       + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
         ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
@@ -1391,6 +1748,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         <button data-usage="week" title="周额度预计耗尽时间，按最近最多 6 小时消耗估算">周余 ${etaText()}</button>
         ${usageWindowsHtml(true)}
         <span class="usage-token-compact" title="今日 Token">T ${Number.isFinite(total) ? formatTokens(total) : "—"}</span>`;
+    }
+    const chart = shadow.querySelector(".history-host");
+    if (chart) {
+      chart.hidden = usageView !== "week";
+      if (!chart.hidden && panelOpen && !chart.closest("article").hidden) renderHistory(chart,usageSnapshot?.history);
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
@@ -1595,7 +1957,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           </article>
           <article data-page="usage" hidden>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
-            <div class="usage-detail"></div>
+            <div class="history-host"></div><div class="usage-detail"></div>
           </article>
         </main>
         <footer>
@@ -1610,7 +1972,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       </section>`;
   };
 
+  /* INSERT_USAGE_HISTORY */
   const controlCss = `
+    ${historyCss}
+    .panel:has([data-page="usage"]:not([hidden])) { width:min(650px,calc(100vw - 28px)); }
+    .history-host,.usage-detail,.pricing { min-width:0; overflow-x:auto; }
+    .pricing table { width:100%; white-space:nowrap; text-align:right; margin:6px 0; font-size:11px; }
+    .pricing th:first-child { text-align:left; }
+    .effort-capsule[data-note]::before { content:attr(data-note); position:absolute; bottom:28px; left:50%; translate:-50% 0; white-space:nowrap; background:#fffffff5; color:#111; border-radius:9px; padding:4px 8px; font-size:11px; pointer-events:none; }
     :host {
       all: initial;
       position: fixed;
@@ -1631,7 +2000,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher,.usage-meter,.panel { pointer-events: auto; }
     .task-island {
       position:fixed; left:50%; top:6px; translate:-50% 0; z-index:721;
-      width:122px; height:25px; border-radius:20px; overflow:hidden;
+      width:240px; height:25px; border-radius:20px; overflow:hidden;
       background:rgb(225 246 236 / .52); color:#142d29; pointer-events:auto;
       backdrop-filter:var(--dream-filter-sidebar,blur(26px) saturate(1.24));
       box-shadow:0 2px 9px #142e2226,inset 0 1px #fff7;
@@ -1643,27 +2012,27 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       width:100%; height:100%; padding:0 12px; border:none; background:none;
       cursor:pointer; white-space:nowrap;
     }
-    .island-counts { display:flex; gap:7px; }
+    .island-counts { display:flex; gap:4px; }
     .island-counts span {
-      width:20px; height:20px; display:grid; place-items:center; border-radius:50%;
+      height:20px; display:flex; align-items:center; gap:2px; padding:0 4px; border-radius:10px;
       font:700 11px/1 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
       border:1.6px solid var(--ring); background:#fff9; box-shadow:0 0 4px color-mix(in srgb,var(--ring) 28%,transparent);
     }
+    .island-counts span::before { content:attr(title); font-weight:600; }
     [data-count="running"] { --ring:#397df6; color:#1447ae; }
     [data-count="done"] { --ring:#00a46b; color:#006641; }
     [data-count="input"] { --ring:#f38b12; color:#8a4600; }
     [data-count="failed"] { --ring:#f14960; color:#a60d35; }
     .task-island[data-expanded] .island-counts,
     .task-island:not([data-expanded]) :is(.island-label,.island-signal) { display:none; }
-    .task-island[data-tiny]:not([data-expanded],[data-open]) { width:104px; }
-    .task-island[data-tiny] .island-counts { gap:3px; }
+    .task-island[data-tiny]:not([data-expanded],[data-open]) { width:240px; }
     .task-island[data-open] {
-      width:min(1000px,94vw); height:min(640px,76dvh); left:50% !important; top:6px !important;
-      border-radius:30px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
+      width:min(720px,94vw); height:min(420px,70dvh); left:50% !important; top:40px !important;
+      border-radius:20px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
     }
     .task-island[data-open] .island-trigger { display:none; }
     .island-board {
-      width:min(1000px,94vw); height:min(640px,76dvh); overflow:auto; padding:20px 24px 26px;
+      width:min(720px,94vw); height:min(420px,70dvh); overflow:auto; padding:12px 14px 16px;
       position:absolute; top:0; left:50%; translate:-50% 0;
     }
     .island-board[inert] { visibility:hidden; }
@@ -1672,8 +2041,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .island-board header button { width:28px; height:28px; font-size:19px; }
     .island-board h3,.island-board p,.island-board [role=status] { margin:12px 2px 7px; font-size:12px; }
     .island-board [role=status]:empty { display:none; }
-    .island-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr)); gap:8px; }
-    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:18px; min-height:90px; align-content:center; text-align:left; }
+    .island-groups { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+    .island-group { min-width:0; }
+    .island-grid { display:grid; gap:5px; }
+    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; padding:8px; min-height:50px; align-content:center; text-align:left; }
     .island-grid strong,.island-grid small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .island-grid strong { font-size:14px; }
     .island-grid small { grid-column:1/-1; color:#435b54; font-size:12px; }
@@ -1704,6 +2075,30 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       color:var(--ds-text, var(--color-text-secondary, currentColor)); font:500 11px/18px system-ui,sans-serif;
       font-variant-numeric:tabular-nums; white-space:pre; overflow:hidden; text-overflow:ellipsis;
       cursor:help; user-select:none; z-index:718; }
+    .effort-capsule { position:fixed; transform:translate(-50%,-50%); z-index:718; height:22px; padding:1px;
+      display:flex; align-items:stretch; border-radius:999px; pointer-events:auto;
+      background:rgba(255,255,255,.34); box-shadow:inset 0 1px rgba(255,255,255,.72),0 2px 9px rgba(9,39,32,.14);
+      -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
+      cursor:pointer; user-select:none; touch-action:none; }
+    .effort-capsule[hidden] { display:none; }
+    .effort-capsule[data-shell="dark"] {
+      background:rgba(255,255,255,.75); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
+    .effort-label { position:relative; z-index:2; flex:1 1 0; min-width:0; display:grid; place-items:center;
+      font:600 1em/1 system-ui,sans-serif; letter-spacing:.02em; white-space:nowrap;
+      color:#000; }
+    .effort-capsule[data-shell="dark"] .effort-label { color:#000; }
+    .effort-label[data-active] { color:transparent; font-weight:700;
+      background-image:linear-gradient(90deg,#18b58b,#39c8ef,#8067ff,#f05baf,#ffab45,#83d445,#18b58b);
+      background-size:240px 100%; background-clip:text; -webkit-background-clip:text;
+      -webkit-text-fill-color:transparent; animation:effort-ink-flow 3.2s linear infinite; }
+    .effort-thumb { position:absolute; left:1px; top:1px; bottom:1px; z-index:1; border-radius:999px;
+      overflow:visible; pointer-events:none; will-change:transform;
+      transition:transform .46s linear(0,.23 8%,.67 18%,.96 29%,1.055 41%,1.023 57%,.992 73%,1),width .22s ease; }
+    .effort-capsule[data-dragging="true"] .effort-thumb { transition:none; }
+    .effort-thumb-ring { position:absolute; inset:0; display:block; width:100%; height:100%;
+      overflow:visible; }
+    @keyframes effort-ink-flow { to { background-position:-240px 50%; } }
+    @media (prefers-reduced-motion: reduce) { .effort-label[data-active] { animation:none; } }
     .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
     .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
     .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
@@ -2295,6 +2690,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     renderUsage();
     scheduleDragOverlayRelease();
     reconcileCapabilityCards();
+    scheduleTurnSync();
   };
 
   const updateTurn = (id, turn) => {
@@ -2346,6 +2742,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     splitObserver?.disconnect();
     clearInk();
     turnResize?.disconnect();
+    clearTimeout(turnSyncTimer);
+    cancelRestart();
+    clearTimeout(noticeTimer);
+    effortCapsule = null;
+    effortThumb = null;
+    effortLabels = [];
     window.removeEventListener("scroll", positionTurnMeter, true);
     window.removeEventListener("resize", positionTurnMeter);
     browserObserver?.disconnect();
