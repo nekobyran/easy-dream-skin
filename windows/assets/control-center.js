@@ -1652,7 +1652,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
     if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
   };
-  const subscriptionTable = () => {
+  const subscriptionTable = selected => {
     const plan = usageSnapshot?.subscription;
     if (!plan) return "";
     const days = usageSnapshot?.history?.days || [];
@@ -1661,35 +1661,37 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const monthly = accounts.map(a => a.windows.find(w => w.label === "月"));
     const spent = monthly.length && monthly.every(Boolean)
       ? monthly.reduce((sum,w) => sum + (100 - w.remaining) * plan.go / 100, 0) : null;
-    const oc = days.filter(d => d.day.startsWith(month)).flatMap(d => d.models)
-      .filter(m => m.model.startsWith("opencode-go/"));
+    const isGo = m => m.model.startsWith("opencode-go/");
+    const isAstra = m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model);
+    const ocMonth = days.filter(d => d.day.startsWith(month)).flatMap(d => d.models).filter(isGo);
     const gpt = days.find(d => d.day === plan.day)?.models
       .filter(m => /^(codex\/)?gpt-/.test(m.model)) || [];
     const reference = plan.astra;
-    const astra = days.find(d => d.day === (reference?.day ?? plan.day))?.models
-      .filter(m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model)) || [];
     const unitCost = plan.chat / plan.units;
-    const gptUsd = gpt.every(m => Number.isFinite(m.usd)) && gpt.reduce((sum,m) => sum + m.usd,0);
-    const astraCost = reference ? reference.cost * (astra.reduce((sum,m) => sum + m.total,0) / reference.tokens)
-      : gptUsd ? unitCost * astra.reduce((sum,m) => sum + m.usd,0) / gptUsd : null;
-    const row = (title, list, budget, baseline) => {
+    const apiTotal = list => list.every(m => Number.isFinite(m.usd)) && list.reduce((s,m) => s + m.usd,0);
+    const goUsd = apiTotal(ocMonth);
+    const gptUsd = apiTotal(gpt);
+    const row = (title, list, factor, baseline) => {
       const sum = field => list.reduce((s,m) => s + m[field],0);
-      const usd = sum("usd");
-      const usable = budget > 0 && usd > 0 && list.every(m => Number.isFinite(m.usd));
+      const usd = apiTotal(list);
+      const tokens = sum("total");
+      const budget = baseline ? baseline.cost * tokens / baseline.tokens : factor * usd;
+      const usable = budget > 0 && usd > 0;
       const rate = (amount,qty) => usable && qty > 0 ? "¥" + (budget * amount / usd * 1e6 / qty).toFixed(4) : "—";
       const overall = baseline ? "¥" + (baseline.cost * 1e6 / baseline.tokens).toFixed(5) : rate(usd,sum("total"));
       return `<tr><th>${title}</th><td>${rate(sum("inputUsd"),sum("input")-sum("cachedInput")-sum("cacheWrite"))}</td>
         <td>${rate(sum("outputUsd"),sum("output"))}</td><td>${rate(sum("cachedUsd"),sum("cachedInput"))}</td>
-        <td>${rate(sum("writeUsd"),sum("cacheWrite"))}</td><td>${overall}</td></tr>`;
+        <td>${rate(sum("writeUsd"),sum("cacheWrite"))}</td><td>${overall}</td>
+        <td>${budget > 0 ? "¥" + budget.toFixed(budget < .01 ? 4 : 2) : "—"}</td></tr>`;
     };
     return `<section class="usage-item pricing"><strong>订阅折算 · 元 / 百万 Token</strong>
-      <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th></tr></thead>
-      <tbody>${row("OpenCode Go",oc,spent)}${reference ? "" : row("ChatGPT · 全部 GPT",gpt,unitCost)}
-      ${row("ChatGPT · Astra",astra,astraCost,reference)}</tbody></table>
+      <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th><th>区间成本</th></tr></thead>
+      <tbody>${row("OpenCode Go",selected.filter(isGo),goUsd ? spent / goUsd : null)}
+      ${row("ChatGPT · Astra",selected.filter(isAstra),gptUsd ? unitCost / gptUsd : null,reference)}</tbody></table>
       <div class="basis">${usageSnapshot.history?.partial ? "部分历史记录不完整。" : ""}按各类 API 估价占比分摊，推理计入输出。无样本或价格未知显示 —。</div>
       <div class="basis">OpenCode 每账号 ¥${plan.go} · ${accounts.length} 个合计 ¥${accounts.length*plan.go} · 月额度已用折算 ${spent == null ? "—" : "¥"+spent.toFixed(2)}。按本月本机合计估算，重置日不同或其他设备用量会影响结果。</div>
       <div class="basis">${reference
-        ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。分类单价按当天本机样本估算。`
+        ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。区间成本按所选日期的 Token 总量计算，分类单价按区间内的 API 估价占比分摊。`
         : `ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。`}</div></section>`;
   };
   const usageBreakdown = rows => {
@@ -1730,7 +1732,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       completed:"临时消息已完成，暂未确认百分比下降", failed:"未确认临时消息完成，不重复发送",
       unavailable:"暂时无法核对周额度",
     }[check?.result];
-    return tabs + subscriptionTable() + `<strong>OpenCode Go · 剩余额度</strong>`
+    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
       + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
         ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
@@ -2030,13 +2032,15 @@ const createHistoryChart = (container) => {
       </div>
       <div class="ds-history-detail" data-history-detail role="region" aria-label="当日模型用量明细" aria-live="polite"></div>
       <p class="ds-history-note">缓存命中与写入计入输入，推理计入输出。费用按标准 API 价格估算，不代表实际账单。</p>
-    </section>`;
+    </section>
+    <div data-history-pricing></div>`;
 
   const query = (selector) => container.querySelector(selector);
   const modes = [...container.querySelectorAll("[data-history-mode]")];
   const previous = query('[data-history-step="-1"]');
   const next = query('[data-history-step="1"]');
   const rangeLabel = query("[data-history-range]");
+  const pricing = query("[data-history-pricing]");
   const custom = query(".ds-history-custom");
   const startInput = query("[data-history-start]");
   const endInput = query("[data-history-end]");
@@ -2195,6 +2199,7 @@ const createHistoryChart = (container) => {
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.historyMode === state.mode));
     custom.hidden = state.mode !== "custom";
     previous.hidden = next.hidden = state.mode === "custom";
+    pricing.hidden = !range;
     if (!range) return;
     const [start, end] = range;
     rangeLabel.textContent = `${dateKey(start)}  —  ${dateKey(end)}`;
@@ -2219,6 +2224,7 @@ const createHistoryChart = (container) => {
       return [key, { models, totals: sumRows(models) }];
     }));
     const allRows = [...grouped.values()].flat();
+    pricing.innerHTML = subscriptionTable(allRows);
     const totals = sumRows(allRows);
     const max = Math.max(0, ...[...state.days.values()].map((day) => parts(day.totals).reduce((a, b) => a + b, 0)));
     totalLabel.textContent = allRows.length ? count(totals.total) : "—";

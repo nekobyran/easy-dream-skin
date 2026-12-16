@@ -47,13 +47,15 @@ const createHistoryChart = (container) => {
       </div>
       <div class="ds-history-detail" data-history-detail role="region" aria-label="当日模型用量明细" aria-live="polite"></div>
       <p class="ds-history-note">缓存命中与写入计入输入，推理计入输出。费用按标准 API 价格估算，不代表实际账单。</p>
-    </section>`;
+    </section>
+    <div data-history-pricing></div>`;
 
   const query = (selector) => container.querySelector(selector);
   const modes = [...container.querySelectorAll("[data-history-mode]")];
   const previous = query('[data-history-step="-1"]');
   const next = query('[data-history-step="1"]');
   const rangeLabel = query("[data-history-range]");
+  const pricing = query("[data-history-pricing]");
   const custom = query(".ds-history-custom");
   const startInput = query("[data-history-start]");
   const endInput = query("[data-history-end]");
@@ -212,6 +214,7 @@ const createHistoryChart = (container) => {
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.historyMode === state.mode));
     custom.hidden = state.mode !== "custom";
     previous.hidden = next.hidden = state.mode === "custom";
+    pricing.hidden = !range;
     if (!range) return;
     const [start, end] = range;
     rangeLabel.textContent = `${dateKey(start)}  —  ${dateKey(end)}`;
@@ -236,6 +239,7 @@ const createHistoryChart = (container) => {
       return [key, { models, totals: sumRows(models) }];
     }));
     const allRows = [...grouped.values()].flat();
+    pricing.innerHTML = subscriptionTable(allRows);
     const totals = sumRows(allRows);
     const max = Math.max(0, ...[...state.days.values()].map((day) => parts(day.totals).reduce((a, b) => a + b, 0)));
     totalLabel.textContent = allRows.length ? count(totals.total) : "—";
