@@ -1082,7 +1082,7 @@ function createUsageHistory(codexHome) {
   };
 }
 
-export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set()) {
+export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set(), liveWindows) {
   const today = localDayKey(new Date());
   const aggregate = { input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0 };
   const seenDeltas = new Set();
@@ -1102,7 +1102,10 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
     for (const item of sorted) {
       const payload = item.record.payload;
       if (!latest || item.timestampMs > latest.timestampMs) latest = item;
-      if (payload?.rate_limits && (!latestLimits || item.timestampMs > latestLimits.timestampMs)) {
+      const limits = payload?.rate_limits;
+      if (limits && (!limits.limit_id || limits.limit_id === "codex") &&
+          [limits.primary, limits.secondary].some(w => Number.isFinite(w?.used_percent)) &&
+          (!latestLimits || item.timestampMs > latestLimits.timestampMs)) {
         latestLimits = item;
       }
       const candidateContext = Number(payload?.info?.model_context_window);
@@ -1145,12 +1148,12 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   }
 
   const limits = latestLimits?.record?.payload?.rate_limits;
-  const windows = limits ? [
+  const windows = liveWindows ?? (limits ? [
     normalizeWindow(limits.secondary, "Secondary"),
     normalizeWindow(limits.primary, "Primary"),
-  ].filter(Boolean).sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity)) : [];
+  ].filter(Boolean).sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity)) : []);
   const weeklyWindow = windows.find(window => window.label === "7d");
-  if (weeklyWindow) weeklyWindow.limitId = limits?.limit_id;
+  if (weeklyWindow) weeklyWindow.limitId = liveWindows?.length ? "codex" : limits?.limit_id;
   const analytics = summarizeAnalytics(analyticsFiles, weeklyWindow, Date.now(), entries.length >= MAX_USAGE_FILES);
   const selectedPaths = new Set(entries.map(entry => entry.path));
   for (const key of usageRecordCache.keys()) if (!selectedPaths.has(key)) usageRecordCache.delete(key);
@@ -1358,7 +1361,12 @@ export function weeklyReading(result) {
       window.usedPercent < 0 || window.usedPercent > 100 || !Number.isSafeInteger(window.resetsAt) ||
       typeof result.accountId !== "string" || !result.accountId) return null;
   const account = createHash("sha256").update(JSON.stringify([result.accountId, limits.planType])).digest("hex");
-  return { account, remaining: 100 - window.usedPercent, reset: window.resetsAt };
+  const windows = [limits.primary, limits.secondary].filter(w =>
+    [300,10080].includes(w?.windowDurationMins) && Number.isFinite(w.usedPercent) &&
+    w.usedPercent >= 0 && w.usedPercent <= 100 && Number.isSafeInteger(w.resetsAt))
+    .map(w => normalizeWindow({ used_percent:w.usedPercent, window_minutes:w.windowDurationMins,
+      resets_at:w.resetsAt })).sort((a,b) => a.windowMinutes - b.windowMinutes);
+  return { account, remaining: 100 - window.usedPercent, reset: window.resetsAt, windows };
 }
 
 export function weeklyRise(previous, current) {
@@ -1442,7 +1450,7 @@ async function withQuotaClient(executable, root, run) {
 export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   const optIn = path.join(root, "weekly-probe.enabled");
   const file = path.join(root, "weekly-probe.json");
-  let busy = false, next = 0, lastHint, status = null;
+  let busy = false, next = 0, lastHint, status = null, windows = [], wasEnabled = false;
   const enabled = async () => {
     if (!active() || !await exists(optIn)) return false;
     const stat = await fs.lstat(optIn);
@@ -1455,19 +1463,24 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   };
   return {
     get status() { return status; },
+    get windows() { return windows.filter(w => w.resetsAt * 1000 > Date.now()); },
     async tick(hint) {
       if (busy || !client || !active()) return;
       busy = true;
       try {
-        if (!await enabled()) { status = null; next = 0; return; }
-        const rising = Number.isFinite(hint) && hint > lastHint;
+        const optedIn = await enabled();
+        if (optedIn !== wasEnabled) { next = 0; wasEnabled = optedIn; }
+        if (!optedIn) status = null;
+        const changed = Number.isFinite(hint) && hint !== lastHint;
         if (Number.isFinite(hint)) lastHint = hint;
-        if (!rising && Date.now() < next) return;
+        if (!changed && Date.now() < next) return;
         next = Date.now() + 60000;
-        const saved = await exists(file) ? JSON.parse(await readBoundedText(file, 2048)) : null;
+        const saved = optedIn && await exists(file) ? JSON.parse(await readBoundedText(file, 2048)) : null;
         await connect(client, root, async (read, probe) => {
           const current = await read();
           if (!current) throw new Error("Missing Codex week");
+          windows = current.windows;
+          if (!optedIn) return;
           const same = saved?.account === current.account;
           const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
           const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
@@ -1486,6 +1499,7 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
               console.warn("[dream-skin] weekly quota probe did not confirm completion");
             }
             const final = after?.account === current.account ? after : current;
+            windows = final.windows;
             status.remaining = final.remaining;
             await save({ ...final, ...status });
           } else if (!same || current.remaining !== saved.remaining || current.reset !== saved.reset) {
@@ -1493,7 +1507,8 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
           }
         });
       } catch {
-        status = { result:"unavailable" };
+        windows = [];
+        status = wasEnabled ? { result:"unavailable" } : null;
         console.warn("[dream-skin] weekly quota check unavailable");
       } finally { busy = false; }
     },
@@ -1528,7 +1543,7 @@ export async function createLocalRuntimeBridge(options = {}) {
   const weekly = options.quotaClient && process.platform === "win32"
     ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
   const refreshUsage = async (activeIds = new Set(), hint = null) => {
-    history.snapshot();
+    const daily = history.snapshot();
     if (!options.codexHome && Date.now() >= nextQuotaCheck) {
       nextQuotaCheck = Date.now() + 60000;
       openCodeAllowances().then(rows => { openCode = rows; }, () => {
@@ -1537,11 +1552,16 @@ export async function createLocalRuntimeBridge(options = {}) {
       });
     }
     const nextSessions = new Map();
-    const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds);
+    const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds, weekly?.windows);
+    const today = daily.days.find(d => d.day === snapshot.tokens.day);
+    if (today) {
+      for (const field of ["input","output","cachedInput","cacheWrite","reasoning","total"]) {
+        snapshot.tokens[field] = today.models.reduce((sum,m) => sum + m[field],0);
+      }
+    }
     sessions = nextSessions;
-    if (weekly && sessionsInitialized) void weekly.tick(Number.isFinite(hint) ? hint :
-      snapshot.windows.find(w => w.label === "7d")?.remainingPercent);
-    return { ...snapshot, history: history.snapshot(), subscription, openCode, weeklyProbe: weekly?.status };
+    if (weekly && sessionsInitialized) void weekly.tick(hint);
+    return { ...snapshot, history: daily, subscription, openCode, weeklyProbe: weekly?.status };
   };
   let sessionsInitialized = false;
   let usage = null;

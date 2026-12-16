@@ -203,12 +203,15 @@ try {
   const monitor = watch();
   await monitor.tick(80);
   assert.equal(monitor.status, null);
+  assert.deepEqual(monitor.windows.map(w => [w.label,w.remainingPercent]), [["7d",80]]);
+  assert.equal(probes, 0);
   await fs.writeFile(path.join(root, "weekly-probe.enabled"), Buffer.from([1]));
   await monitor.tick(80);
   assert.equal(probes, 0);
   quota = week(0);
   await Promise.all([monitor.tick(100), monitor.tick(100)]);
   assert.equal(monitor.status.result, "decreased");
+  assert.equal(monitor.windows[0].remainingPercent, 99);
   await watch().tick(100);
   assert.equal(probes, 1);
   const checkpoint = path.join(root, "desktop-turns.json");

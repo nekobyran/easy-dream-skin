@@ -611,10 +611,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const usageWindowsHtml = (compact = false) => {
     const windows = Array.isArray(usageSnapshot?.windows) ? usageSnapshot.windows : [];
-    const preferred = compact
-      ? ["5h", "7d"].map((label) => windows.find((window) =>
-        String(window?.label || "").toLowerCase() === label) || { label, unavailable: true })
-      : (windows.length ? windows : [{ label: "5h", unavailable: true }, { label: "7d", unavailable: true }]);
+    const preferred = windows.filter(w => !compact || ["5h","7d"].includes(w.label));
+    if (!preferred.length) return '<span class="usage-unavailable">额度暂不可用</span>';
     return preferred.map((window) => `
       <div class="usage-window${compact ? " compact" : ""}" ${compact && window.label === "7d" ? 'data-usage="week" role="button" tabindex="0"' : ""} title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
         <span>${escapeHtml(window.label)}</span>
@@ -1665,8 +1663,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       ? monthly.reduce((sum,w) => sum + (100 - w.remaining) * plan.go / 100, 0) : null;
     const oc = days.filter(d => d.day.startsWith(month)).flatMap(d => d.models)
       .filter(m => m.model.startsWith("opencode-go/"));
-    const astra = days.find(d => d.day === plan.day)?.models
-      .filter(m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model)) || [];
+    const gpt = days.find(d => d.day === plan.day)?.models
+      .filter(m => /^(codex\/)?gpt-/.test(m.model)) || [];
+    const astra = gpt.filter(m => m.model.endsWith("gpt-6.3-astra"));
+    const unitCost = plan.chat / plan.units;
+    const gptUsd = gpt.every(m => Number.isFinite(m.usd)) && gpt.reduce((sum,m) => sum + m.usd,0);
+    const astraCost = gptUsd ? unitCost * astra.reduce((sum,m) => sum + m.usd,0) / gptUsd : null;
     const row = (title, list, budget) => {
       const sum = field => list.reduce((s,m) => s + m[field],0);
       const usd = sum("usd");
@@ -1678,10 +1680,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     };
     return `<section class="usage-item pricing"><strong>订阅折算 · 元 / 百万 Token</strong>
       <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th></tr></thead>
-      <tbody>${row("OpenCode Go",oc,spent)}${row("ChatGPT · Astra",astra,plan.chat / plan.units)}</tbody></table>
+      <tbody>${row("OpenCode Go",oc,spent)}${row("ChatGPT · 全部 GPT",gpt,unitCost)}
+      ${row("其中 Astra",astra,astraCost)}</tbody></table>
       <div class="basis">${usageSnapshot.history?.partial ? "部分历史记录不完整。" : ""}按各类 API 估价占比分摊，推理计入输出。无样本或价格未知显示 —。</div>
       <div class="basis">OpenCode 每账号 ¥${plan.go} · ${accounts.length} 个合计 ¥${accounts.length*plan.go} · 月额度已用折算 ${spent == null ? "—" : "¥"+spent.toFixed(2)}。按本月本机合计估算，重置日不同或其他设备用量会影响结果。</div>
-      <div class="basis">ChatGPT 按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的 6.3 Astra 用量估算。</div></section>`;
+      <div class="basis">ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。每份 ¥${unitCost.toFixed(2)}，其中 Astra ${astraCost == null ? "—" : "¥" + astraCost.toFixed(2)}。</div></section>`;
   };
   const usageBreakdown = rows => {
     const a = usageSnapshot?.analytics;
