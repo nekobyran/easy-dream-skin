@@ -1364,6 +1364,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     void readAfterNavigation(id);
   };
   const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
+  /* INSERT_TURN_RETRY */
   const foldIsland = () => {
     clearTimeout(islandTimer);
     shownNotice = null;
@@ -1377,7 +1378,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shownNotice = item;
     island.dataset.kind = item.kind;
     island.setAttribute("data-expanded", "");
-    island.querySelector(".island-label").textContent = islandLabels[item.kind];
+    island.querySelector(".island-label").textContent = retryLabel(item.id,item.kind) || islandLabels[item.kind];
     island.querySelector(".island-title").textContent = item.title;
     islandTimer = setTimeout(() => pendingNotices.length ? showNotice(pendingNotices.shift()) : foldIsland(), 5500);
   };
@@ -1411,7 +1412,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     const card = (id, kind, title) => {
       const row = active.get(id);
-      const label = islandLabels[kind] || "运行中";
+      const label = retryLabel(id,kind) || islandLabels[kind] || "运行中";
       const name = islandRow(id)?.getAttribute("data-app-action-sidebar-thread-title") || title || "对话 " + id.slice(0, 8);
       const detail = [row?.model?.split("/").at(-1), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
       return `<button type="button" data-thread="${escapeHtml(id)}" data-kind="${kind}">
@@ -1476,6 +1477,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         (method === "turn/completed" && (!restartTicket.stopping || params.turn?.status === "completed")))) cancelRestart();
     const row = islandRow(id);
     if (!row && threadId() !== id && !usageSnapshot?.analytics?.threads?.some(t => t.id === id) && !waiting.has(id)) return;
+    if (event.isTrusted) trackRetry(id,method,params);
     let kind;
     if (method === "thread/status/changed") {
       const flags = params.status?.activeFlags || [];
@@ -2859,6 +2861,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);
     if (island) document.removeEventListener("click", onSidebarVisit, true);
     window.removeEventListener("message", onTaskEvent);
+    clearRetries();
     tabFade?.cancel();
     tabFade = null;
     if (destroyed) return;

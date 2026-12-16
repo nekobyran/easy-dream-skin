@@ -129,6 +129,7 @@ const expandedCss = compileSelectorTokens(`${sourceCss}\n${nahidaCss}`, "runtime
 const windowsShellCss = await fs.readFile(path.join(toolsRoot, "windows-shell.css"), "utf8");
 const windowsCss = compileSelectorTokens(`${adaptWindowsReducedMotionCss(adaptWindowsHomeCss(sourceCss))}\n${nahidaCss}`, "runtime/dream-skin.css (Windows)") + windowsShellCss;
 const chartSource = await fs.readFile(path.join(projectRoot, "runtime", "usage-chart.js"), "utf8");
+const retrySource = await fs.readFile(path.join(projectRoot, "runtime", "turn-retry.js"), "utf8");
 const sourceRuntime = await fs.readFile(path.join(projectRoot, "runtime", "renderer-inject.js"), "utf8");
 const sourceThemePackageValidator = await fs.readFile(
   path.join(projectRoot, "runtime", "theme-package-validator.mjs"),
@@ -165,7 +166,8 @@ const outputs = [
   },
   {
     content: (await fs.readFile(path.join(projectRoot, "runtime", "control-center.js"), "utf8"))
-      .replace("/* INSERT_USAGE_HISTORY */", () => chartSource),
+      .replace("/* INSERT_USAGE_HISTORY */", () => chartSource)
+      .replace("/* INSERT_TURN_RETRY */", () => retrySource),
     paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
   },
   {

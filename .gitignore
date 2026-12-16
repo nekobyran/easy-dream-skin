@@ -30,6 +30,7 @@ runtime/*
 !runtime/validate-safe-css-file.mjs
 
 !runtime/usage-chart.js
+!runtime/turn-retry.js
 # local agent context
 TASK_PROGRESS.md
 .local-evidence/
