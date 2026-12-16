@@ -1521,10 +1521,15 @@ async function subscriptionSettings() {
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Invalid subscription settings");
-    const { go, chat, units, day } = JSON.parse(await readBoundedText(file, 1024));
+    const { go, chat, units, day, astra } = JSON.parse(await readBoundedText(file, 1024));
     if (![go, chat, units].every(n => Number.isFinite(n) && n > 0 && n <= 1000000) ||
         typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Invalid subscription settings");
-    return { go, chat, units, day };
+    if (astra === undefined) return { go, chat, units, day };
+    if (!Number.isFinite(astra?.cost) || astra.cost <= 0 || !Number.isSafeInteger(astra.tokens) ||
+        astra.tokens <= 0 || typeof astra.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(astra.day)) {
+      throw new Error("Invalid Astra reference");
+    }
+    return { go, chat, units, day, astra: { day:astra.day, cost:astra.cost, tokens:astra.tokens } };
   } catch (error) {
     if (error.code !== "ENOENT") console.warn("[dream-skin] invalid local subscription settings");
     return null;
