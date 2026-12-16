@@ -1539,21 +1539,56 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const outsideIsland = event => {
     if (island.hasAttribute("data-open") && !event.composedPath().includes(island)) setIslandOpen(false);
   };
-  let islandStatusObserver;
+  let islandStatusObserver, dotObserver, dotFrame, lastDotAt = 0;
+  const dotSelector = 'article[data-dot-message="true"]:not(.self)';
+  const refreshDot = () => {
+    dotFrame = 0;
+    if (destroyed) return;
+    for (const stamp of document.querySelectorAll(dotSelector + " time[datetime]")) {
+      const sent = Date.parse(stamp.dateTime);
+      if (sent > lastDotAt && sent <= Date.now()) lastDotAt = sent;
+    }
+    const date = new Date(lastDotAt);
+    const pad = n => String(n).padStart(2,"0");
+    const day = pad(date.getMonth()+1) + "/" + pad(date.getDate());
+    const clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+    const short = date.toDateString() === new Date().toDateString() ? clock : day + " " + clock;
+    const full = lastDotAt ? "Dot 上次发送 " + date.getFullYear() + "/" + day + " " + clock + ":" + pad(date.getSeconds()) : "暂无已加载的 Dot 消息";
+    for (const node of shadow.querySelectorAll("[data-dot-sent]")) {
+      const label = node.hasAttribute("data-full") ? full : "Dot " + (lastDotAt ? short : "—");
+      if (node.textContent !== label) node.textContent = label;
+      node.title = full + "（本地时间，按已加载消息）";
+    }
+  };
+  const observeDot = () => {
+    refreshDot();
+    dotObserver = new MutationObserver(records => {
+      if (dotFrame) return;
+      for (const record of records) {
+        if (record.target.closest?.(dotSelector) || [...record.addedNodes].some(n =>
+          n.nodeType === 1 && (n.matches(dotSelector) || n.querySelector(dotSelector)))) {
+          dotFrame = requestAnimationFrame(refreshDot);
+          break;
+        }
+      }
+    });
+    dotObserver.observe(document.body, { childList:true, subtree:true, attributes:true, attributeFilter:["datetime","data-dot-message"] });
+  };
   const installIsland = () => {
     island = shadow.querySelector(".task-island");
     if (!island) return;
     islandBoard = shadow.querySelector(".island-board");
+    observeDot();
     islandStatusObserver = new MutationObserver(() => renderIslandBoard());
     islandStatusObserver.observe(document.body, { subtree:true, attributes:true, attributeFilter:["data-sidebar-indicator"] });
     const meter = shadow.querySelector(".usage-meter");
     const layout = () => {
       const edge = meter.getBoundingClientRect().left || shadow.querySelector(".launcher").getBoundingClientRect().left;
       const tiny = edge < 450;
-      const left = Math.min(innerWidth / 2, edge - 126);
+      const left = Math.min(innerWidth / 2, edge - 164);
       island.toggleAttribute("data-tiny", tiny);
-      island.style.left = (left < 372 ? innerWidth / 2 : left) + "px";
-      island.style.top = left < 372 ? "40px" : "6px";
+      island.style.left = (left < 416 ? innerWidth / 2 : left) + "px";
+      island.style.top = left < 416 ? "40px" : "6px";
       island.style.setProperty("--island-expanded-top", edge - innerWidth / 2 >= 168 ? "1px" : "40px");
     };
     islandResize = new ResizeObserver(layout);
@@ -1754,6 +1789,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const meter = shadow.querySelector(".usage-meter");
     if (meter) meter.hidden = !settings.usageVisible;
     if (compact) {
+      if (island) refreshDot();
       const total = usageSnapshot?.tokens?.total;
       compact.innerHTML = `<button data-usage="threads">并发 ${rows.length}</button>
         <button data-usage="week" title="周额度预计耗尽时间，按最近最多 6 小时消耗估算">周余 ${etaText()}</button>
@@ -1874,12 +1910,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <span data-count="done" title="完成">0</span>
             <span data-count="input" title="问题">0</span>
             <span data-count="failed" title="报错">0</span>
+            <span data-dot-sent></span>
           </span>
           <span class="island-signal" aria-hidden="true"></span>
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
         <div id="task-board" class="island-board" inert>
-          <header>任务动态<button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
+          <header>任务动态<span data-dot-sent data-full></span><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
           <div role="status"></div><div class="island-groups"></div>
         </div>
       </section>
@@ -1888,6 +1925,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           ? `<img src="${escapeHtml(runtime.dreamSkinIconUrl)}" alt="">` : "叶"}</span><span>DreamSkin</span>
       </button>
       <div class="usage-meter" title="点击打开额度详情">
+        <span data-dot-sent></span>
         <div class="usage-compact"></div>
       </div>
       <section class="panel" aria-label="DreamSkin 控制中心" hidden>
@@ -2011,7 +2049,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher,.usage-meter,.panel { pointer-events: auto; }
     .task-island {
       position:fixed; left:50%; top:6px; translate:-50% 0; z-index:721;
-      width:240px; height:25px; border-radius:20px; overflow:hidden;
+      width:min(316px,98vw); height:25px; border-radius:20px; overflow:hidden;
       background:rgb(225 246 236 / .52); color:#142d29; pointer-events:auto;
       backdrop-filter:var(--dream-filter-sidebar,blur(26px) saturate(1.24));
       box-shadow:0 2px 9px #142e2226,inset 0 1px #fff7;
@@ -2036,7 +2074,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     [data-count="failed"] { --ring:#f14960; color:#a60d35; }
     .task-island[data-expanded] .island-counts,
     .task-island:not([data-expanded]) :is(.island-label,.island-signal) { display:none; }
-    .task-island[data-tiny]:not([data-expanded],[data-open]) { width:240px; }
+    [data-dot-sent] { --ring:#8c62d5; color:#593195; font:600 11px/1.3 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .island-counts [data-dot-sent]::before,.usage-meter [data-dot-sent]::before {
+      content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--ring); margin-right:3px;
+    }
+    .usage-meter:not([hidden]) { display:flex; align-items:center; gap:7px; }
+    .usage-meter [data-dot-sent] { cursor:help; }
+    @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
+    @media (max-width:340px) { .island-counts span { padding:0 2px; font-size:10px; } }
     .task-island[data-open] {
       width:min(720px,94vw); height:min(420px,70dvh); left:50% !important; top:40px !important;
       border-radius:20px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
@@ -2724,6 +2769,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const cleanup = () => {
     clearTimeout(islandTimer);
     islandResize?.disconnect();
+    dotObserver?.disconnect();
+    if (dotFrame) cancelAnimationFrame(dotFrame);
     islandStatusObserver?.disconnect();
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);
     if (island) document.removeEventListener("click", onSidebarVisit, true);
