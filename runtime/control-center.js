@@ -1539,15 +1539,49 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const outsideIsland = event => {
     if (island.hasAttribute("data-open") && !event.composedPath().includes(island)) setIslandOpen(false);
   };
-  let islandStatusObserver, dotObserver, dotFrame, lastDotAt = 0;
+  let islandStatusObserver, dotObserver, dotFrame, lastDotAt = 0, dotRoom;
+  let dotMessages = [];
+  const dotDestination = () => document.querySelector('button[data-sidebar-destination^="builtin:orbit:"]');
+  const renderDotList = () => {
+    const list = islandBoard.querySelector(".dot-list");
+    if (list.hidden) return;
+    const focused = shadow.activeElement?.dataset.dotId;
+    const html = dotMessages.map(m => `<button type="button" data-dot-id="${escapeHtml(m.id)}">
+      <time>${escapeHtml(new Date(m.sent).toLocaleString())}</time><span>${escapeHtml(m.text)}</span></button>`).join("");
+    if (html === list.lastMarkup) return;
+    list.lastMarkup = html;
+    list.innerHTML = html || '<p>尚未加载消息，请打开 Dot 对话。</p>';
+    if (focused) list.querySelector('[data-dot-id="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true});
+  };
+  const showDotList = show => {
+    islandBoard.querySelector(".dot-list").hidden = !show;
+    islandBoard.querySelector(".island-groups").hidden = show;
+    islandBoard.querySelector("[data-dot-toggle]").textContent = show ? "返回任务" : "最近消息";
+    islandBoard.scrollTop = 0;
+    renderDotList();
+  };
   const dotSelector = 'article[data-dot-message="true"]:not(.self)';
   const refreshDot = () => {
     dotFrame = 0;
     if (destroyed) return;
+    const room = dotDestination()?.dataset.sidebarDestination;
+    if (room && room !== dotRoom) {
+      dotRoom = room;
+      dotMessages = [];
+    }
+    const recent = new Map(dotMessages.map(m => [m.id,m]));
     for (const stamp of document.querySelectorAll(dotSelector + " time[datetime]")) {
       const sent = Date.parse(stamp.dateTime);
-      if (sent > lastDotAt && sent <= Date.now()) lastDotAt = sent;
+      const article = stamp.closest(dotSelector);
+      const id = article.dataset.messageId;
+      if (!id || !Number.isFinite(sent) || sent > Date.now()) continue;
+      const text = [...article.querySelectorAll('[data-markdown-text-style]')]
+        .map(n => n.textContent.trim()).join("\n").slice(0,2000);
+      recent.set(id,{ id,sent,text:text || "查看原消息" });
     }
+    dotMessages = [...recent.values()].sort((a,b) => b.sent - a.sent).slice(0,10);
+    lastDotAt = dotMessages[0]?.sent || 0;
+    renderDotList();
     const date = new Date(lastDotAt);
     const pad = n => String(n).padStart(2,"0");
     const day = pad(date.getMonth()+1) + "/" + pad(date.getDate());
@@ -1594,21 +1628,64 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     islandResize = new ResizeObserver(layout);
     islandResize.observe(meter);
     islandResize.observe(root);
-    island.querySelector(".island-trigger").addEventListener("click", () => setIslandOpen(true));
+    island.querySelector(".island-trigger").addEventListener("click", event => {
+      showDotList(!!event.target.closest("[data-dot-sent]"));
+      setIslandOpen(true);
+    });
+    const visitDot = async id => {
+      const destination = dotDestination();
+      if (!destination) {
+        setIslandOpen(true);
+        islandBoard.querySelector("[role=status]").textContent = "当前侧栏没有 Dot 入口";
+        return;
+      }
+      setIslandOpen(false);
+      if (destination.ariaCurrent !== "page") destination.click();
+      if (!id) return;
+      const message = await waitFor(() => document.querySelector('[data-app-shell-active-page=true] article[data-dot-message][data-message-id="' + CSS.escape(id) + '"]'),3000);
+      if (destroyed) return;
+      if (message) {
+        message.scrollIntoView({block:"center"});
+        message.animate([{backgroundColor:"#ad83ff55"},{backgroundColor:"transparent"}],1100);
+      } else if (dotDestination()?.ariaCurrent === "page") {
+        setIslandOpen(true);
+        islandBoard.querySelector("[role=status]").textContent = "已打开 Dot，原消息暂未加载";
+      }
+    };
+    meter.querySelector("[data-dot-sent]").addEventListener("click", e => {
+      e.stopPropagation();
+      void visitDot();
+    });
     island.querySelector(".island-close").addEventListener("click", () => setIslandOpen(false));
     document.addEventListener("pointerdown", outsideIsland, true);
     document.addEventListener("click", onSidebarVisit, true);
-    islandBoard.addEventListener("click", event => {
+    islandBoard.addEventListener("click", async event => {
+      if (event.target.closest("[data-dot-toggle]")) return showDotList(islandBoard.querySelector(".dot-list").hidden);
+      const dot = event.target.closest("[data-dot-id],[data-dot-sent]");
+      if (dot) return visitDot(dot.dataset.dotId);
       const card = event.target.closest("[data-thread]");
       const id = card?.dataset.thread;
       if (!id) return;
       const target = islandRow(id)?.querySelector("[data-interactive-row-button]");
-      if (threadId() !== id && !target) {
-        islandBoard.querySelector("[role=status]").textContent = "侧栏未加载这条对话，请先展开对应项目";
-        return;
+      const active = () => threadId() === id && dotDestination()?.ariaCurrent !== "page";
+      if (!active()) target?.click();
+      if (!active() && (!target || !await waitFor(active,700))) {
+        if (destroyed || !island.hasAttribute("data-open")) return;
+        const sidebar = document.querySelector('[data-ds-part="sidebar"]');
+        let node = sidebar?.[Object.keys(sidebar || {}).find(k => k.startsWith("__reactFiber$"))];
+        while (node && !node.memoizedProps?.value?.router?.navigate) node = node.return;
+        const router = node?.memoizedProps.value.router;
+        if (router && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
+          try { await router.navigate("/local/" + id); }
+          catch (error) { console.warn("[dream-skin] thread navigation failed",error); }
+        }
+        if (!await waitFor(active,2000)) {
+          islandBoard.querySelector("[role=status]").textContent = "无法打开该对话，请检查它是否仍可用";
+          return;
+        }
       }
+      if (destroyed) return;
       setIslandOpen(false);
-      if (threadId() !== id) target.click();
       void readAfterNavigation(id);
     });
     island.addEventListener("keydown", e => {
@@ -1916,8 +1993,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
         <div id="task-board" class="island-board" inert>
-          <header>任务动态<span data-dot-sent data-full></span><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
-          <div role="status"></div><div class="island-groups"></div>
+          <header>任务动态<button type="button" data-dot-sent data-full></button><button type="button" data-dot-toggle>最近消息</button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
+          <div role="status"></div><div class="island-groups"></div><div class="dot-list" hidden></div>
         </div>
       </section>
       <button class="launcher" type="button" aria-label="打开 DreamSkin 控制中心" title="DreamSkin 控制中心">
@@ -1925,7 +2002,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           ? `<img src="${escapeHtml(runtime.dreamSkinIconUrl)}" alt="">` : "叶"}</span><span>DreamSkin</span>
       </button>
       <div class="usage-meter" title="点击打开额度详情">
-        <span data-dot-sent></span>
+        <button type="button" data-dot-sent></button>
         <div class="usage-compact"></div>
       </div>
       <section class="panel" aria-label="DreamSkin 控制中心" hidden>
@@ -2079,7 +2156,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--ring); margin-right:3px;
     }
     .usage-meter:not([hidden]) { display:flex; align-items:center; gap:7px; }
-    .usage-meter [data-dot-sent] { cursor:help; }
+    .usage-meter [data-dot-sent],.island-board header [data-dot-sent],.island-board header [data-dot-toggle] {
+      cursor:pointer; padding:3px 6px; border:none; border-radius:10px; background:#ffffff65; font-size:11px;
+    }
+    .island-board header { flex-wrap:wrap; gap:5px; }
+    .island-groups[hidden] { display:none; }
+    .dot-list button { display:grid; width:100%; text-align:left; gap:4px; padding:9px 12px; margin-top:6px; }
+    .dot-list time { color:#593195; font:600 11px system-ui; }
+    .dot-list span { font:12px/1.5 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
     @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
     @media (max-width:340px) { .island-counts span { padding:0 2px; font-size:10px; } }
     .task-island[data-open] {
