@@ -1877,23 +1877,95 @@ const removeNewChat = () => {
   let islandStatusObserver, dotObserver, dotFrame, lastDotAt = 0, dotRoom;
   let dotMessages = [];
   const dotDestination = () => document.querySelector('button[data-sidebar-destination^="builtin:orbit:"]');
+  // Read the native DM timeline, including messages virtualized out of the DOM.
+// Never persist previews or fetch through a separate account/session.
+let dotFeed, dotUnsubscribe, dotLoading = false;
+const releaseDotFeed = () => {
+  dotUnsubscribe?.();
+  dotUnsubscribe = dotFeed = null;
+};
+const readDotHistory = room => {
+  if (!room) return dotMessages;
+  const aeon = room.slice("builtin:orbit:".length);
+  const articles = [...document.querySelectorAll(dotSelector)];
+  const props = branchProps(articles.at(-1) || document.querySelector("[data-dot-composer]"),
+    p => p.room?.aeon_id === aeon && p.timeline?.getSnapshot && p.timeline.subscribe);
+  if (props && props.timeline !== dotFeed) {
+    releaseDotFeed();
+    dotFeed = props.timeline;
+    dotUnsubscribe = dotFeed.subscribe(() => {
+      if (!destroyed && !dotFrame) dotFrame = requestAnimationFrame(refreshDot);
+    });
+  }
+  const recent = new Map(dotMessages.map(m => [m.id,m]));
+  for (const article of articles) {
+    const owner = branchProps(article,p => p.message?.senderAeonId);
+    if (owner && owner.message.senderAeonId !== aeon) continue;
+    const sent = Date.parse(article.querySelector("time[datetime]")?.dateTime);
+    const id = article.dataset.messageId;
+    if (!id || !Number.isFinite(sent)) continue;
+    const text = article.querySelector("[data-markdown-text-style]")?.textContent.trim().slice(0,2000);
+    recent.set(id,{id,sent,text:text || recent.get(id)?.text || "查看原消息"});
+  }
+  const snapshot = dotFeed?.getSnapshot();
+  for (const m of snapshot?.messages || []) {
+    if (m.senderAeonId !== aeon || !m.id) continue;
+    if (m.deletedAt || m.deliveryError || snapshot.unconfirmedIds?.has(m.id)) {
+      recent.delete(m.id);
+      continue;
+    }
+    const sent = Date.parse(m.createdAt);
+    if (!Number.isFinite(sent)) continue;
+    const text = typeof m.text === "string" ? m.text.trim().slice(0,2000) : "";
+    recent.set(m.id,{id:m.id,sent,text:text || recent.get(m.id)?.text || "查看原消息"});
+  }
+  return [...recent.values()].sort((a,b) => b.sent - a.sent).slice(0,10);
+};
+const loadDotHistory = async () => {
+  refreshDot();
+  if (dotLoading || dotFeed?.getSnapshot().loaded && dotMessages.length) return;
+  const destination = dotDestination();
+  const status = islandBoard.querySelector("[role=status]");
+  if (!destination) {
+    status.textContent = "未找到 Dot 入口";
+    return;
+  }
+  const id = threadId();
+  const returnTo = id && islandRow(id)?.querySelector("[data-interactive-row-button]");
+  const open = destination.ariaCurrent !== "page";
+  dotLoading = true;
+  try {
+    if (open) destination.click();
+    status.textContent = "正在加载 Dot 消息…";
+    const ready = await waitFor(() => destroyed || dotDestination()?.ariaCurrent === "page" &&
+      (document.querySelector('[data-app-shell-active-page=true] ' + dotSelector) || dotFeed?.getSnapshot().loaded),8000);
+    if (destroyed) return;
+    refreshDot();
+    status.textContent = ready && dotMessages.length ? "" : "未取得最新消息，可点击上方时间打开 Dot";
+    if (open && returnTo && dotDestination()?.ariaCurrent === "page" &&
+        island.hasAttribute("data-open") && !islandBoard.querySelector(".dot-list").hidden) {
+      islandRow(id)?.querySelector("[data-interactive-row-button]")?.click();
+    }
+  } finally {
+    dotLoading = false;
+  }
+};
+
   const renderDotList = () => {
     const list = islandBoard.querySelector(".dot-list");
-    if (list.hidden) return;
+    islandBoard.querySelector(".dot-column h3").textContent = "Dot · " + dotMessages.length;
     const focused = shadow.activeElement?.dataset.dotId;
     const html = dotMessages.map(m => `<button type="button" data-dot-id="${escapeHtml(m.id)}">
       <time>${escapeHtml(new Date(m.sent).toLocaleString())}</time><span>${escapeHtml(m.text)}</span></button>`).join("");
     if (html === list.lastMarkup) return;
     list.lastMarkup = html;
-    list.innerHTML = html || '<p>尚未加载消息，请打开 Dot 对话。</p>';
+    list.innerHTML = html || '<button type="button" data-dot-toggle>加载最近消息</button>';
     if (focused) list.querySelector('[data-dot-id="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true});
   };
   const showDotList = show => {
-    islandBoard.querySelector(".dot-list").hidden = !show;
-    islandBoard.querySelector(".island-groups").hidden = show;
-    islandBoard.querySelector("[data-dot-toggle]").textContent = show ? "返回任务" : "最近消息";
     islandBoard.scrollTop = 0;
-    renderDotList();
+    islandBoard.scrollLeft = show ? islandBoard.scrollWidth : 0;
+    if (show || !dotMessages.length) void loadDotHistory();
   };
   const dotSelector = 'article[data-dot-message="true"]:not(.self)';
   const refreshDot = () => {
@@ -1901,20 +1973,11 @@ const removeNewChat = () => {
     if (destroyed) return;
     const room = dotDestination()?.dataset.sidebarDestination;
     if (room && room !== dotRoom) {
+      releaseDotFeed();
       dotRoom = room;
       dotMessages = [];
     }
-    const recent = new Map(dotMessages.map(m => [m.id,m]));
-    for (const stamp of document.querySelectorAll(dotSelector + " time[datetime]")) {
-      const sent = Date.parse(stamp.dateTime);
-      const article = stamp.closest(dotSelector);
-      const id = article.dataset.messageId;
-      if (!id || !Number.isFinite(sent) || sent > Date.now()) continue;
-      const text = [...article.querySelectorAll('[data-markdown-text-style]')]
-        .map(n => n.textContent.trim()).join("\n").slice(0,2000);
-      recent.set(id,{ id,sent,text:text || "查看原消息" });
-    }
-    dotMessages = [...recent.values()].sort((a,b) => b.sent - a.sent).slice(0,10);
+    dotMessages = readDotHistory(room);
     lastDotAt = dotMessages[0]?.sent || 0;
     renderDotList();
     const date = new Date(lastDotAt);
@@ -1964,8 +2027,8 @@ const removeNewChat = () => {
     islandResize.observe(meter);
     islandResize.observe(root);
     island.querySelector(".island-trigger").addEventListener("click", event => {
-      showDotList(!!event.target.closest("[data-dot-sent]"));
       setIslandOpen(true);
+      showDotList(!!event.target.closest("[data-dot-sent]"));
     });
     const visitDot = async id => {
       const destination = dotDestination();
@@ -1995,7 +2058,7 @@ const removeNewChat = () => {
     document.addEventListener("pointerdown", outsideIsland, true);
     document.addEventListener("click", onSidebarVisit, true);
     islandBoard.addEventListener("click", async event => {
-      if (event.target.closest("[data-dot-toggle]")) return showDotList(islandBoard.querySelector(".dot-list").hidden);
+      if (event.target.closest("[data-dot-toggle]")) return showDotList(true);
       const dot = event.target.closest("[data-dot-id],[data-dot-sent]");
       if (dot) return visitDot(dot.dataset.dotId);
       const card = event.target.closest("[data-thread]");
@@ -2099,24 +2162,19 @@ const removeNewChat = () => {
     const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
     if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
   };
+  let goReference;
+  const isGo = m => m.model.startsWith("opencode-go/");
   const subscriptionTable = selected => {
     const plan = usageSnapshot?.subscription;
     if (!plan) return "";
     const days = usageSnapshot?.history?.days || [];
     const accounts = usageSnapshot?.openCode || [];
-    const month = usageSnapshot?.tokens?.day?.slice(0,7);
-    const monthly = accounts.map(a => a.windows.find(w => w.label === "月"));
-    const spent = monthly.length && monthly.every(Boolean)
-      ? monthly.reduce((sum,w) => sum + (100 - w.remaining) * plan.go / 100, 0) : null;
-    const isGo = m => m.model.startsWith("opencode-go/");
     const isAstra = m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model);
-    const ocMonth = days.filter(d => d.day.startsWith(month)).flatMap(d => d.models).filter(isGo);
     const gpt = days.find(d => d.day === plan.day)?.models
       .filter(m => /^(codex\/)?gpt-/.test(m.model)) || [];
     const reference = plan.astra;
     const unitCost = plan.chat / plan.units;
     const apiTotal = list => list.every(m => Number.isFinite(m.usd)) && list.reduce((s,m) => s + m.usd,0);
-    const goUsd = apiTotal(ocMonth);
     const gptUsd = apiTotal(gpt);
     const row = (title, list, factor, baseline) => {
       const sum = field => list.reduce((s,m) => s + m[field],0);
@@ -2125,7 +2183,7 @@ const removeNewChat = () => {
       const budget = baseline ? baseline.cost * tokens / baseline.tokens : factor * usd;
       const usable = budget > 0 && usd > 0;
       const rate = (amount,qty) => usable && qty > 0 ? "¥" + (budget * amount / usd * 1e6 / qty).toFixed(4) : "—";
-      const overall = baseline ? "¥" + (baseline.cost * 1e6 / baseline.tokens).toFixed(5) : rate(usd,sum("total"));
+      const overall = baseline ? "¥" + Number((baseline.cost * 1e6 / baseline.tokens).toFixed(5)) : rate(usd,sum("total"));
       return `<tr><th>${title}</th><td>${rate(sum("inputUsd"),sum("input")-sum("cachedInput")-sum("cacheWrite"))}</td>
         <td>${rate(sum("outputUsd"),sum("output"))}</td><td>${rate(sum("cachedUsd"),sum("cachedInput"))}</td>
         <td>${rate(sum("writeUsd"),sum("cacheWrite"))}</td><td>${overall}</td>
@@ -2133,10 +2191,10 @@ const removeNewChat = () => {
     };
     return `<section class="usage-item pricing"><strong>订阅折算 · 元 / 百万 Token</strong>
       <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th><th>区间成本</th></tr></thead>
-      <tbody>${row("OpenCode Go",selected.filter(isGo),goUsd ? spent / goUsd : null)}
+      <tbody>${row("OpenCode Go",selected.filter(isGo),null,goReference)}
       ${row("ChatGPT · Astra",selected.filter(isAstra),gptUsd ? unitCost / gptUsd : null,reference)}</tbody></table>
       <div class="basis">${usageSnapshot.history?.partial ? "部分历史记录不完整。" : ""}按各类 API 估价占比分摊，推理计入输出。无样本或价格未知显示 —。</div>
-      <div class="basis">OpenCode 每账号 ¥${plan.go} · ${accounts.length} 个合计 ¥${accounts.length*plan.go} · 月额度已用折算 ${spent == null ? "—" : "¥"+spent.toFixed(2)}。按本月本机合计估算，重置日不同或其他设备用量会影响结果。</div>
+      <div class="basis">OpenCode 每账号 ¥${plan.go}${accounts.length ? " · " + accounts.length + " 个合计 ¥" + accounts.length * plan.go : ""}。${goReference ? "每账号预计 " + numeric(Math.round(goReference.tokens)) + " Token。" + goReference.note : "未设置参考用量"}</div>
       <div class="basis">${reference
         ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。区间成本按所选日期的 Token 总量计算，分类单价按区间内的 API 估价占比分摊。`
         : `ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。`}</div></section>`;
@@ -2328,8 +2386,9 @@ const removeNewChat = () => {
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
         <div id="task-board" class="island-board" inert>
-          <header>任务动态<button type="button" data-dot-sent data-full></button><button type="button" data-dot-toggle>最近消息</button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
-          <div role="status"></div><div class="island-groups"></div><div class="dot-list" hidden></div>
+          <header>任务动态<button type="button" data-dot-sent data-full></button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
+          <div role="status"></div><div class="island-columns"><div class="island-groups"></div>
+            <section class="dot-column"><h3>Dot</h3><div class="dot-list"></div></section></div>
         </div>
       </section>
       <button class="launcher" type="button" aria-label="打开 DreamSkin 控制中心" title="DreamSkin 控制中心">
@@ -2436,6 +2495,42 @@ const removeNewChat = () => {
   // This component is embedded inside the control-center installation closure.
 // Keep its host element mounted while new history snapshots are delivered.
 const historyCharts = new WeakMap();
+
+// A quota snapshot and token counter must cover the same interval. Never
+// divide a partial month of local logs by the entire account's consumption.
+const estimateGoRate = (plan, accounts, history, isGo) => {
+  const base = { cost:plan.go, tokens:plan.goTokens, note:"按订阅基准估算，等待同周期额度变化。" };
+  const windows = accounts.map(a => a.windows.find(w => w.label === "月"));
+  if (!history || !windows.length || windows.some(w => !w?.resetsAt || w.resetsAt <= Date.now())) return base;
+  const key = "codex-dream-skin/go-rate/v1";
+  const cycle = windows.map(w => w.resetsAt).join(",");
+  const remaining = windows.map(w => w.remaining);
+  const total = history.days.reduce((sum,day) => sum + day.models.reduce((n,m) => n + (isGo(m) ? m.total : 0),0),0);
+  const saved = safeJson(localStorage.getItem(key),null);
+  const same = saved?.cycle === cycle && saved.base === plan.goTokens && Array.isArray(saved.remaining) &&
+    saved.remaining.length === remaining.length && saved.remaining.every(Number.isFinite) && Number.isSafeInteger(saved.total);
+  const save = sample => {
+    try { localStorage.setItem(key,JSON.stringify(sample)); }
+    catch { console.warn("[dream-skin] unable to save quota reference"); }
+  };
+  if (!history.loading && (!same || total < saved.total || remaining.some((r,i) => r > saved.remaining[i]))) {
+    save({cycle,remaining,total,base:plan.goTokens});
+    return base;
+  }
+  if (!same) return base;
+  const used = remaining.reduce((sum,r,i) => sum + saved.remaining[i] - r,0);
+  if (!history.loading && used > 0 && total > saved.total && used !== saved.used) {
+    saved.used = used;
+    saved.delta = total - saved.total;
+    save(saved);
+  }
+  if (!(saved.used > 0 && Number.isSafeInteger(saved.delta) && saved.delta > 0)) return base;
+  // Replace the observed fraction of the reference capacity with real usage.
+  const fraction = saved.used / (100 * accounts.length);
+  return { cost:plan.go, tokens:plan.goTokens * (1 - fraction) + saved.delta / accounts.length,
+    note:"已按同期新增 " + numeric(saved.delta) + " Token 和合计消耗 " +
+      saved.used.toFixed(1) + " 个百分点动态校准，未观测部分按订阅基准估算。" };
+};
 
 const renderHistory = (container, history) => {
   let chart = historyCharts.get(container);
@@ -2855,33 +2950,35 @@ const historyCss = `
       cursor:pointer; padding:3px 6px; border:none; border-radius:10px; background:#ffffff65; font-size:11px;
     }
     .island-board header { flex-wrap:wrap; gap:5px; }
-    .island-groups[hidden] { display:none; }
-    .dot-list button { display:grid; width:100%; text-align:left; gap:4px; padding:9px 12px; margin-top:6px; }
-    .dot-list time { color:#593195; font:600 11px system-ui; }
-    .dot-list span { font:12px/1.5 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+    .dot-list button { display:grid; width:100%; text-align:left; gap:6px; padding:14px; min-height:100px; margin-bottom:9px; }
+    .dot-list time { color:#593195; font:600 12px system-ui; }
+    .dot-list span { font:14px/1.55 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
     @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
     @media (max-width:340px) { .island-counts span { padding:0 2px; font-size:10px; } }
     .task-island[data-open] {
-      width:min(720px,94vw); height:min(420px,70dvh); left:50% !important; top:40px !important;
+      width:min(1240px,96vw); height:min(600px,78dvh); left:50% !important; top:40px !important;
       border-radius:20px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
     }
     .task-island[data-open] .island-trigger { display:none; }
     .island-board {
-      width:min(720px,94vw); height:min(420px,70dvh); overflow:auto; padding:12px 14px 16px;
+      width:min(1240px,96vw); height:min(600px,78dvh); overflow:auto; padding:16px 20px 22px;
       position:absolute; top:0; left:50%; translate:-50% 0;
     }
     .island-board[inert] { visibility:hidden; }
     .island-board header { display:flex; align-items:center; justify-content:space-between; font-size:16px; font-weight:650; }
     .island-board button { cursor:pointer; border:0; border-radius:14px; background:#ffffff74; }
-    .island-board header button { width:28px; height:28px; font-size:19px; }
+    .island-board header .island-close { width:28px; height:28px; font-size:19px; }
     .island-board h3,.island-board p,.island-board [role=status] { margin:12px 2px 7px; font-size:12px; }
     .island-board [role=status]:empty { display:none; }
-    .island-groups { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+    .island-columns { display:grid; grid-template-columns:repeat(4,minmax(170px,1fr)) minmax(200px,1.15fr); gap:10px; }
+    .island-groups { display:contents; }
+    .dot-column { min-width:0; }
+    .dot-column h3 { color:#593195; }
     .island-group { min-width:0; }
-    .island-grid { display:grid; gap:5px; }
-    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; padding:8px; min-height:50px; align-content:center; text-align:left; }
+    .island-grid { display:grid; gap:9px; }
+    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:14px; min-height:100px; align-content:center; text-align:left; }
     .island-grid strong,.island-grid small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .island-grid strong { font-size:14px; }
+    .island-grid strong { font-size:15px; white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
     .island-grid small { grid-column:1/-1; color:#435b54; font-size:12px; }
     .island-grid small:empty { display:none; }
     .island-grid span { font-size:12px; color:#096753; }
@@ -3537,6 +3634,7 @@ const historyCss = `
   };
   const updateUsage = (next) => {
     if (next && typeof next === "object") {
+      if (next.subscription?.goTokens) goReference = estimateGoRate(next.subscription,next.openCode || [],next.history,isGo);
       if (Array.isArray(next.analytics?.completed)) recentCompletions = next.analytics.completed;
       usageSnapshot = next;
       runtime.usage = next;
@@ -3550,6 +3648,7 @@ const historyCss = `
     clearTimeout(islandTimer);
     islandResize?.disconnect();
     dotObserver?.disconnect();
+    releaseDotFeed();
     if (dotFrame) cancelAnimationFrame(dotFrame);
     islandStatusObserver?.disconnect();
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);

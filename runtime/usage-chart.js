@@ -2,6 +2,42 @@
 // Keep its host element mounted while new history snapshots are delivered.
 const historyCharts = new WeakMap();
 
+// A quota snapshot and token counter must cover the same interval. Never
+// divide a partial month of local logs by the entire account's consumption.
+const estimateGoRate = (plan, accounts, history, isGo) => {
+  const base = { cost:plan.go, tokens:plan.goTokens, note:"按订阅基准估算，等待同周期额度变化。" };
+  const windows = accounts.map(a => a.windows.find(w => w.label === "月"));
+  if (!history || !windows.length || windows.some(w => !w?.resetsAt || w.resetsAt <= Date.now())) return base;
+  const key = "codex-dream-skin/go-rate/v1";
+  const cycle = windows.map(w => w.resetsAt).join(",");
+  const remaining = windows.map(w => w.remaining);
+  const total = history.days.reduce((sum,day) => sum + day.models.reduce((n,m) => n + (isGo(m) ? m.total : 0),0),0);
+  const saved = safeJson(localStorage.getItem(key),null);
+  const same = saved?.cycle === cycle && saved.base === plan.goTokens && Array.isArray(saved.remaining) &&
+    saved.remaining.length === remaining.length && saved.remaining.every(Number.isFinite) && Number.isSafeInteger(saved.total);
+  const save = sample => {
+    try { localStorage.setItem(key,JSON.stringify(sample)); }
+    catch { console.warn("[dream-skin] unable to save quota reference"); }
+  };
+  if (!history.loading && (!same || total < saved.total || remaining.some((r,i) => r > saved.remaining[i]))) {
+    save({cycle,remaining,total,base:plan.goTokens});
+    return base;
+  }
+  if (!same) return base;
+  const used = remaining.reduce((sum,r,i) => sum + saved.remaining[i] - r,0);
+  if (!history.loading && used > 0 && total > saved.total && used !== saved.used) {
+    saved.used = used;
+    saved.delta = total - saved.total;
+    save(saved);
+  }
+  if (!(saved.used > 0 && Number.isSafeInteger(saved.delta) && saved.delta > 0)) return base;
+  // Replace the observed fraction of the reference capacity with real usage.
+  const fraction = saved.used / (100 * accounts.length);
+  return { cost:plan.go, tokens:plan.goTokens * (1 - fraction) + saved.delta / accounts.length,
+    note:"已按同期新增 " + numeric(saved.delta) + " Token 和合计消耗 " +
+      saved.used.toFixed(1) + " 个百分点动态校准，未观测部分按订阅基准估算。" };
+};
+
 const renderHistory = (container, history) => {
   let chart = historyCharts.get(container);
   if (!chart) {
