@@ -1365,6 +1365,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
   /* INSERT_TURN_RETRY */
+  /* INSERT_NEW_CHAT */
   const foldIsland = () => {
     clearTimeout(islandTimer);
     shownNotice = null;
@@ -2776,6 +2777,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
     installIsland();
+    installNewChat();
     shadow.addEventListener("click", onShadowClick);
     shadow.addEventListener("keydown", event => {
       if (event.target.matches('[data-usage][role="button"]') && ["Enter", " "].includes(event.key)) {
@@ -2862,6 +2864,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (island) document.removeEventListener("click", onSidebarVisit, true);
     window.removeEventListener("message", onTaskEvent);
     clearRetries();
+    removeNewChat();
     tabFade?.cancel();
     tabFade = null;
     if (destroyed) return;
