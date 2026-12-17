@@ -2366,6 +2366,8 @@ html[data-dream-skin="active"] .thread-scroll-container
       animation: var(--nahida-title-flow, none);
     }
     /* The first paint must not wait for the visibility observer. */
+    html[data-dream-skin="active"] article[data-dot-message="true"]:not(.self)
+      [data-markdown-text-style="assistant-message"] :is(p,h1,h2,h3,h4,h5,h6,li,th,td):not(:is(pre,code,a,button) *),
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"], [data-response-update-host] [data-markdown-animated])
       :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not(:is(pre, code, a, button, [data-user-message-bubble]) *),
@@ -2382,6 +2384,8 @@ html[data-dream-skin="active"] .thread-scroll-container
       font-weight: 500;
       animation: var(--nahida-motion, none);
     }
+    html[data-dream-skin="active"] article[data-dot-message="true"]:not(.self)
+      :is(pre,code,a,button,svg,[role="img"],.katex),
     html[data-dream-skin="active"] .thread-scroll-container
       :is([data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"])
       :is(pre, code, a, button, svg, [role="img"], .katex) {
@@ -2394,7 +2398,7 @@ html[data-dream-skin="active"] .thread-scroll-container
       animation: none !important;
       -webkit-text-fill-color: inherit !important;
     }
-    html[data-dream-skin="active"] .thread-scroll-container ::selection {
+    html[data-dream-skin="active"] :is(.thread-scroll-container, article[data-dot-message="true"]) ::selection {
       -webkit-text-fill-color: HighlightText;
       color: HighlightText;
       background-color: Highlight;
@@ -2451,6 +2455,7 @@ html[data-dream-skin="active"] .thread-scroll-container
     --nahida-orbit: nahida-orbit 4s steps(120) infinite;
     --nahida-title-flow: nahida-flow 4s steps(120) infinite;
   }
+  html[data-dream-skin="active"] article[data-dot-message="true"]:not(.self) [data-dream-ink-visible],
   html[data-dream-skin="active"] .thread-scroll-container
     :is([data-dream-ink-visible], [data-response-update-host] [data-markdown-animated]) {
     --nahida-motion: nahida-flow 3s steps(90) infinite;

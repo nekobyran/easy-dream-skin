@@ -851,7 +851,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const observeInk = () => {
     if (!window.IntersectionObserver) return;
-    const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
+    const thread = document.querySelector('[data-app-shell-active-page="true"] .messages-scroll:has(article[data-dot-message])')
+      || document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
       || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
     if (thread === inkThread) { startConfetti(); return; }
     clearInk();
@@ -1363,7 +1364,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (row.dataset.sidebarIndicator === "input") return;
     void readAfterNavigation(id);
   };
-  const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
+  const islandLabels = { dot: "Dot 新消息", done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
   /* INSERT_TURN_RETRY */
   /* INSERT_NEW_CHAT */
   const foldIsland = () => {
@@ -1571,6 +1572,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       releaseDotFeed();
       dotRoom = room;
       dotMessages = [];
+      dotWatermark = Date.now();
     }
     dotMessages = readDotHistory(room);
     lastDotAt = dotMessages[0]?.sent || 0;
@@ -1579,6 +1581,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const pad = n => String(n).padStart(2,"0");
     const day = pad(date.getMonth()+1) + "/" + pad(date.getDate());
     const clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+    updateDotEffects(clock);
     const short = date.toDateString() === new Date().toDateString() ? clock : day + " " + clock;
     const full = lastDotAt ? "Dot 上次发送 " + date.getFullYear() + "/" + day + " " + clock + ":" + pad(date.getSeconds()) : "暂无已加载的 Dot 消息";
     for (const node of shadow.querySelectorAll("[data-dot-sent]")) {
@@ -1623,7 +1626,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     islandResize.observe(root);
     island.querySelector(".island-trigger").addEventListener("click", event => {
       setIslandOpen(true);
-      showDotList(!!event.target.closest("[data-dot-sent]"));
+      showDotList(shownNotice?.kind === "dot" || !!event.target.closest("[data-dot-sent]"));
     });
     const visitDot = async id => {
       const destination = dotDestination();
@@ -2151,6 +2154,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .island-board header { flex-wrap:wrap; gap:5px; }
     .dot-list button { display:grid; width:100%; text-align:left; gap:6px; padding:14px; min-height:100px; margin-bottom:9px; }
     .dot-list time { color:#593195; font:600 12px system-ui; }
+    @media screen and (forced-colors:none) {
+      .task-island[data-open] .dot-list span, .task-island[data-kind="dot"] .island-title {
+        background-image:linear-gradient(90deg,var(--nahida-ink,#ce1748,#008044,#174de1,#8621d2),var(--nahida-start,#ce1748));
+        background-size:240px 100%; background-clip:text; -webkit-text-fill-color:transparent;
+        text-shadow:0 0 2px var(--nahida-halo);
+      }
+    }
+    @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+      .task-island[data-open] .dot-list span { animation:effort-ink-flow 3s steps(90) infinite; }
+    }
     .dot-list span { font:14px/1.55 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
     @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
     @media (max-width:340px) { .island-counts span { padding:0 2px; font-size:10px; } }

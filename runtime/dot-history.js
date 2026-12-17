@@ -1,6 +1,35 @@
 // Read the native DM timeline, including messages virtualized out of the DOM.
 // Never persist previews or fetch through a separate account/session.
 let dotFeed, dotUnsubscribe, dotLoading = false;
+let dotWatermark = Date.now();
+const updateDotEffects = clock => {
+  const latest = dotMessages[0];
+  if (!latest) return;
+  const fresh = latest.sent > dotWatermark;
+  if (fresh) {
+    dotWatermark = latest.sent;
+    if (!island.hasAttribute("data-open") && dotDestination()?.ariaCurrent !== "page") {
+      const item = {kind:"dot", id:"dot:" + latest.id, title:clock};
+      if (!shownNotice || shownNotice.kind === "dot") showNotice(item);
+      else {
+        const queued = pendingNotices.findIndex(n => n.kind === "dot");
+        if (queued < 0) pendingNotices.push(item);
+        else pendingNotices[queued] = item;
+      }
+    }
+    if (island.hasAttribute("data-open") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      islandBoard.querySelector(".dot-list button")?.animate(
+        [{opacity:0, transform:"translateY(-6px)"},{opacity:1, transform:"none"}],260);
+    }
+  }
+  if (dotDestination()?.ariaCurrent !== "page") return;
+  const article = document.querySelector('[data-app-shell-active-page=true] ' + dotSelector +
+    '[data-message-id="' + CSS.escape(latest.id) + '"]');
+  const paragraph = article?.querySelector("[data-markdown-text-style] p:last-of-type");
+  if (!paragraph || !paragraph.getClientRects().length) return;
+  if (fresh && !confettiText.has(paragraph)) confettiText.set(paragraph, "");
+  updateConfettiText(paragraph, true);
+};
 const releaseDotFeed = () => {
   dotUnsubscribe?.();
   dotUnsubscribe = dotFeed = null;
