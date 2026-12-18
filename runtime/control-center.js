@@ -1344,7 +1344,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     catch { console.warn("[dream-skin] read completions kept in memory only"); }
     renderIslandBoard();
   };
-  const islandRow = id => document.querySelector('[data-app-action-sidebar-thread-id="local:' + CSS.escape(id) + '"]');
+  // A newly created thread can keep its temporary sidebar key after the server assigns a different ID.
+  const sidebarThreadId = row => {
+    const key = row.dataset.appActionSidebarThreadId;
+    if (key?.startsWith("local:client-new-thread:")) return row.dataset.sidebarArchiveThreadId;
+    return key?.replace(/^local:/, "");
+  };
+  const islandRow = id => document.querySelector('[data-app-action-sidebar-thread-id="local:' + CSS.escape(id) + '"]')
+    || document.querySelector('[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id^="local:client-new-thread:"][data-sidebar-archive-thread-id="' + CSS.escape(id) + '"]');
   const readAfterNavigation = async id => {
     if (!readableNotices.has(id) || waiting.has(id)) return;
     const clickedAt = Date.now();
@@ -1360,7 +1367,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const row = event.target.closest?.("[data-app-action-sidebar-thread-row]");
     if (!row || event.target.closest("button,a,[role=button]")?.matches(":not([data-interactive-row-button])")) return;
-    const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
+    const id = sidebarThreadId(row);
     if (!id) return;
     if (row.dataset.sidebarIndicator === "input") return;
     void readAfterNavigation(id);
@@ -1425,7 +1432,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     };
     const group = (title, cards) => `<section class="island-group"><h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div></section>`;
     for (const row of document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="input"]')) {
-      const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
+      const id = sidebarThreadId(row);
       if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
       observedInputs.add(id);
       if (!waiting.has(id)) waiting.set(id, "input");
@@ -1698,7 +1705,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const threadRows = () => {
     const running = new Map((usageSnapshot?.analytics?.threads || []).map(t => [t.id, t]));
     for (const row of document.querySelectorAll("[data-app-action-sidebar-thread-row]")) {
-      const id = row.getAttribute("data-app-action-sidebar-thread-id")?.replace(/^local:/, "");
+      const id = sidebarThreadId(row);
       if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
       if (row.getAttribute("data-sidebar-indicator") === "working") {
         running.set(id, { ...(running.get(id) || { id }), title: row.getAttribute("data-app-action-sidebar-thread-title") });

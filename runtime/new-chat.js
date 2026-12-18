@@ -65,7 +65,7 @@ const sendLinkedTask = async (id,home,matches,archiveSource) => {
     return branchStatus("未能确认待发送内容或档位，原对话已保留");
   }
   const existing = new Set([...document.querySelectorAll("[data-app-action-sidebar-thread-id]")]
-    .map(row => row.dataset.appActionSidebarThreadId?.replace(/^local:/,"")));
+    .map(sidebarThreadId));
   const accepted = new Set();
   const observe = event => {
     if (event.source !== window || event.origin !== window.location.origin || !event.isTrusted) return;
