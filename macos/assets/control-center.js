@@ -1712,7 +1712,12 @@ const composerActionState = anchor => {
   const modes = branchProps(anchor,p => p.commands?.modes)?.commands.modes;
   const view = branchProps(anchor,p => p.viewProps && "hasGoal" in p);
   if (!modes || !view) return;
-  return { modes, view, plan:modes.modeControls };
+  // The goal chip can be present before isGoalMode changes. Match its
+  // native remove handler, never the saved thread goal's clear button.
+  const chip = view.hasGoal && typeof view.onClearGoal === "function" &&
+    [...anchor.closest("[data-composer-body]").querySelectorAll("button")].find(button =>
+      branchProps(button,p => p.onClick === view.onClearGoal));
+  return { modes, view, chip, plan:modes.modeControls };
 };
 const createComposerActions = (body,editor) => {
   const host = document.createElement("div");
@@ -1742,7 +1747,8 @@ const createComposerActions = (body,editor) => {
     const state = composerActionState(composerActions.anchor);
     if (!state || state.view.isInteractionBlocked) return;
     if (goal.contains(event.target)) {
-      if (state.view.viewProps.isGoalMode) editor.focus();
+      if (state.chip) state.chip.click();
+      else if (state.view.viewProps.isGoalMode) state.view.onClearGoal(event);
       else state.modes.onOpenGoalEditor();
     } else if (plan.contains(event.target)) {
       state.plan.setSelectedMode(state.plan.isPlanMode ? "default" : "plan");
@@ -1769,15 +1775,16 @@ const syncComposerActions = toolbar => {
   const {host,goal,plan} = composerActions;
   const top = Math.max(2,editor.parentElement.getBoundingClientRect().top - body.getBoundingClientRect().top);
   if (host.style.top !== top + "px") host.style.top = top + "px";
-  const editing = state.view.viewProps.isGoalMode;
+  const editing = !!state.chip || state.view.viewProps.isGoalMode;
   const update = (button,active,disabled,title) => {
     if (button.ariaPressed !== String(active)) button.ariaPressed = String(active);
     if (button.disabled !== disabled) button.disabled = disabled;
     if (button.title !== title) button.title = title;
   };
   const blocked = !!state.view.isInteractionBlocked;
-  update(goal,!!editing || !!state.view.hasGoal,blocked || typeof state.modes.onOpenGoalEditor !== "function",
-    editing ? "继续编辑目标" : state.view.hasGoal ? "编辑目标" : "设定目标");
+  const goalAction = editing ? state.view.onClearGoal : state.modes.onOpenGoalEditor;
+  update(goal,!!editing,blocked || typeof goalAction !== "function",
+    editing ? "取消目标编辑" : state.view.hasGoal ? "编辑目标" : "设定目标");
   update(plan,!!state.plan?.isPlanMode,blocked || !state.plan?.hasPlanMode || !!state.plan.isLoading,
     state.plan?.isPlanMode ? "退出计划模式" : "计划模式");
 };
