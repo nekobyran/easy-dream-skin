@@ -45,7 +45,7 @@ const emptyHandoffDraft = (root,editor) => editor && !editor.textContent.trim() 
   !editor.querySelector('img,[contenteditable=false]') &&
   !root.querySelector('[data-attachment-id],[data-composer-attachment],[data-file-attachment]');
 
-const sendLinkedTask = async (id,home,matches) => {
+const sendLinkedTask = async (id,home,matches,archiveSource) => {
   const editor = home.root.querySelector('.ProseMirror[contenteditable="true"]');
   if (!emptyHandoffDraft(home.root,editor)) return branchStatus("新聊天有草稿或附件，未发送，原对话已保留");
   const link = "codex://threads/" + id;
@@ -91,6 +91,7 @@ const sendLinkedTask = async (id,home,matches) => {
         handoffStop(page)) && next;
     },15000);
     if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
+    if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
     const source = islandRow(id);
     const context = branchProps(source?.querySelector("[data-interactive-row-button]"),p => typeof p.getItems === "function");
     const archive = (await context?.getItems())?.find(item => item.id === "archive-thread");
@@ -106,7 +107,7 @@ const sendLinkedTask = async (id,home,matches) => {
   }
 };
 
-const startLinkedChat = async (id, menuProps) => {
+const startLinkedChat = async (id, menuProps, archiveSource) => {
   if (branchBusy) return;
   branchBusy = true;
   try {
@@ -123,8 +124,10 @@ const startLinkedChat = async (id, menuProps) => {
     }
     const items = await menuProps.getItems();
     const copy = items.find(item => item.id === "copy-actions")?.submenu?.find(item => item.id === "copy-deeplink");
-    const archive = items.find(item => item.id === "archive-thread");
-    if (!archive?.onSelect || archive.enabled === false) return branchStatus("原对话不支持归档，未开始交接");
+    if (archiveSource) {
+      const archive = items.find(item => item.id === "archive-thread");
+      if (!archive?.onSelect || archive.enabled === false) return branchStatus("原对话不支持归档，未开始交接");
+    }
     if (!copy?.onSelect || copy.enabled === false || destroyed) return branchStatus("无法复制该对话的深度链接");
     menuProps.onOpenChange(false);
     await copy.onSelect();
@@ -160,13 +163,46 @@ const startLinkedChat = async (id, menuProps) => {
     };
     if (!matches()) home.picker.onSelectModel(option.model,original.effort);
     if (!await waitFor(matches,2200)) return branchStatus("链接已复制，模型或档位未生效，请检查原生选择器");
-    await sendLinkedTask(id,home,matches);
+    await sendLinkedTask(id,home,matches,archiveSource);
   } catch (error) {
     console.warn("[dream-skin] new chat action failed",error);
-    branchStatus("交接未完成，请检查新对话发送状态和原对话归档状态");
+    branchStatus(archiveSource ? "交接未完成，请检查新对话发送状态和原对话归档状态" : "原对话已保留，请检查新聊天发送状态");
   } finally {
     branchBusy = false;
   }
+};
+const linkedChatItem = (first,owner,context,archiveSource) => {
+  const item = document.createElement("div");
+  item.className = first.className;
+  item.setAttribute("role","menuitem");
+  item.setAttribute("data-linked-chat",archiveSource ? "archive" : "keep");
+  item.tabIndex = 0;
+  item.title = "停止原对话，沿用原模型和档位发送深度链接与“继续任务”，" +
+    (archiveSource ? "确认后归档原对话" : "保留原对话，不归档");
+  item.style.cssText = "cursor:pointer;justify-content:flex-start;gap:6px";
+  item.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 12.5v-9h10v6H6zM8 5v3M6.5 6.5h3"/></svg>';
+  item.append(archiveSource ? "创建新对话（归档原对话）" : "创建新聊天（保留原对话）");
+  const activate = () => startLinkedChat(owner.conversationId,context,archiveSource);
+  item.addEventListener("pointerenter",() => item.setAttribute("data-highlighted",""));
+  item.addEventListener("pointerleave",() => item.removeAttribute("data-highlighted"));
+  item.addEventListener("click",event => {
+    event.stopPropagation();
+    if (!event.isTrusted) return;
+    void activate();
+  });
+  item.addEventListener("keydown",event => {
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      (event.key === "ArrowUp" ? item.previousElementSibling : item.nextElementSibling || first).focus();
+      return;
+    }
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isTrusted) void activate();
+  });
+  return item;
 };
 const extendBranchMenu = menu => {
   const trigger = document.getElementById(menu.getAttribute("aria-labelledby"));
@@ -176,34 +212,8 @@ const extendBranchMenu = menu => {
   const context = branchProps(menu,p => typeof p.getItems === "function" && typeof p.onOpenChange === "function");
   const first = menu.querySelector('[role="menuitem"]');
   if (!context || !first || owner?.hostId !== "local" || !islandRow(owner.conversationId)) return;
-  const item = document.createElement("div");
-  item.className = first.className;
-  item.setAttribute("role","menuitem");
-  item.setAttribute("data-linked-chat","");
-  item.tabIndex = 0;
-  item.title = "停止原对话，沿用原模型和档位发送深度链接与“继续任务”，确认后归档原对话";
-  item.style.cssText = "cursor:pointer;justify-content:flex-start;gap:6px";
-  item.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 12.5v-9h10v6H6zM8 5v3M6.5 6.5h3"/></svg>创建新对话';
-  item.addEventListener("pointerenter",() => item.setAttribute("data-highlighted",""));
-  item.addEventListener("pointerleave",() => item.removeAttribute("data-highlighted"));
-  item.addEventListener("click",event => {
-    event.stopPropagation();
-    if (!event.isTrusted) return;
-    void startLinkedChat(owner.conversationId,context);
-  });
-  item.addEventListener("keydown",event => {
-    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      (event.key === "ArrowUp" ? first : item.nextElementSibling || first).focus();
-      return;
-    }
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.isTrusted) void startLinkedChat(owner.conversationId,context);
-  });
-  first.after(item);
+  const item = linkedChatItem(first,owner,context,true);
+  first.after(item,linkedChatItem(first,owner,context,false));
   first.addEventListener("keydown",event => {
     if (event.key !== "ArrowDown" || !item.isConnected) return;
     event.preventDefault();
