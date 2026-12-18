@@ -593,13 +593,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     renderUsage();
   };
 
-  const formatTokens = (value) => {
-    const number = Number(value) || 0;
-    if (number >= 1_000_000_000) return `${(number / 1_000_000_000).toFixed(1)}B`;
-    if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1)}M`;
-    if (number >= 1_000) return `${(number / 1_000).toFixed(1)}K`;
-    return String(number);
-  };
   const formatReset = (seconds) => {
     if (!Number.isFinite(Number(seconds))) return "未知";
     const delta = Math.max(0, Number(seconds) * 1000 - Date.now());
@@ -1700,7 +1693,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     });
     window.addEventListener("message", onTaskEvent);
   };
-  const numeric = n => Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "—";
   const dollars = n => Number.isFinite(n) ? "$" + n.toFixed(n < 1 ? 4 : 2) : "—";
   const threadRows = () => {
     const running = new Map((usageSnapshot?.analytics?.threads || []).map(t => [t.id, t]));
@@ -2087,6 +2079,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           </article>
           <article data-page="usage" hidden>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
+            ${tokenUnitControls()}
             <div class="history-host"></div><div class="usage-detail"></div>
           </article>
         </main>
@@ -2396,6 +2389,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const button = event.target.closest("button,[data-tab],.usage-meter");
     if (!button) return;
     if (button.classList.contains("launcher")) return setPanelOpen(!panelOpen);
+    if (button.hasAttribute("data-token-unit")) return selectTokenUnit(button);
     const usageTarget = event.target.closest("[data-usage]");
     if (usageTarget) {
       usageView = usageTarget.dataset.usage;

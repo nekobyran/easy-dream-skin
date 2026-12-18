@@ -38,6 +38,42 @@ const estimateGoRate = (plan, accounts, history, isGo) => {
       saved.used.toFixed(1) + " 个百分点动态校准，未观测部分按订阅基准估算。" };
 };
 
+const tokenUnitKey = "dream-skin.token-unit";
+const tokenUnits = new Map([["自动",1],["M",1e6],["B",1e9],["亿",1e8]]);
+const savedUnit = localStorage.getItem(tokenUnitKey);
+let tokenUnit = tokenUnits.has(savedUnit) ? savedUnit : "自动";
+const tokenUnitControls = () => `<div class="ds-token-unit">
+  <span>Token 单位</span><div class="ds-history-modes" role="group" aria-label="Token 显示单位">
+  ${[...tokenUnits].map(([unit,scale]) => `<button type="button" data-token-unit="${unit}"
+    title="${scale === 1 ? "按数量自动显示" : "1" + unit + " = " + scale.toLocaleString("en-US") + " Token"}"
+    aria-pressed="${tokenUnit === unit}">${unit}</button>`).join("")}</div></div>`;
+const selectTokenUnit = button => {
+  const unit = button.dataset.tokenUnit;
+  if (!tokenUnits.has(unit) || unit === tokenUnit) return;
+  tokenUnit = unit;
+  for (const option of button.parentElement.querySelectorAll("[data-token-unit]")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+  renderUsage();
+  try { localStorage.setItem(tokenUnitKey,unit); }
+  catch { branchStatus("Token 单位已切换，本次未能保存偏好"); }
+};
+const formatTokens = value => {
+  if (!Number.isFinite(value)) return "—";
+  if (tokenUnit !== "自动") {
+    const scaled = value / tokenUnits.get(tokenUnit);
+    // Preserve small counts without showing zero or scientific notation.
+    const places = scaled > 0 && scaled < 1 ? Math.min(9, 2 - Math.floor(Math.log10(scaled))) : 3;
+    return scaled.toFixed(places).replace(/\.?0+$/, "") + tokenUnit;
+  }
+  if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B`;
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return String(value);
+};
+const numeric = n => tokenUnit === "自动" && Number.isFinite(n)
+  ? Math.round(n).toLocaleString("en-US") : formatTokens(n);
+
 const renderHistory = (container, history) => {
   let chart = historyCharts.get(container);
   if (!chart) {
@@ -104,7 +140,6 @@ const createHistoryChart = (container) => {
   const columns = query("[data-history-columns]");
   const detail = query("[data-history-detail]");
   const dayMs = 86400000;
-  const formatNumber = new Intl.NumberFormat("zh-CN");
   const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
   const fields = ["input", "cachedInput", "cacheWrite", "output", "reasoning", "total"];
   const prices = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
@@ -132,13 +167,7 @@ const createHistoryChart = (container) => {
     date.setUTCMonth(date.getUTCMonth() + offset);
     return date.getTime();
   };
-  const count = (value) => formatNumber.format(value);
-  const compact = (value) => {
-    if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B`;
-    if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
-    if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
-    return count(value);
-  };
+  const count = numeric;
   const money = (value) => {
     if (!Number.isFinite(value)) return "—";
     if (value > 0 && value < 0.0001) return "< $0.0001";
@@ -280,7 +309,7 @@ const createHistoryChart = (container) => {
     const max = Math.max(0, ...[...state.days.values()].map((day) => parts(day.totals).reduce((a, b) => a + b, 0)));
     totalLabel.textContent = allRows.length ? count(totals.total) : "—";
     costLabel.textContent = `API ≈ ${money(totals.usd)}`;
-    peak.textContent = max ? `日峰值 ${compact(max)} Token` : "";
+    peak.textContent = max ? `日峰值 ${formatTokens(max)} Token` : "";
     const messages = [];
     if (state.data?.loading) messages.push("正在读取历史记录");
     if (state.data?.partial) messages.push("记录不完整，用量可能偏低");
@@ -352,6 +381,7 @@ const historyCss = `
   .ds-history-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
   .ds-history-head small { display:block; color:#536f62; font-size:10px; font-weight:650; letter-spacing:.05em; }
   .ds-history-head h3 { margin:3px 0 0; font-size:16px; line-height:22px; }
+  .ds-token-unit { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:13px; }
   .ds-history-modes { display:flex; flex:none; padding:3px; border-radius:12px; background:rgba(65,112,89,.1); }
   .ds-history-modes button,.ds-history-nav button { border:0; color:inherit; cursor:pointer; }
   .ds-history-modes button { min-width:43px; height:29px; padding:0 9px; border-radius:9px; background:transparent; font-size:12px; font-weight:600; }
