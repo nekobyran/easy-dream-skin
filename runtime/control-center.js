@@ -1275,6 +1275,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (restartTicket && restartTicket.id !== threadId()) cancelRestart();
     const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
       .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    syncComposerActions(toolbar);
     const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
       .filter(el => el.getClientRects().length);
     const label = el => [el.textContent, el.getAttribute("aria-label"), el.getAttribute("data-testid"), el.title].join(" ");
@@ -1367,6 +1368,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const islandLabels = { dot: "Dot 新消息", done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
   /* INSERT_TURN_RETRY */
   /* INSERT_NEW_CHAT */
+  /* INSERT_COMPOSER_ACTIONS */
   /* INSERT_AUTHORIZATION_REPLY */
   const foldIsland = () => {
     clearTimeout(islandTimer);
@@ -2862,6 +2864,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    removeComposerActions();
     removeAuthorizationReply();
     clearTimeout(islandTimer);
     islandResize?.disconnect();

@@ -2557,6 +2557,9 @@ html[data-dream-skin="active"] [data-dream-allowance] path[stroke-dashoffset] {
     background: transparent !important;
     backdrop-filter: none !important;
   }
+  html[data-dream-skin="active"] [data-dream-mode-space] {
+    padding-inline-end: 66px !important;
+  }
   html[data-dream-skin="active"] [data-ds-part="composer"] .ProseMirror {
     font-weight: 400 !important;
   }

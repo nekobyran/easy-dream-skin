@@ -133,6 +133,7 @@ const retrySource = await fs.readFile(path.join(projectRoot, "runtime", "turn-re
 const newChatSource = await fs.readFile(path.join(projectRoot, "runtime", "new-chat.js"), "utf8");
 const dotHistorySource = await fs.readFile(path.join(projectRoot, "runtime", "dot-history.js"), "utf8");
 const authorizationSource = await fs.readFile(path.join(projectRoot, "runtime", "authorization-reply.js"), "utf8");
+const composerActionsSource = await fs.readFile(path.join(projectRoot, "runtime", "composer-actions.js"), "utf8");
 const sourceRuntime = await fs.readFile(path.join(projectRoot, "runtime", "renderer-inject.js"), "utf8");
 const sourceThemePackageValidator = await fs.readFile(
   path.join(projectRoot, "runtime", "theme-package-validator.mjs"),
@@ -173,6 +174,7 @@ const outputs = [
       .replace("/* INSERT_TURN_RETRY */", () => retrySource)
       .replace("/* INSERT_NEW_CHAT */", () => newChatSource)
       .replace("/* INSERT_AUTHORIZATION_REPLY */", () => authorizationSource)
+      .replace("/* INSERT_COMPOSER_ACTIONS */", () => composerActionsSource)
       .replace("/* INSERT_DOT_HISTORY */", () => dotHistorySource),
     paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
   },
