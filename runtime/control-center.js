@@ -1367,6 +1367,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const islandLabels = { dot: "Dot 新消息", done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
   /* INSERT_TURN_RETRY */
   /* INSERT_NEW_CHAT */
+  /* INSERT_AUTHORIZATION_REPLY */
   const foldIsland = () => {
     clearTimeout(islandTimer);
     shownNotice = null;
@@ -1608,6 +1609,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     island = shadow.querySelector(".task-island");
     if (!island) return;
     islandBoard = shadow.querySelector(".island-board");
+    installAuthorizationReply();
     observeDot();
     islandStatusObserver = new MutationObserver(() => renderIslandBoard());
     islandStatusObserver.observe(document.body, { subtree:true, attributes:true, attributeFilter:["data-sidebar-indicator"] });
@@ -1984,7 +1986,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
         <div id="task-board" class="island-board" inert>
-          <header>任务动态<button type="button" data-dot-sent data-full></button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
+          <header>任务动态<button type="button" data-auto-authorize aria-pressed="false">自动授权关</button>
+            <button type="button" data-dot-sent data-full></button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
           <div role="status"></div><div class="island-columns"><div class="island-groups"></div>
             <section class="dot-column"><h3>Dot</h3><div class="dot-list"></div></section></div>
         </div>
@@ -2152,6 +2155,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       cursor:pointer; padding:3px 6px; border:none; border-radius:10px; background:#ffffff65; font-size:11px;
     }
     .island-board header { flex-wrap:wrap; gap:5px; }
+    .island-board header [data-auto-authorize] { padding:5px 10px; font:600 12px system-ui; }
+    .island-board header [data-auto-authorize][aria-pressed=true] { background:#cbf5e2; color:#075940; }
     .dot-list button { display:grid; width:100%; text-align:left; gap:6px; padding:14px; min-height:100px; margin-bottom:9px; }
     .dot-list time { color:#593195; font:600 12px system-ui; }
     @media screen and (forced-colors:none) {
@@ -2857,6 +2862,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    removeAuthorizationReply();
     clearTimeout(islandTimer);
     islandResize?.disconnect();
     dotObserver?.disconnect();
