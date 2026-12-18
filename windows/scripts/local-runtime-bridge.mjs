@@ -1376,18 +1376,18 @@ export function weeklyRise(previous, current) {
     (current.remaining === 100 || current.remaining - previous.remaining >= 1);
 }
 
-async function withQuotaClient(executable, root, run) {
+export async function withQuotaClient(executable, root, run) {
   const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
     cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
   const pending = new Map();
-  let seq = 0, buffer = "", finished, activeId;
+  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false;
   const fail = () => {
     for (const p of pending.values()) p.reject(new Error("Quota client unavailable"));
     pending.clear();
-    finished?.(false);
+    finished?.("unconfirmed");
   };
-  const timeout = setTimeout(() => { fail(); child.kill(); }, 60000);
+  const timeout = setTimeout(() => { timedOut = true; fail(); child.kill(); }, 120000);
   child.once("error", fail);
   child.once("exit", () => { clearTimeout(timeout); fail(); });
   child.stdin.on("error", fail);
@@ -1408,14 +1408,17 @@ async function withQuotaClient(executable, root, run) {
       buffer = buffer.slice(end + 1);
       let msg;
       try { msg = JSON.parse(line); } catch { fail(); child.kill(); return; }
-      if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
-        finished?.(msg.params.turn?.status === "completed");
+      if (msg?.method === "item/completed" && msg.params?.threadId === activeId &&
+          msg.params.item?.type === "agentMessage") {
+        replied = /^OK[.!]?$/i.test(msg.params.item.text?.trim());
+      } else if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
+        finished?.(msg.params.turn?.status === "completed" ? "completed" : "turn_failed");
       } else if (msg?.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: "Unsupported request" } });
       } else if (pending.has(msg?.id)) {
         const p = pending.get(msg.id);
         pending.delete(msg.id);
-        if (msg.error) p.reject(new Error("Quota request failed"));
+        if (msg.error) p.reject(Object.assign(new Error("Quota request failed"), {rpcCode:msg.error.code}));
         else p.resolve(msg.result);
       }
     }
@@ -1424,22 +1427,43 @@ async function withQuotaClient(executable, root, run) {
     await ask("initialize", { clientInfo: { name:"dream_skin", version:"1.6.1" }, capabilities:{ experimentalApi:true } });
     send({ method:"initialized" });
     const read = async () => weeklyReading(await ask("account/rateLimits/read", {}));
-    const probe = async account => {
-      const start = await ask("thread/start", {
-        ephemeral:true, approvalPolicy:"never", sandbox:"read-only", config:{ project_doc_max_bytes:0 },
-        baseInstructions:"Reply with OK only. Do not use tools or access files.",
-      });
-      activeId = start?.thread?.id;
-      if (!recoveryId.test(activeId) || start.thread.ephemeral !== true || start.thread.path) throw new Error("Temporary thread required");
+    const probe = async (account, enabled = () => true) => {
+      // The desktop provider may be "openai" even for a third-party model.
+      const model = "gpt-6.3-astra";
+      let stage = "thread_start";
+      replied = false;
+      activeId = null;
       try {
-        if (start.modelProvider !== "openai" || (await read())?.account !== account) throw new Error("Quota account changed");
+        const start = await ask("thread/start", {
+          modelProvider:"openai", model, ephemeral:true, approvalPolicy:"never", sandbox:"read-only",
+          config:{ project_doc_max_bytes:0 }, baseInstructions:"Reply with OK only. Do not use tools or access files.",
+        });
+        activeId = start?.thread?.id;
+        stage = "thread_check";
+        if (!recoveryId.test(activeId) || start.thread.ephemeral !== true || start.thread.path ||
+            start.modelProvider !== "openai" || start.model !== model) throw new Error("Unexpected quota thread");
+        stage = "account_check";
+        if ((await read())?.account !== account || !await enabled()) throw new Error("Quota probe no longer authorized");
         const complete = new Promise(resolve => { finished = resolve; });
+        stage = "turn_start";
         await ask("turn/start", { threadId:activeId, input:[{ type:"text", text:"Reply OK.", text_elements:[] }], effort:"low" });
-        if (!await complete) throw new Error("Quota turn failed");
+        stage = await complete;
+        if (stage !== "completed") throw new Error("Quota turn not confirmed");
+      } catch (error) {
+        error.stage = stage;
+        error.timedOut = timedOut;
+        throw error;
       } finally {
-        await ask("thread/unsubscribe", { threadId:activeId });
+        finished = null;
+        if (recoveryId.test(activeId)) {
+          try { await ask("thread/unsubscribe", { threadId:activeId }); }
+          catch { console.warn("[dream-skin] quota thread release unconfirmed"); }
+        }
       }
-      return read();
+      let after;
+      try { after = await read(); }
+      catch { console.warn("[dream-skin] quota refresh after completion unavailable"); }
+      return { ...after, replied, model };
     };
     return await run(read, probe);
   } finally {
@@ -1484,19 +1508,31 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
           const same = saved?.account === current.account;
           const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
           const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
-          status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent };
+          status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent,
+            probeInfo:same ? saved.probeInfo : undefined };
           if (trigger && await enabled()) {
             // Commit the observed rise before sending. Never retry a possibly billed turn.
             status.sent = Date.now();
             status.result = "sending";
+            status.probeInfo = { before:current.remaining };
             await save({ ...current, ...status });
             let after;
             try {
-              after = await probe(current.account);
+              try { after = await probe(current.account, enabled); }
+              catch (error) {
+                if (error.stage !== "thread_start" || error.timedOut || !await enabled()) throw error;
+                status.probeInfo.retried = true;
+                after = await probe(current.account, enabled);
+              }
+              status.probeInfo.replied = after?.replied;
+              if (after?.account === current.account) status.probeInfo.after = after.remaining;
               status.result = after?.account === current.account && after.remaining < current.remaining ? "decreased" : "completed";
-            } catch {
+            } catch (error) {
               status.result = "failed";
-              console.warn("[dream-skin] weekly quota probe did not confirm completion");
+              status.probeInfo.stage = error.stage || "unknown";
+              if (Number.isInteger(error.rpcCode)) status.probeInfo.rpcCode = error.rpcCode;
+              if (error.timedOut) status.probeInfo.timedOut = true;
+              console.warn("[dream-skin] weekly quota probe failed at", status.probeInfo.stage);
             }
             const final = after?.account === current.account ? after : current;
             windows = final.windows;
