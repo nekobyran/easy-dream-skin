@@ -2682,3 +2682,11 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
     backdrop-filter: var(--dream-filter-sidebar) !important;
   }
 }
+
+/* The shadow-root model picker replaces the native trigger visually and by pointer. */
+@layer properties {
+  html[data-dream-skin="active"] [data-dream-model-trigger="hidden"] {
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
