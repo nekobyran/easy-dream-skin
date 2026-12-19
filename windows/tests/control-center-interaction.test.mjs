@@ -226,6 +226,7 @@ const powerSelections = [
   { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "medium" },
   { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "high" },
   { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "ultra" },
+  { model: "gpt-6.3-sol", modelLabel: "GPT-6.3 Sol", reasoningEffort: "high" },
   { model: "locked-model", modelLabel: "Locked", reasoningEffort: "high", isLocked: true },
   { model: "current-only-model", modelLabel: "Current Only", reasoningEffort: "high", isCurrentOnly: true },
 ];
@@ -262,59 +263,64 @@ const meter = meterHost.children.find(child => child.className === "turn-meter")
 assert.equal(meter.style.left, "320px");
 assert.equal(meter.textContent, "25.0 TPS  ·  本轮 5h ≈2%  ·  API ≈$0.13");
 const modelSelector = meterHost.children.find(child => child.className === "model-selector");
-const modelMenu = meterHost.children.find(child => child.className === "model-menu");
 const effortCapsule = meterHost.children.find(child => child.className === "effort-capsule");
-assert.ok(modelSelector && modelMenu, "The custom model selector belongs to the shadow root.");
+assert.ok(modelSelector, "The custom model selector belongs to the shadow root.");
 assert.ok(effortCapsule, "The existing effort selector remains available beside the model selector.");
+assert.equal(modelSelector.hidden, false);
 assert.equal(modelSelector.children[0].textContent, "DeepSeek");
-assert.equal(modelSelector.children.length, 2, "The collapsed model selector shows only the current model and chevron.");
+assert.equal(modelSelector.children.length, 2, "The model selector shows only the current model and wheel cue.");
+assert.equal(modelSelector.children[1].textContent, "↕");
 assert.equal(modelSelector.getAttribute("data-current-model"), "deepseek-chat");
+assert.equal(modelSelector.getAttribute("role"), "spinbutton");
+assert.equal(modelSelector.getAttribute("aria-valuenow"), "1");
+assert.equal(modelSelector.getAttribute("aria-valuemax"), "3");
 assert.equal(modelSelector.style.left, "500px");
 assert.ok(Number.parseFloat(modelSelector.style.left) > Number.parseFloat(effortCapsule.style.left),
   "The model selector sits after the effort selector.");
 assert.equal(model.getAttribute("data-dream-model-trigger"), "hidden");
-assert.equal(modelMenu.hidden, true);
-const mouse = { preventDefault() {}, stopPropagation() {} };
-modelSelector.events.get("click")(mouse);
-assert.equal(modelMenu.hidden, false);
-assert.equal(modelMenu.style.left, "410px");
-assert.equal(modelMenu.style.top, "436px");
-assert.equal(modelSelector.getAttribute("aria-expanded"), "true");
-const option = id => modelMenu.children.find(button => button.getAttribute("data-model-id") === id);
-assert.deepEqual(modelMenu.children.map(button => button.children[0].textContent),
-  ["DeepSeek", "GPT-6.3 Astra", "Locked", "Current Only"]);
-assert.equal(option("locked-model").disabled, true);
-assert.equal(option("current-only-model").disabled, true);
-option("gpt-6.3-astra").events.get("click")(mouse);
+assert.equal(meterHost.children.some(child => child.className === "model-menu"), false,
+  "The model selector never expands a multi-model list.");
+const wheel = (target, deltaY) => {
+  let prevented = false;
+  target.events.get("wheel")({
+    deltaY, preventDefault() { prevented = true; }, stopPropagation() {},
+  });
+  return prevented;
+};
+assert.equal(wheel(modelSelector, 100), true, "The model wheel event prevents transcript scrolling.");
+assert.equal(wheel(modelSelector, 100), true, "Rapid model wheels queue the next native selection.");
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "gpt-6.3-sol");
+assert.equal(selectedPower.reasoningEffort, "high", "A model change preserves the current effort when it is supported.");
+assert.equal(modelLabel.getAttribute("data-model-selection-label"), "gpt-6.3-sol");
+assert.equal(model.getAttribute("data-selected-reasoning-effort"), "high");
+assert.equal(modelSelector.children[0].textContent, "GPT-6.3 Sol");
+assert.equal(modelSelector.getAttribute("aria-valuenow"), "3");
+assert.equal(wheel(modelSelector, -100), true);
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(selectedPower.model, "gpt-6.3-astra");
-assert.equal(selectedPower.reasoningEffort, "high", "A model change preserves the current effort when it is supported.");
-assert.equal(modelLabel.getAttribute("data-model-selection-label"), "gpt-6.3-astra");
-assert.equal(model.getAttribute("data-selected-reasoning-effort"), "high");
 assert.equal(modelSelector.children[0].textContent, "GPT-6.3 Astra");
-assert.equal(modelMenu.hidden, true);
+assert.equal(wheel(modelSelector, -100), true);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "deepseek-chat");
+assert.equal(modelSelector.children[0].textContent, "DeepSeek");
+assert.equal(wheel(modelSelector, -100), true);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "deepseek-chat");
+assert.equal(modelSelector.getAttribute("data-note"), "已是第一个模型");
 const effortLabels = () => effortCapsule.children
   .filter(child => child.className === "effort-label").map(child => child.textContent);
-assert.deepEqual(effortLabels(), ["low", "medium", "high", "ultra"]);
-effortCapsule.getBoundingClientRect = () => ({
-  left: 0, top: 0, height: 22, width: Number.parseFloat(effortCapsule.style.width) || 240,
-});
-effortCapsule.events.get("pointerdown")({
-  pointerType: "mouse", button: 0, pointerId: 7, preventDefault() {}, stopPropagation() {},
-});
-effortCapsule.events.get("pointerup")({
-  pointerId: 7, clientX: 20, preventDefault() {}, stopPropagation() {},
-});
+assert.deepEqual(effortLabels(), ["low", "high"]);
+assert.equal(wheel(effortCapsule, -100), true, "The effort wheel event prevents transcript scrolling.");
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "gpt-6.3-astra");
+assert.equal(selectedPower.model, "deepseek-chat");
 assert.equal(selectedPower.reasoningEffort, "low");
 assert.equal(model.getAttribute("data-selected-reasoning-effort"), "low");
-modelSelector.events.get("click")(mouse);
-assert.equal(modelMenu.hidden, false);
-documentListeners.get("pointerdown")({
-  isPrimary: true, button: 0, composedPath: () => [], preventDefault() {}, stopPropagation() {},
-});
-assert.equal(modelMenu.hidden, true, "A pointer press outside the menu closes it.");
+assert.equal(wheel(modelSelector, 100), true);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "gpt-6.3-astra");
+assert.equal(selectedPower.reasoningEffort, "low", "Wheel model switching also preserves the supported current effort.");
+assert.deepEqual(effortLabels(), ["low", "medium", "high", "ultra"]);
 window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
 live.reconcile();
 assert.doesNotMatch(meter.textContent, /25\.0|0\.13/);

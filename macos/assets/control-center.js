@@ -915,9 +915,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer;
   let effortCapsule, effortThumb, effortLabels = [], effortLevels = [], effortSignature = "";
   let effortActive = 0, effortDrag = null, effortSwitching = false;
-  let modelSelectorButton, modelSelectorLabel, modelSelectorMenu, hiddenModelButton;
-  let modelOptionButtons = [], modelMenuSignature = "", modelMenuOpen = false;
-  let modelSwitching = false, modelNoticeTimer;
+  let modelSelectorButton, modelSelectorLabel, hiddenModelButton;
+  let modelSwitching = false, modelQueued = null, modelWheelIndex = -1, modelNoticeTimer;
   const effortName = value => String(value || "");
   const modelShort = value => {
     const text = String(value || "").split("/").filter(Boolean).at(-1) || "";
@@ -964,7 +963,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       effortCapsule.setAttribute("aria-valuenow", String(active + 1));
       effortCapsule.setAttribute("aria-valuemax", String(effortLevels.length));
       effortCapsule.setAttribute("aria-valuetext", effortName(effortLevels[active]));
-      effortCapsule.title = "推理档位 " + effortName(effortLevels[active]) + " · 点击或拖动切换";
+      effortCapsule.title = "推理档位 " + effortName(effortLevels[active]) + " · 滚轮、点击或拖动切换";
     }
     return active;
   };
@@ -999,6 +998,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     effortCapsule.addEventListener("pointerup", onEffortPointerUp);
     effortCapsule.addEventListener("pointercancel", onEffortPointerCancel);
     effortCapsule.addEventListener("keydown", onEffortKeyDown);
+    effortCapsule.addEventListener("wheel", onEffortWheel, { passive: false });
   };
   const renderEffortLabels = (levels, model) => {
     const signature = levels.join("|");
@@ -1178,94 +1178,30 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     restoreNativeModel();
   };
+  const selectableModels = picker => {
+    const current = selectedModelId();
+    return modelGroups(picker).filter(group =>
+      group.id === current || modelTarget(picker, group.id));
+  };
   const ensureModelSelector = () => {
     if (modelSelectorButton || !shadow) return;
-    modelSelectorButton = document.createElement("button");
-    modelSelectorButton.type = "button";
+    modelSelectorButton = document.createElement("div");
     modelSelectorButton.className = "model-selector";
+    modelSelectorButton.tabIndex = 0;
     modelSelectorButton.hidden = true;
-    modelSelectorButton.setAttribute("aria-haspopup", "listbox");
-    modelSelectorButton.setAttribute("aria-expanded", "false");
-    modelSelectorButton.setAttribute("aria-controls", "dream-model-menu");
+    modelSelectorButton.setAttribute("role", "spinbutton");
+    modelSelectorButton.setAttribute("aria-label", "当前模型，滚轮切换");
     modelSelectorLabel = document.createElement("span");
     modelSelectorLabel.className = "model-selector-label";
-    const chevron = document.createElement("span");
-    chevron.className = "model-selector-chevron";
-    chevron.setAttribute("aria-hidden", "true");
+    const wheel = document.createElement("span");
+    wheel.className = "model-selector-wheel";
+    wheel.setAttribute("aria-hidden", "true");
+    wheel.textContent = "↕";
     modelSelectorButton.appendChild(modelSelectorLabel);
-    modelSelectorButton.appendChild(chevron);
-    modelSelectorMenu = document.createElement("div");
-    modelSelectorMenu.className = "model-menu";
-    modelSelectorMenu.id = "dream-model-menu";
-    modelSelectorMenu.hidden = true;
-    modelSelectorMenu.setAttribute("role", "listbox");
-    modelSelectorMenu.setAttribute("aria-label", "选择模型");
+    modelSelectorButton.appendChild(wheel);
     shadow.appendChild(modelSelectorButton);
-    shadow.appendChild(modelSelectorMenu);
-    modelSelectorButton.addEventListener("mousedown", event => event.preventDefault?.());
-    modelSelectorMenu.addEventListener("mousedown", event => event.preventDefault?.());
-    modelSelectorButton.addEventListener("click", event => {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      toggleModelMenu();
-    });
-    modelSelectorButton.addEventListener("keydown", event => {
-      if (!["Enter", " ", "ArrowDown"].includes(event.key)) return;
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      if (modelMenuOpen) {
-        focusModelOption(event.key === "ArrowDown" ? 0 : -1);
-      } else {
-        setModelMenuOpen(true);
-        positionTurnMeter();
-        focusModelOption(0);
-      }
-    });
-    modelSelectorMenu.addEventListener("keydown", event => {
-      const buttons = modelOptionButtons.filter(button => !button.disabled);
-      const current = buttons.indexOf(event.target);
-      if (event.key === "Escape") {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        closeModelMenu();
-        modelSelectorButton?.focus?.();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        const direction = event.key === "ArrowDown" ? 1 : -1;
-        const next = current < 0 ? 0 : (current + direction + buttons.length) % buttons.length;
-        buttons[next]?.focus?.();
-      } else if ((event.key === "Enter" || event.key === " ") && current >= 0) {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        buttons[current].click();
-      }
-    });
-  };
-  const focusModelOption = index => {
-    const buttons = modelOptionButtons.filter(button => !button.disabled);
-    if (!buttons.length) return;
-    const next = index < 0 ? buttons[buttons.length - 1] : buttons[Math.min(index, buttons.length - 1)];
-    next?.focus?.();
-  };
-  const setModelMenuOpen = open => {
-    const next = !!open && !!modelSelectorButton && !modelSelectorButton.hidden &&
-      !modelSelectorButton.disabled && modelOptionButtons.length > 0;
-    modelMenuOpen = next;
-    if (modelSelectorMenu) modelSelectorMenu.hidden = !next;
-    modelSelectorButton?.setAttribute("aria-expanded", String(next));
-  };
-  const closeModelMenu = () => setModelMenuOpen(false);
-  const toggleModelMenu = () => {
-    if (!modelSelectorButton || modelSelectorButton.hidden || modelSelectorButton.disabled) return;
-    setModelMenuOpen(!modelMenuOpen);
-    if (modelMenuOpen) positionTurnMeter();
-  };
-  const closeModelMenuOutside = event => {
-    if (!modelMenuOpen) return;
-    const path = typeof event?.composedPath === "function" ? event.composedPath() : [];
-    if (path.includes(modelSelectorButton) || path.includes(modelSelectorMenu)) return;
-    closeModelMenu();
+    modelSelectorButton.addEventListener("wheel", onModelWheel, { passive: false });
+    modelSelectorButton.addEventListener("keydown", onModelKeyDown);
   };
   const hintModel = text => {
     if (destroyed || !modelSelectorButton) return;
@@ -1273,11 +1209,57 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     clearTimeout(modelNoticeTimer);
     modelNoticeTimer = setTimeout(() => modelSelectorButton?.removeAttribute("data-note"), 4800);
   };
+  const onModelWheel = event => {
+    const delta = Number(event.deltaY) || 0;
+    if (!delta) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    stepModel(delta > 0 ? 1 : -1);
+  };
+  const onModelKeyDown = event => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    stepModel(event.key === "ArrowDown" ? 1 : -1);
+  };
+  const stepModel = direction => {
+    if (!modelSelectorButton || modelSelectorButton.hidden || modelSelectorButton.disabled) return;
+    const picker = nativePicker();
+    const current = selectedModelId();
+    if (!picker || !current) return;
+    const models = selectableModels(picker);
+    const currentIndex = models.findIndex(group => group.id === current);
+    if (currentIndex < 0) return;
+    let base = currentIndex;
+    if (modelSwitching) {
+      if (modelQueued) {
+        const queuedIndex = models.findIndex(group => group.id === modelQueued);
+        if (queuedIndex >= 0) base = queuedIndex;
+      } else if (modelWheelIndex >= 0 && modelWheelIndex < models.length) {
+        base = modelWheelIndex;
+      }
+    }
+    const next = Math.max(0, Math.min(models.length - 1, base + direction));
+    if (next === base) {
+      hintModel(direction > 0 ? "已是最后一个模型" : "已是第一个模型");
+      return;
+    }
+    modelWheelIndex = next;
+    applyModel(models[next].id);
+  };
   const applyModel = async id => {
     const picker = nativePicker();
     const current = selectedModelId();
     if (id === current) {
-      closeModelMenu();
+      if (modelSwitching) {
+        modelQueued = null;
+        return;
+      }
+      if (!destroyed) reconcileTurnMeter();
+      return;
+    }
+    if (modelSwitching) {
+      modelQueued = id;
       return;
     }
     const target = modelTarget(picker, id);
@@ -1285,8 +1267,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       hintModel("当前模型不可用，请检查原生模型菜单");
       return;
     }
-    if (modelSwitching) return;
-    closeModelMenu();
     cancelRestart();
     const thread = threadId();
     modelSwitching = true;
@@ -1314,57 +1294,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     } finally {
       modelSwitching = false;
       modelSelectorButton?.setAttribute("data-pending", "false");
-      if (!destroyed) reconcileTurnMeter();
+      const next = modelQueued;
+      modelQueued = null;
+      if (next && !destroyed && threadId() === thread) applyModel(next);
+      else if (!destroyed) reconcileTurnMeter();
     }
-  };
-  const renderModelMenu = (picker, current) => {
-    const groups = modelGroups(picker);
-    const currentGroup = groups.find(group => group.id === current) || null;
-    if (!currentGroup) return null;
-    const entries = groups.map(group => ({
-      group,
-      target: group.id === current ? currentGroup.options[0] : modelTarget(picker, group.id),
-    }));
-    const signature = [current, selectedEffort() || "",
-      ...entries.map(({ group, target }) => [group.id, group.label, target ? "1" : "0"].join(":"))].join("|");
-    if (signature !== modelMenuSignature) {
-      modelMenuSignature = signature;
-      for (const button of modelOptionButtons) button.remove();
-      modelOptionButtons = entries.map(({ group, target }) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "model-option";
-        button.setAttribute("role", "option");
-        button.setAttribute("data-model-id", group.id);
-        button.setAttribute("aria-selected", String(group.id === current));
-        button.disabled = !target;
-        if (!target) button.setAttribute("aria-disabled", "true");
-        const label = document.createElement("span");
-        label.className = "model-option-label";
-        label.textContent = group.label || modelShort(group.id);
-        button.appendChild(label);
-        if (group.id === current) {
-          const check = document.createElement("span");
-          check.className = "model-option-check";
-          check.setAttribute("aria-hidden", "true");
-          check.textContent = "✓";
-          button.appendChild(check);
-        }
-        button.addEventListener("click", event => {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          if (!button.disabled) applyModel(group.id);
-        });
-        modelSelectorMenu.appendChild(button);
-        return button;
-      });
-    }
-    return { currentGroup, entries };
   };
   const hideModelSelector = () => {
-    setModelMenuOpen(false);
     if (modelSelectorButton) modelSelectorButton.hidden = true;
-    if (modelSelectorMenu) modelSelectorMenu.hidden = true;
     restoreNativeModel();
   };
   const positionModelSelector = rect => {
@@ -1380,27 +1317,38 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       hideModelSelector();
       return;
     }
-    const rendered = renderModelMenu(picker, current);
+    const groups = modelGroups(picker);
+    const currentGroup = groups.find(group => group.id === current) || null;
     const selectedOption = picker.powerSelections.find(option =>
       option.model === current && effortName(option.reasoningEffort) === selectedEffort())
       || picker.powerSelections.find(option => option.model === current);
-    if (!rendered || !selectedOption || selectedOption.isLocked) {
+    if (!currentGroup || !selectedOption || selectedOption.isLocked) {
       hideModelSelector();
       return;
     }
-    const label = rendered.currentGroup.label || modelShort(current);
+    const models = selectableModels(picker);
+    const currentIndex = models.findIndex(group => group.id === current);
+    if (currentIndex < 0) {
+      hideModelSelector();
+      return;
+    }
+    const label = currentGroup.label || modelShort(current);
     if (modelSelectorLabel.textContent !== label) modelSelectorLabel.textContent = label;
-    modelSelectorButton.title = "切换模型 · 当前 " + label;
+    modelSelectorButton.title = "滚轮切换模型 · 当前 " + label;
     modelSelectorButton.setAttribute("data-current-model", current);
+    modelSelectorButton.setAttribute("aria-valuemin", "1");
+    modelSelectorButton.setAttribute("aria-valuemax", String(models.length));
+    modelSelectorButton.setAttribute("aria-valuenow", String(currentIndex + 1));
+    modelSelectorButton.setAttribute("aria-valuetext", label);
+    modelSelectorButton.setAttribute("aria-label", "当前模型 " + label + "，滚轮切换");
     const disabled = !!picker.powerSelectionDisabled || !!modelButton?.disabled;
     if (modelSelectorButton.disabled !== disabled) modelSelectorButton.disabled = disabled;
-    if (disabled) setModelMenuOpen(false);
+    modelSelectorButton.setAttribute("aria-disabled", String(disabled));
     modelSelectorButton.hidden = false;
     modelSelectorButton.setAttribute("data-shell", root.getAttribute("data-dream-shell") || "light");
     modelSelectorButton.setAttribute("data-pending", modelSwitching ? "true" : "false");
     const viewportWidth = Math.max(Number(window.innerWidth) || 0, 320);
-    const viewportHeight = Number(window.innerHeight) || 800;
-    const triggerWidth = Math.max(68, Math.min(220, Math.round(rect.width), viewportWidth - 16));
+    const triggerWidth = Math.max(76, Math.min(220, Math.round(rect.width), viewportWidth - 16));
     const triggerLeft = Math.max(8, Math.min(rect.right - triggerWidth, viewportWidth - triggerWidth - 8));
     const triggerTop = rect.top + (rect.height - 22) / 2;
     const leftValue = Math.round(triggerLeft) + "px";
@@ -1410,28 +1358,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (modelSelectorButton.style.top !== topValue) modelSelectorButton.style.top = topValue;
     if (modelSelectorButton.style.width !== widthValue) modelSelectorButton.style.width = widthValue;
     hideNativeModel(modelButton);
-    if (!modelMenuOpen) return;
-    const menuWidth = Math.min(Math.max(triggerWidth, 210), Math.max(160, viewportWidth - 16));
-    const menuLeft = Math.max(8, Math.min(rect.right - menuWidth, viewportWidth - menuWidth - 8));
-    const above = rect.top > viewportHeight / 2;
-    const leftStyle = Math.round(menuLeft) + "px";
-    const menuWidthStyle = Math.round(menuWidth) + "px";
-    if (modelSelectorMenu.style.left !== leftStyle) modelSelectorMenu.style.left = leftStyle;
-    if (modelSelectorMenu.style.width !== menuWidthStyle) modelSelectorMenu.style.width = menuWidthStyle;
-    if (above) {
-      const bottomStyle = Math.max(8, Math.round(viewportHeight - rect.top + 6)) + "px";
-      const maxHeightStyle = Math.max(96, Math.round(rect.top - 14)) + "px";
-      if (modelSelectorMenu.style.bottom !== bottomStyle) modelSelectorMenu.style.bottom = bottomStyle;
-      if (modelSelectorMenu.style.top) modelSelectorMenu.style.top = "";
-      if (modelSelectorMenu.style.maxHeight !== maxHeightStyle) modelSelectorMenu.style.maxHeight = maxHeightStyle;
-    } else {
-      const top = Math.max(8, Math.min(rect.bottom + 6, viewportHeight - 96));
-      const topStyle = Math.round(top) + "px";
-      const maxHeightStyle = Math.max(96, Math.round(viewportHeight - top - 8)) + "px";
-      if (modelSelectorMenu.style.top !== topStyle) modelSelectorMenu.style.top = topStyle;
-      if (modelSelectorMenu.style.bottom) modelSelectorMenu.style.bottom = "";
-      if (modelSelectorMenu.style.maxHeight !== maxHeightStyle) modelSelectorMenu.style.maxHeight = maxHeightStyle;
-    }
+    if (!modelSwitching && !modelQueued) modelWheelIndex = currentIndex;
   };
   let restartTimer, restartTicket, queuedLevel, noticeTimer;
   const hintEffort = text => {
@@ -1572,6 +1499,23 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       : Math.max(0, Math.min(effortLevels.length - 1,
         effortActive + (event.key === "ArrowRight" ? 1 : -1)));
     if (next === effortActive) return;
+    setEffortHighlight(next);
+    applyEffort(next);
+  };
+  const onEffortWheel = (event) => {
+    if (!effortLevels.length || !Number(event.deltaY)) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    cancelRestart();
+    const nativeIndex = Math.max(0, effortLevels.indexOf(selectedEffort()));
+    const pendingIndex = queuedLevel ? effortLevels.indexOf(queuedLevel.level) : effortActive;
+    const base = effortSwitching && pendingIndex >= 0 ? pendingIndex : nativeIndex;
+    const next = Math.max(0, Math.min(effortLevels.length - 1,
+      base + (event.deltaY > 0 ? 1 : -1)));
+    if (next === base) {
+      hintEffort(event.deltaY > 0 ? "已是最高档" : "已是最低档");
+      return;
+    }
     setEffortHighlight(next);
     applyEffort(next);
   };
@@ -4453,32 +4397,19 @@ const historyCss = `
       overflow:visible; }
     @keyframes effort-ink-flow { to { background-position:-240px 50%; } }
     @media (prefers-reduced-motion: reduce) { .effort-label[data-active] { animation:none; } }
-    .model-selector { position:fixed; z-index:719; height:22px; padding:0 8px 0 10px; display:flex; align-items:center; gap:5px;
-      border:0; border-radius:999px; pointer-events:auto; color:#111; background:rgba(255,255,255,.34);
-      box-shadow:inset 0 1px rgba(255,255,255,.72),0 2px 9px rgba(9,39,32,.14);
+    .model-selector { position:fixed; z-index:719; box-sizing:border-box; height:22px; padding:0 8px 0 10px; display:flex; align-items:center; gap:6px;
+      border:1px solid rgba(255,255,255,.72); border-radius:999px; pointer-events:auto; color:#111; background:rgba(255,255,255,.46);
+      box-shadow:inset 0 1px rgba(255,255,255,.76),0 2px 10px rgba(9,39,32,.16);
       -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
-      font:600 11px/1 system-ui,sans-serif; cursor:pointer; user-select:none; white-space:nowrap; }
-    .model-selector[hidden], .model-menu[hidden] { display:none; }
-    .model-selector[data-shell="dark"] { background:rgba(255,255,255,.75); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
-    .model-selector:hover { background:rgba(255,255,255,.58); }
-    .model-selector:focus-visible, .model-option:focus-visible { outline:2px solid #18b58b; outline-offset:2px; }
-    .model-selector:disabled { cursor:default; opacity:.58; }
+      font:600 11px/1 system-ui,sans-serif; cursor:ns-resize; user-select:none; white-space:nowrap; }
+    .model-selector[hidden] { display:none; }
+    .model-selector[data-shell="dark"] { background:rgba(255,255,255,.82); border-color:rgba(255,255,255,.7); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
+    .model-selector:hover { background:rgba(255,255,255,.64); }
+    .model-selector:focus-visible { outline:2px solid #18b58b; outline-offset:2px; }
+    .model-selector[aria-disabled="true"], .model-selector:disabled { cursor:default; opacity:.58; }
     .model-selector[data-pending="true"] { cursor:progress; }
-    .model-selector-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .model-selector-chevron { width:6px; height:6px; flex:none; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
-      transform:translateY(-1px) rotate(45deg); transition:transform .18s ease; }
-    .model-selector[aria-expanded="true"] .model-selector-chevron { transform:translateY(2px) rotate(225deg); }
-    .model-menu { position:fixed; z-index:720; max-height:260px; padding:5px; overflow-y:auto; pointer-events:auto;
-      border-radius:14px; background:rgba(250,255,252,.92); color:#17352a;
-      box-shadow:inset 0 1px rgba(255,255,255,.82),0 10px 30px rgba(9,39,32,.2),0 0 0 1px rgba(9,39,32,.08);
-      -webkit-backdrop-filter:blur(18px) saturate(1.2); backdrop-filter:blur(18px) saturate(1.2); }
-    .model-option { width:100%; min-height:30px; padding:6px 9px; border:0; border-radius:9px; display:flex; align-items:center; gap:10px;
-      background:transparent; color:inherit; font:500 12px/1.25 system-ui,sans-serif; text-align:left; cursor:pointer; }
-    .model-option:hover, .model-option[aria-selected="true"] { background:rgba(24,181,139,.12); }
-    .model-option[aria-selected="true"] { color:#08634f; font-weight:650; }
-    .model-option:disabled { opacity:.42; cursor:default; }
-    .model-option-label { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .model-option-check { flex:none; font-size:12px; }
+    .model-selector-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .model-selector-wheel { flex:none; margin-top:-1px; font:600 12px/1 system-ui,sans-serif; opacity:.52; }
     .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
     .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
     .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
@@ -4895,7 +4826,6 @@ const historyCss = `
   };
   const onPrimaryPointerDown = (event) => {
     if (event.isPrimary === false || event.button !== 0) return;
-    closeModelMenuOutside(event);
     primaryPointerDown = true;
     activeResizeGesture = isResizeGestureTarget(event.target);
     if (dragOverlayReleaseTimer) {
@@ -4917,7 +4847,6 @@ const historyCss = `
   };
   const onVisibility = () => {
     const idle = document.hidden || document.hasFocus?.() === false;
-    if (idle || root.hasAttribute("data-dream-viewing-image")) closeModelMenu();
     if (idle) setAttr("data-dream-idle", "true");
     else root.removeAttribute("data-dream-idle");
     if (idle || root.hasAttribute("data-dream-viewing-image")) {
@@ -5144,9 +5073,8 @@ const historyCss = `
     hideModelSelector();
     modelSelectorButton = null;
     modelSelectorLabel = null;
-    modelSelectorMenu = null;
-    modelOptionButtons = [];
-    modelMenuSignature = "";
+    modelQueued = null;
+    modelWheelIndex = -1;
     effortCapsule = null;
     effortThumb = null;
     effortLabels = [];

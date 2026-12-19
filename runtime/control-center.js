@@ -1879,32 +1879,19 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       overflow:visible; }
     @keyframes effort-ink-flow { to { background-position:-240px 50%; } }
     @media (prefers-reduced-motion: reduce) { .effort-label[data-active] { animation:none; } }
-    .model-selector { position:fixed; z-index:719; height:22px; padding:0 8px 0 10px; display:flex; align-items:center; gap:5px;
-      border:0; border-radius:999px; pointer-events:auto; color:#111; background:rgba(255,255,255,.34);
-      box-shadow:inset 0 1px rgba(255,255,255,.72),0 2px 9px rgba(9,39,32,.14);
+    .model-selector { position:fixed; z-index:719; box-sizing:border-box; height:22px; padding:0 8px 0 10px; display:flex; align-items:center; gap:6px;
+      border:1px solid rgba(255,255,255,.72); border-radius:999px; pointer-events:auto; color:#111; background:rgba(255,255,255,.46);
+      box-shadow:inset 0 1px rgba(255,255,255,.76),0 2px 10px rgba(9,39,32,.16);
       -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
-      font:600 11px/1 system-ui,sans-serif; cursor:pointer; user-select:none; white-space:nowrap; }
-    .model-selector[hidden], .model-menu[hidden] { display:none; }
-    .model-selector[data-shell="dark"] { background:rgba(255,255,255,.75); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
-    .model-selector:hover { background:rgba(255,255,255,.58); }
-    .model-selector:focus-visible, .model-option:focus-visible { outline:2px solid #18b58b; outline-offset:2px; }
-    .model-selector:disabled { cursor:default; opacity:.58; }
+      font:600 11px/1 system-ui,sans-serif; cursor:ns-resize; user-select:none; white-space:nowrap; }
+    .model-selector[hidden] { display:none; }
+    .model-selector[data-shell="dark"] { background:rgba(255,255,255,.82); border-color:rgba(255,255,255,.7); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
+    .model-selector:hover { background:rgba(255,255,255,.64); }
+    .model-selector:focus-visible { outline:2px solid #18b58b; outline-offset:2px; }
+    .model-selector[aria-disabled="true"], .model-selector:disabled { cursor:default; opacity:.58; }
     .model-selector[data-pending="true"] { cursor:progress; }
-    .model-selector-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .model-selector-chevron { width:6px; height:6px; flex:none; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
-      transform:translateY(-1px) rotate(45deg); transition:transform .18s ease; }
-    .model-selector[aria-expanded="true"] .model-selector-chevron { transform:translateY(2px) rotate(225deg); }
-    .model-menu { position:fixed; z-index:720; max-height:260px; padding:5px; overflow-y:auto; pointer-events:auto;
-      border-radius:14px; background:rgba(250,255,252,.92); color:#17352a;
-      box-shadow:inset 0 1px rgba(255,255,255,.82),0 10px 30px rgba(9,39,32,.2),0 0 0 1px rgba(9,39,32,.08);
-      -webkit-backdrop-filter:blur(18px) saturate(1.2); backdrop-filter:blur(18px) saturate(1.2); }
-    .model-option { width:100%; min-height:30px; padding:6px 9px; border:0; border-radius:9px; display:flex; align-items:center; gap:10px;
-      background:transparent; color:inherit; font:500 12px/1.25 system-ui,sans-serif; text-align:left; cursor:pointer; }
-    .model-option:hover, .model-option[aria-selected="true"] { background:rgba(24,181,139,.12); }
-    .model-option[aria-selected="true"] { color:#08634f; font-weight:650; }
-    .model-option:disabled { opacity:.42; cursor:default; }
-    .model-option-label { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .model-option-check { flex:none; font-size:12px; }
+    .model-selector-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .model-selector-wheel { flex:none; margin-top:-1px; font:600 12px/1 system-ui,sans-serif; opacity:.52; }
     .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
     .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
     .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
@@ -2321,7 +2308,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const onPrimaryPointerDown = (event) => {
     if (event.isPrimary === false || event.button !== 0) return;
-    closeModelMenuOutside(event);
     primaryPointerDown = true;
     activeResizeGesture = isResizeGestureTarget(event.target);
     if (dragOverlayReleaseTimer) {
@@ -2343,7 +2329,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const onVisibility = () => {
     const idle = document.hidden || document.hasFocus?.() === false;
-    if (idle || root.hasAttribute("data-dream-viewing-image")) closeModelMenu();
     if (idle) setAttr("data-dream-idle", "true");
     else root.removeAttribute("data-dream-idle");
     if (idle || root.hasAttribute("data-dream-viewing-image")) {
@@ -2570,9 +2555,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     hideModelSelector();
     modelSelectorButton = null;
     modelSelectorLabel = null;
-    modelSelectorMenu = null;
-    modelOptionButtons = [];
-    modelMenuSignature = "";
+    modelQueued = null;
+    modelWheelIndex = -1;
     effortCapsule = null;
     effortThumb = null;
     effortLabels = [];
