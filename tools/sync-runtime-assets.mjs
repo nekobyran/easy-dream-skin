@@ -128,6 +128,14 @@ const appearanceEditor = await fs.readFile(path.join(projectRoot, "runtime", "ap
 const expandedCss = compileSelectorTokens(`${sourceCss}\n${nahidaCss}`, "runtime/dream-skin.css + runtime/nahida-overrides.css");
 const windowsShellCss = await fs.readFile(path.join(toolsRoot, "windows-shell.css"), "utf8");
 const windowsCss = compileSelectorTokens(`${adaptWindowsReducedMotionCss(adaptWindowsHomeCss(sourceCss))}\n${nahidaCss}`, "runtime/dream-skin.css (Windows)") + windowsShellCss;
+const chartSource = await fs.readFile(path.join(projectRoot, "runtime", "usage-chart.js"), "utf8");
+const retrySource = await fs.readFile(path.join(projectRoot, "runtime", "turn-retry.js"), "utf8");
+const newChatSource = await fs.readFile(path.join(projectRoot, "runtime", "new-chat.js"), "utf8");
+const dotHistorySource = await fs.readFile(path.join(projectRoot, "runtime", "dot-history.js"), "utf8");
+const authorizationSource = await fs.readFile(path.join(projectRoot, "runtime", "authorization-reply.js"), "utf8");
+const composerActionsSource = await fs.readFile(path.join(projectRoot, "runtime", "composer-actions.js"), "utf8");
+const quotaIsolationSource = await fs.readFile(path.join(projectRoot, "runtime", "quota-isolation.js"), "utf8");
+const quotaIsolationNodeSource = await fs.readFile(path.join(projectRoot, "runtime", "quota-isolation.mjs"), "utf8");
 const sourceRuntime = await fs.readFile(path.join(projectRoot, "runtime", "renderer-inject.js"), "utf8");
 const sourceThemePackageValidator = await fs.readFile(
   path.join(projectRoot, "runtime", "theme-package-validator.mjs"),
@@ -163,8 +171,19 @@ const outputs = [
     paths: ["macos/assets/renderer-readiness.mjs", "windows/assets/renderer-readiness.mjs"],
   },
   {
-    content: await fs.readFile(path.join(projectRoot, "runtime", "control-center.js"), "utf8"),
+    content: (await fs.readFile(path.join(projectRoot, "runtime", "control-center.js"), "utf8"))
+      .replace("/* INSERT_USAGE_HISTORY */", () => chartSource)
+      .replace("/* INSERT_TURN_RETRY */", () => retrySource)
+      .replace("/* INSERT_NEW_CHAT */", () => newChatSource)
+      .replace("/* INSERT_AUTHORIZATION_REPLY */", () => authorizationSource)
+      .replace("/* INSERT_COMPOSER_ACTIONS */", () => composerActionsSource)
+      .replace("/* INSERT_QUOTA_ISOLATION */", () => quotaIsolationSource)
+      .replace("/* INSERT_DOT_HISTORY */", () => dotHistorySource),
     paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
+  },
+  {
+    content: quotaIsolationNodeSource,
+    paths: ["macos/assets/quota-isolation.mjs", "windows/assets/quota-isolation.mjs"],
   },
   {
     content: sourceAppearancePresets,

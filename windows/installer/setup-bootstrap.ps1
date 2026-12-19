@@ -164,6 +164,7 @@ try {
     'assets\theme-package-validator.mjs',
     'assets\theme-preferences.mjs',
     'assets\appearance-presets.json',
+    'assets\quota-isolation.mjs',
     'assets\theme.json',
     'presets\preset-nahida-forest-bloom\background.jpg',
     'presets\preset-nahida-forest-bloom\theme.json',

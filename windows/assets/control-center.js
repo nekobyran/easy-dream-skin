@@ -593,13 +593,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     renderUsage();
   };
 
-  const formatTokens = (value) => {
-    const number = Number(value) || 0;
-    if (number >= 1_000_000_000) return `${(number / 1_000_000_000).toFixed(1)}B`;
-    if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(1)}M`;
-    if (number >= 1_000) return `${(number / 1_000).toFixed(1)}K`;
-    return String(number);
-  };
   const formatReset = (seconds) => {
     if (!Number.isFinite(Number(seconds))) return "未知";
     const delta = Math.max(0, Number(seconds) * 1000 - Date.now());
@@ -611,10 +604,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const usageWindowsHtml = (compact = false) => {
     const windows = Array.isArray(usageSnapshot?.windows) ? usageSnapshot.windows : [];
-    const preferred = compact
-      ? ["5h", "7d"].map((label) => windows.find((window) =>
-        String(window?.label || "").toLowerCase() === label) || { label, unavailable: true })
-      : (windows.length ? windows : [{ label: "5h", unavailable: true }, { label: "7d", unavailable: true }]);
+    const preferred = windows.filter(w => !compact || ["5h","7d"].includes(w.label));
+    if (!preferred.length) return '<span class="usage-unavailable">额度暂不可用</span>';
     return preferred.map((window) => `
       <div class="usage-window${compact ? " compact" : ""}" ${compact && window.label === "7d" ? 'data-usage="week" role="button" tabindex="0"' : ""} title="${escapeHtml(window.label)} · ${escapeHtml(formatReset(window.resetsAt))}后重置">
         <span>${escapeHtml(window.label)}</span>
@@ -853,7 +844,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const observeInk = () => {
     if (!window.IntersectionObserver) return;
-    const thread = document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
+    const thread = document.querySelector('[data-app-shell-active-page="true"] .messages-scroll:has(article[data-dot-message])')
+      || document.querySelector('[data-app-shell-active-page="true"] .thread-scroll-container')
       || document.querySelector('.thread-scroll-container:not([data-app-shell-active-page="false"] *)');
     if (thread === inkThread) { startConfetti(); return; }
     clearInk();
@@ -920,11 +912,139 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     return null;
   };
-  let turnMeter, accessButton, modelButton, turnResize;
+  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer;
+  let effortCapsule, effortThumb, effortLabels = [], effortLevels = [], effortSignature = "";
+  let effortActive = 0, effortDrag = null, effortSwitching = false;
+  const effortName = value => String(value || "");
+  const modelShort = value => {
+    const text = String(value || "").split("/").filter(Boolean).at(-1) || "";
+    return text.length > 28 ? text.slice(0, 27) + "…" : text;
+  };
+  const selectedModelId = () => modelButton
+    ?.querySelector("[data-model-selection-label]")?.getAttribute("data-model-selection-label") || null;
+  const selectedEffort = () => modelButton?.getAttribute("data-selected-reasoning-effort") || null;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const waitFor = async (read, timeout) => {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const value = read();
+      if (value) return value;
+      await delay(16);
+    }
+    return null;
+  };
+  const effortWidth = () => Number.parseFloat(effortCapsule?.style.width) ||
+    Number(effortCapsule?.clientWidth) || 0;
+  const paintEffort = (index) => {
+    if (!effortLevels.length) return 0;
+    const active = Math.max(0, Math.min(effortLevels.length - 1, Number(index) || 0));
+    effortActive = active;
+    effortLabels.forEach((item, i) => {
+      const selected = i === active;
+      if (selected && !item.hasAttribute("data-active")) item.setAttribute("data-active", "");
+      if (!selected && item.hasAttribute("data-active")) item.removeAttribute("data-active");
+    });
+    const segment = effortWidth() > 2 ? (effortWidth() - 2) / effortLevels.length : 0;
+    if (effortThumb) {
+      const widthStyle = segment ? segment + "px" : "";
+      const transformStyle = "translateX(" + (active * segment) + "px)";
+      if (effortThumb.style.width !== widthStyle) effortThumb.style.width = widthStyle;
+      if (effortThumb.style.transform !== transformStyle) effortThumb.style.transform = transformStyle;
+      const svg = effortThumb.querySelector?.("svg");
+      const rect = svg?.querySelector?.("rect");
+      if (svg && rect && segment && svg.getAttribute("viewBox") !== "0 0 " + segment + " 20") {
+        svg.setAttribute("viewBox", "0 0 " + segment + " 20");
+        rect.setAttribute("width", String(Math.max(0, segment - 2)));
+      }
+    }
+    if (effortCapsule) {
+      effortCapsule.setAttribute("aria-valuenow", String(active + 1));
+      effortCapsule.setAttribute("aria-valuemax", String(effortLevels.length));
+      effortCapsule.setAttribute("aria-valuetext", effortName(effortLevels[active]));
+      effortCapsule.title = "推理档位 " + effortName(effortLevels[active]) + " · 点击或拖动切换";
+    }
+    return active;
+  };
+  const ensureEffortCapsule = () => {
+    if (effortCapsule || !shadow) return;
+    effortCapsule = document.createElement("div");
+    effortCapsule.className = "effort-capsule";
+    effortCapsule.hidden = true;
+    effortCapsule.tabIndex = 0;
+    effortCapsule.setAttribute("role", "slider");
+    effortCapsule.setAttribute("aria-label", "模型推理档位");
+    effortCapsule.setAttribute("aria-valuemin", "1");
+    effortThumb = document.createElement("span");
+    effortThumb.className = "effort-thumb";
+    effortThumb.setAttribute("aria-hidden", "true");
+    const motion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "" : '<animateTransform attributeName="gradientTransform" type="rotate" from="0 .5 .5" to="360 .5 .5" dur="4s" repeatCount="indefinite"/>';
+    effortThumb.innerHTML = `<svg class="effort-thumb-ring" aria-hidden="true">
+      <defs><linearGradient id="dream-effort-rainbow" x1="0" y1="0" x2="1" y2="0">
+        ${motion}
+        <stop offset="0" stop-color="#18b58b"/><stop offset=".2" stop-color="#39c8ef"/>
+        <stop offset=".4" stop-color="#8067ff"/><stop offset=".6" stop-color="#f05baf"/>
+        <stop offset=".8" stop-color="#ffab45"/><stop offset="1" stop-color="#83d445"/>
+      </linearGradient></defs>
+      <rect x="1" y="1" width="58" height="18" rx="9" ry="9" fill="none"
+        stroke="url(#dream-effort-rainbow)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    </svg>`;
+    effortCapsule.appendChild(effortThumb);
+    shadow.appendChild(effortCapsule);
+    effortCapsule.addEventListener("pointerdown", onEffortPointerDown);
+    effortCapsule.addEventListener("pointermove", onEffortPointerMove);
+    effortCapsule.addEventListener("pointerup", onEffortPointerUp);
+    effortCapsule.addEventListener("pointercancel", onEffortPointerCancel);
+    effortCapsule.addEventListener("keydown", onEffortKeyDown);
+  };
+  const renderEffortLabels = (levels, model) => {
+    const signature = levels.join("|");
+    if (signature === effortSignature && effortCapsule?.getAttribute("data-model") === (model || "")) return;
+    effortSignature = signature;
+    effortLevels = [...levels];
+    if (effortCapsule) effortCapsule.setAttribute("data-model", model || "");
+    for (const label of effortLabels) label.remove();
+    effortLabels = levels.map((level) => {
+      const label = document.createElement("span");
+      label.className = "effort-label";
+      label.textContent = effortName(level);
+      label.setAttribute("data-effort", level);
+      effortCapsule.appendChild(label);
+      return label;
+    });
+  };
+  const positionEffortCapsule = (left, right, width) => {
+    if (!effortCapsule) return;
+    const native = selectedEffort();
+    const all = activeOptions(nativePicker()).map(o => o.reasoningEffort);
+    if (!all.length || !all.includes(native) || width < 100) {
+      effortCapsule.hidden = true;
+      return;
+    }
+    renderEffortLabels(all, selectedModelId());
+    if (width < 28 * all.length) {
+      effortCapsule.hidden = true;
+      return;
+    }
+    effortCapsule.hidden = false;
+    effortCapsule.setAttribute("data-shell", root.getAttribute("data-dream-shell") || "light");
+    effortCapsule.setAttribute("data-pending", effortSwitching ? "true" : "false");
+    const capsuleWidth = Math.floor(Math.min(width, Math.max(240, Math.min(440, all.length * 62))));
+    effortCapsule.style.fontSize = Math.min(11, (capsuleWidth / all.length - 3) / (all.includes("persistent") ? 5.1 : 3.9)) + "px";
+    const widthValue = capsuleWidth + "px";
+    const leftValue = ((left.right + right.left) / 2) + "px";
+    const topValue = (left.top + left.height / 2) + "px";
+    if (effortCapsule.style.width !== widthValue) effortCapsule.style.width = widthValue;
+    if (effortCapsule.style.left !== leftValue) effortCapsule.style.left = leftValue;
+    if (effortCapsule.style.top !== topValue) effortCapsule.style.top = topValue;
+    const nativeIndex = Math.max(0, all.indexOf(native));
+    paintEffort(effortDrag || effortSwitching ? Math.min(effortActive, all.length - 1) : nativeIndex);
+  };
   const positionTurnMeter = () => {
     if (!turnMeter) return;
     if (!accessButton?.isConnected || !modelButton?.isConnected) {
       turnMeter.hidden = true;
+      if (effortCapsule) effortCapsule.hidden = true;
       return;
     }
     const left = accessButton.getBoundingClientRect();
@@ -938,41 +1058,232 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
-    const full = speed + " TPS  ·  本轮 " + amount + "  ·  API ≈" + cost;
+    const requested = current?.model;
+    const model = modelShort(requested);
+    const effort = current?.effort;
+    const effortText = effort ? effortName(effort) : "";
+    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "本轮 " + amount, "API ≈" + cost]
+      .filter(Boolean).join("  ·  ");
     turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
-    if (turnMeter.hidden) return;
-    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
-    turnMeter.style.top = (left.top + left.height / 2) + "px";
-    turnMeter.style.maxWidth = width + "px";
+    if (turnMeter.hidden) {
+      if (effortCapsule) effortCapsule.hidden = true;
+      return;
+    }
+    positionEffortCapsule(left, right, width);
     const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
-    const label = width >= 254 ? full : width >= 154
-      ? speed + " TPS · " + shortQuota + " · " + cost
-      : speed + "t/s " + shortQuota + " " + cost;
+    const meterWidth = Math.max(width, (turnToolbar?.getBoundingClientRect?.().width || 0) - 160);
+    const label = meterWidth >= (model ? 390 : 254) ? full : meterWidth >= 200
+      ? speed + " TPS" + (model ? " · " + model : "") + (effortText ? " · " + effortText : "") +
+        " · " + shortQuota + " · " + cost
+      : speed + "t/s " + effortText + " " + model;
     if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    const toolbarRect = turnToolbar?.getBoundingClientRect?.();
+    const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
+    const rightBottom = Number.isFinite(right.bottom) ? right.bottom : right.top + (right.height || 0);
+    const barBottom = Number.isFinite(toolbarRect?.bottom) ? toolbarRect.bottom : 0;
+    const rowBottom = Math.max(leftBottom, rightBottom, barBottom);
+    const viewport = Number(window.innerHeight) || 0;
+    turnMeter.style.left = ((left.right + right.left) / 2) + "px";
+    turnMeter.style.top = (viewport > 20 ? Math.min(rowBottom + 6, viewport - 12) : rowBottom + 6) + "px";
+    turnMeter.style.maxWidth = meterWidth + "px";
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+        requested ? "实际请求模型 " + requested : "请求模型等待记录",
+        effortText ? "本轮实际档位 " + effortText : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
-        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].join("\n")
+        "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
       : "等待当前会话的本轮用量快照";
     turnMeter.setAttribute("aria-label", turnMeter.title);
     turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
   };
+  const setEffortHighlight = (index) => paintEffort(index);
+  const effortIndexFromX = (clientX) => {
+    const rect = effortCapsule?.getBoundingClientRect?.();
+    if (!rect?.width || !effortLevels.length) return effortActive;
+    const segment = (rect.width - 2) / effortLevels.length;
+    return Math.max(0, Math.min(effortLevels.length - 1,
+      Math.floor((clientX - rect.left - 1) / segment)));
+  };
+  const previewEffortFromX = (clientX) => {
+    return setEffortHighlight(effortIndexFromX(clientX));
+  };
+  const nativePicker = () => {
+    if (!modelButton) return null;
+    const key = Object.keys(modelButton).find(k => k.startsWith("__reactFiber$"));
+    let node = modelButton[key];
+    while (node && !node.memoizedProps?.powerSelections) node = node.return;
+    if (!node) return null;
+    let owner = node;
+    while (owner.return) owner = owner.return;
+    const props = (owner.stateNode?.current === owner ? node : node.alternate)?.memoizedProps;
+    return Array.isArray(props?.powerSelections) && typeof props.onSelectPower === "function" ? props : null;
+  };
+  const activeOptions = picker => picker?.powerSelections.filter(o =>
+    o.model === selectedModelId() && !o.isLocked && (!o.isCurrentOnly || o.reasoningEffort === selectedEffort())) || [];
+  let restartTimer, restartTicket, queuedLevel, noticeTimer;
+  const hintEffort = text => {
+    if (destroyed) return;
+    effortCapsule.setAttribute("data-note", text);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => effortCapsule?.removeAttribute("data-note"), 4800);
+  };
+  const cancelRestart = () => {
+    clearTimeout(restartTimer);
+    restartTicket = null;
+    effortCapsule?.removeAttribute("data-note");
+  };
+  const composerAction = pattern => [...(modelButton?.closest("[data-codex-composer-root]")?.querySelectorAll("button") || [])]
+    .find(b => b.offsetWidth && !b.disabled && pattern.test(b.getAttribute("aria-label")));
+  const stopAction = () => composerAction(/^(停止|停止生成|Stop|Stop generating)$/i);
+  const scheduleRestart = (id, model, level) => {
+    const turn = usageSnapshot?.turn;
+    if (!id || turn?.id !== id || !turn.startedAt || turn.ended || !turn.effort ||
+        turn.effort === level || !stopAction()) return;
+    const ticket = restartTicket = { id, startedAt:turn.startedAt };
+    const valid = () => !destroyed && ticket === restartTicket && threadId() === id &&
+      selectedModelId() === model && selectedEffort() === level &&
+      usageSnapshot?.turn?.id === id && usageSnapshot.turn.startedAt === ticket.startedAt &&
+      !document.hidden && !waiting.has(id) && modelButton?.isConnected &&
+      !document.querySelector('[aria-modal=true][data-state=open],[data-app-shell-active-page=true] [data-composer-request-card]') &&
+      !modelButton.closest("[data-codex-composer-root]")?.querySelector(".ProseMirror")?.textContent.trim();
+    hintEffort("5 秒后停止并续聊 · 再点当前档取消");
+    restartTimer = setTimeout(async () => {
+      const stop = stopAction();
+      if (!valid() || !stop || usageSnapshot.turn.ended || usageSnapshot.turn.effort === level) {
+        if (ticket === restartTicket) cancelRestart();
+        return;
+      }
+      ticket.stopping = true;
+      stop.click();
+      const resume = await waitFor(() => !valid() || (!stopAction() &&
+        composerAction(/^(继续|Continue|Resume)$/i)), 12000);
+      if (!valid()) {
+        if (ticket === restartTicket) {
+          restartTicket = null;
+          if (id === threadId() && usageSnapshot.turn?.ended) hintEffort("对话已停止，请检查后继续");
+        }
+        return;
+      }
+      restartTicket = null;
+      if (!resume || resume === true) return hintEffort("未找到继续按钮，请手动继续");
+      resume.click();
+      hintEffort("已点击继续 · 等待新请求");
+    }, 5000);
+  };
+  const applyEffort = async index => {
+    const level = effortLevels[index], id = threadId(), model = selectedModelId();
+    cancelRestart();
+    if (effortSwitching) {
+      queuedLevel = { level, id, model };
+      return;
+    }
+    if (!level || selectedEffort() === level) return positionTurnMeter();
+    const picker = nativePicker();
+    const target = activeOptions(picker).find(o => o.reasoningEffort === level);
+    if (!target || picker.powerSelectionDisabled || modelButton.disabled) {
+      hintEffort("当前档位不可用，请使用原生模型菜单");
+      return positionTurnMeter();
+    }
+    const same = () => !destroyed && threadId() === id && selectedModelId() === model;
+    const dialogSelector = '[role=dialog][aria-modal=true][data-state=open]';
+    if (document.querySelector(dialogSelector)) return positionTurnMeter();
+    effortSwitching = true;
+    try {
+      picker.onSelectPower(target);
+      const result = await waitFor(() => !same() || selectedEffort() === level || document.querySelector(dialogSelector), 1600);
+      if (!same()) return;
+      if (result?.nodeType === 1 && ["ultra","persistent"].includes(level)) {
+        const heading = result.querySelector("h2")?.textContent.trim() || "";
+        const expected = new RegExp("^是否启用 " + level + " 搭配完整访问权限[？?]$", "i");
+        if (expected.test(heading)) {
+          const close = [...result.querySelectorAll('button[type=button]')].find(b => b.textContent.trim() === "关闭对话框");
+          close?.click();
+          hintEffort("已取消权限变更，请在模型菜单中确认");
+          return;
+        }
+      }
+      if (selectedEffort() !== level) return hintEffort("档位未生效，请检查原生模型菜单");
+      if (!queuedLevel) scheduleRestart(id,model,level);
+    } catch (error) {
+      console.warn("[dream-skin] reasoning switch failed",error);
+      hintEffort("切换失败，请使用原生模型菜单");
+    } finally {
+      effortSwitching = false;
+      const next = queuedLevel;
+      queuedLevel = null;
+      if (next && same() && next.model === model && next.id === id) applyEffort(effortLevels.indexOf(next.level));
+      else if (!destroyed) positionTurnMeter();
+    }
+  };
+  const onEffortPointerDown = (event) => {
+    if (!effortLevels.length) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelRestart();
+    effortDrag = { pointerId:event.pointerId, start:effortActive, id:threadId(), model:selectedModelId() };
+    effortCapsule.setAttribute("data-dragging", "true");
+    try { effortCapsule.setPointerCapture?.(event.pointerId); } catch { /* Pointer already released. */ }
+  };
+  const onEffortPointerMove = (event) => {
+    if (!effortDrag || event.pointerId !== effortDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    previewEffortFromX(event.clientX);
+  };
+  const onEffortPointerUp = (event) => {
+    if (!effortDrag || event.pointerId !== effortDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = effortIndexFromX(event.clientX);
+    const { start, id, model } = effortDrag;
+    effortDrag = null;
+    effortCapsule.removeAttribute("data-dragging");
+    try { effortCapsule.releasePointerCapture?.(event.pointerId); } catch { /* Pointer already released. */ }
+    if (id !== threadId() || model !== selectedModelId()) return positionTurnMeter();
+    if (target !== start || selectedEffort() !== effortLevels[target]) {
+      setEffortHighlight(target);
+      applyEffort(target);
+    }
+  };
+  const onEffortPointerCancel = () => {
+    effortDrag = null;
+    effortCapsule?.removeAttribute("data-dragging");
+    positionTurnMeter();
+  };
+  const onEffortKeyDown = (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || !effortLevels.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? effortLevels.length - 1
+      : Math.max(0, Math.min(effortLevels.length - 1,
+        effortActive + (event.key === "ArrowRight" ? 1 : -1)));
+    if (next === effortActive) return;
+    setEffortHighlight(next);
+    applyEffort(next);
+  };
   const reconcileTurnMeter = () => {
     if (!shadow || !runtime.control || destroyed) return;
+    if (restartTicket && restartTicket.id !== threadId()) cancelRestart();
     const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
       .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    syncComposerActions(toolbar);
     const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
       .filter(el => el.getClientRects().length);
     const label = el => [el.textContent, el.getAttribute("aria-label"), el.getAttribute("data-testid"), el.title].join(" ");
     const access = buttons.find(el => /完全访问|完整访问|默认权限|权限|只读|自动审查|full access|permissions?|read.only|auto.review/i.test(label(el)));
     const next = access ? buttons.slice(buttons.indexOf(access) + 1) : [];
-    const model = next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
+    const model = next.find(el => el.hasAttribute("data-selected-reasoning-effort"))
+      || next.find(el => el.querySelector("[data-model-selection-label]"))
+      || next.find(el => /模型|model|gpt[- ]?|astra|terra|luna|\bsol\b|codex|o[134]\b/i.test(label(el)))
       || next.find(el => el.querySelector("[data-composer-dropdown-foreground]"));
     if (!access || !model) {
       if (turnMeter) turnMeter.hidden = true;
+      if (effortCapsule) effortCapsule.hidden = true;
       return;
     }
+    ensureEffortCapsule();
     if (!turnMeter) {
       turnMeter = document.createElement("span");
       turnMeter.className = "turn-meter";
@@ -982,13 +1293,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       window.addEventListener("scroll", positionTurnMeter, true);
       window.addEventListener("resize", positionTurnMeter);
     }
-    if (access !== accessButton || model !== modelButton) {
+    if (access !== accessButton || model !== modelButton || toolbar !== turnToolbar) {
       accessButton = access;
       modelButton = model;
+      turnToolbar = toolbar;
       turnResize.disconnect();
-      for (const el of [toolbar, access, model]) turnResize.observe(el);
+      for (const el of [toolbar, access, model]) if (el) turnResize.observe(el);
     }
     positionTurnMeter();
+  };
+  const scheduleTurnSync = () => {
+    if (destroyed) return;
+    turnSyncTimer = setTimeout(() => {
+      if (destroyed) return;
+      if (!document.hidden && !root.hasAttribute("data-dream-idle")) reconcileTurnMeter();
+      scheduleTurnSync();
+    }, 250);
   };
   let usageView = "week", allowanceButton, profileShell;
   // Compact/expanded motion inspired by mrkai77/DynamicNotchKit (MIT).
@@ -1017,7 +1337,14 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     catch { console.warn("[dream-skin] read completions kept in memory only"); }
     renderIslandBoard();
   };
-  const islandRow = id => document.querySelector('[data-app-action-sidebar-thread-id="local:' + CSS.escape(id) + '"]');
+  // A newly created thread can keep its temporary sidebar key after the server assigns a different ID.
+  const sidebarThreadId = row => {
+    const key = row.dataset.appActionSidebarThreadId;
+    if (key?.startsWith("local:client-new-thread:")) return row.dataset.sidebarArchiveThreadId;
+    return key?.replace(/^local:/, "");
+  };
+  const islandRow = id => document.querySelector('[data-app-action-sidebar-thread-id="local:' + CSS.escape(id) + '"]')
+    || document.querySelector('[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id^="local:client-new-thread:"][data-sidebar-archive-thread-id="' + CSS.escape(id) + '"]');
   const readAfterNavigation = async id => {
     if (!readableNotices.has(id) || waiting.has(id)) return;
     const clickedAt = Date.now();
@@ -1033,12 +1360,1352 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const row = event.target.closest?.("[data-app-action-sidebar-thread-row]");
     if (!row || event.target.closest("button,a,[role=button]")?.matches(":not([data-interactive-row-button])")) return;
-    const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
+    const id = sidebarThreadId(row);
     if (!id) return;
     if (row.dataset.sidebarIndicator === "input") return;
     void readAfterNavigation(id);
   };
-  const islandLabels = { done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
+  const islandLabels = { dot: "Dot 新消息", done: "任务完成", failed: "执行失败", input: "需要回答", approval: "等待审批" };
+  // Embedded in the control center. Only the desktop owns and replays the turn.
+const failedTurns = new Map();
+const retryLabel = (id, kind) => kind === "failed" && failedTurns.get(id)?.label;
+const cancelRetry = id => {
+  clearTimeout(failedTurns.get(id)?.timer);
+  failedTurns.delete(id);
+};
+const clearRetries = () => {
+  for (const id of failedTurns.keys()) cancelRetry(id);
+};
+
+const transientError = error => {
+  const info = error?.codexErrorInfo;
+  const code = typeof info === "string" ? info : Object.keys(info || {})[0];
+  const message = String(error?.message || "");
+  if (/usageLimit|unauthorized|policy|invalidRequest|contextWindow|sandbox|permission|credits|serverOverloaded/i.test(code) ||
+      /\b(400|401|402|403|404|422|429)\b|quota|rate limit|unsupported|permission|cancell?ed|额度|权限|取消/i.test(message)) return false;
+  return /^(internalServerError|httpConnectionFailed|responseStreamConnectionFailed|responseStreamDisconnected|responseTooManyFailedAttempts)$/i.test(code) ||
+    /\b(408|500|502|503|504|ECONNRESET|ETIMEDOUT)\b|timed? out|timeout|disconnected|connection (reset|closed|failed)|network error|temporarily unavailable|stream interrupted|网络错误|超时|连接中断/i.test(message);
+};
+
+const retryButton = (page,id,turn) => {
+  const composers = [...page.querySelectorAll("[data-codex-composer-root]")].filter(node =>
+    node.querySelector('.ProseMirror[contenteditable="true"]'));
+  const composer = composers[0];
+  if (page.querySelector("[data-composer-request-card],[data-request-input-other-row],[data-user-message-bubble] [contenteditable=true]") ||
+      composer?.querySelector(".ProseMirror")?.textContent.trim() ||
+      composer?.querySelector('button:is([aria-label="停止"],[aria-label="Stop"])')) return null;
+  const enabled = b => !b.disabled && b.ariaDisabled !== "true";
+  for (const button of page.querySelectorAll("button")) {
+    const label = (button.ariaLabel || button.textContent).trim();
+    if (!/^(重试|再试一次|重新尝试|Retry|Try again)$/i.test(label) || !enabled(button)) continue;
+    // File, command and history errors also have Retry buttons. Check the
+    // owning native error component, not just the button text.
+    let node = button[Object.keys(button).find(k => k.startsWith("__reactFiber$"))];
+    while (node) {
+      const props = node.memoizedProps;
+      if (props?.retryTurnId === turn && props.conversationId === id && props.item?.errorInfo !== undefined) {
+        return button;
+      }
+      node = node.return;
+    }
+  }
+  if (composers.length !== 1 || [...page.querySelectorAll('button:disabled')].some(b =>
+    /重试|Retry/i.test(b.ariaLabel || b.textContent))) return null;
+  return [...composer.querySelectorAll("button")].find(b => enabled(b) &&
+    /^(继续|Continue|Resume)$/i.test(b.ariaLabel));
+};
+
+const tryFailedTurn = (id, job) => {
+  if (destroyed || failedTurns.get(id) !== job) return;
+  const row = islandRow(id);
+  const indicator = row?.dataset.sidebarIndicator;
+  if (waiting.has(id) || indicator === "input" ||
+      usageSnapshot?.analytics?.childIds?.includes(id)) return cancelRetry(id);
+  const page = document.querySelector('[data-above-composer-conversation-id="' + id + '"]')
+    ?.closest("[data-app-shell-active-page]");
+  const button = indicator !== "working" && page && !document.querySelector('[aria-modal=true][data-state=open]') &&
+    retryButton(page,id,job.turn);
+  if (!button && Date.now() < job.expires) {
+    job.label = "等待重试入口";
+    job.timer = setTimeout(() => tryFailedTurn(id,job),2000);
+    return;
+  }
+  job.timer = null;
+  job.label = button ? "已请求重试" : "需要手动重试";
+  if (button) {
+    job.sent = true;
+    button.click();
+  }
+  renderIslandBoard();
+};
+
+const trackRetry = (id,method,params) => {
+  const job = failedTurns.get(id);
+  const turn = params.turn?.id || params.turnId;
+  if (method === "turn/started") {
+    if (job?.sent && !job.followup && Date.now() < job.expires) job.followup = turn;
+    else if (job && (!turn || job.followup !== turn)) cancelRetry(id);
+    return;
+  }
+  if (method === "thread/status/changed") {
+    if (params.status?.activeFlags?.some(flag => ["waitingOnApproval","waitingOnUserInput"].includes(flag))) cancelRetry(id);
+    return;
+  }
+  if (method === "turn/completed" && params.turn?.status !== "failed") return cancelRetry(id);
+  if (method === "error" && params.willRetry !== false) {
+    if (!job?.sent) cancelRetry(id);
+    return;
+  }
+  if (!turn || !["turn/completed","error"].includes(method) || waiting.has(id)) return;
+  if (params.turn?.error && !transientError(params.turn.error)) return cancelRetry(id);
+  if (job?.turn === turn || job?.followup === turn) {
+    if (job.followup === turn) job.label = "重试失败";
+    return;
+  }
+  if (!transientError(params.turn?.error || params.error)) return;
+  cancelRetry(id);
+  if (failedTurns.size >= 128) cancelRetry(failedTurns.keys().next().value);
+  const pending = { turn, expires:Date.now()+60000, label:"5 秒后重试" };
+  failedTurns.set(id,pending);
+  pending.timer = setTimeout(() => tryFailedTurn(id,pending),5000);
+};
+
+  // The sidebar context menu is portalled outside the row. Resolve the owner
+// from the menu itself so a right click never uses the currently focused chat.
+let branchObserver, branchBusy = false, branchNotice, branchTimer;
+const branchProps = (element, match) => {
+  if (!element) return;
+  let node = element[Object.keys(element).find(key => key.startsWith("__reactFiber$"))];
+  if (!node) return;
+  let owner = node;
+  while (owner.return) owner = owner.return;
+  if (owner.stateNode?.current !== owner) node = node.alternate;
+  for (; node; node = node.return) {
+    if (node.memoizedProps && match(node.memoizedProps)) return node.memoizedProps;
+  }
+};
+const branchStatus = message => {
+  if (destroyed) return;
+  if (!branchNotice) {
+    branchNotice = document.createElement("div");
+    branchNotice.setAttribute("role","status");
+    branchNotice.style.cssText = "position:fixed;top:48px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:16px;background:#eef8f4f5;color:#153a30;font:12px system-ui;box-shadow:0 3px 16px #153a3026;z-index:1700";
+    shadow.appendChild(branchNotice);
+  }
+  branchNotice.textContent = message;
+  branchNotice.hidden = false;
+  clearTimeout(branchTimer);
+  branchTimer = setTimeout(() => { branchNotice.hidden = true; },4000);
+};
+const branchPage = () => document.querySelector('[data-app-shell-active-page="true"]');
+const branchSelection = placement => {
+  const root = branchPage()?.querySelector('[data-codex-composer-root][data-composer-placement="' + placement + '"]');
+  const button = root?.querySelector("[data-selected-reasoning-effort]");
+  if (!button?.offsetWidth) return;
+  const picker = branchProps(button,p => typeof p.onSelectModel === "function" && Array.isArray(p.models));
+  const model = button.querySelector("[data-model-selection-label]")?.dataset.modelSelectionLabel;
+  const effort = button.dataset.selectedReasoningEffort;
+  if (picker && model && effort) return { picker,model,effort,root };
+};
+const handoffAction = (root, pattern) => [...root.querySelectorAll("button")].find(button =>
+  button.offsetWidth && pattern.test(button.getAttribute("aria-label") || ""));
+const handoffStop = root => handoffAction(root,/^(停止|停止生成|Stop|Stop generating)$/i);
+const handoffCurrent = () => branchPage()?.querySelector("[data-above-composer-conversation-id]")?.dataset.aboveComposerConversationId;
+const handoffText = value => value.replace(/\s+/g," ").trim();
+const handoffReady = button => button && !button.disabled && button.ariaDisabled !== "true";
+const emptyHandoffDraft = (root,editor) => editor && !editor.textContent.trim() &&
+  !editor.querySelector('img,[contenteditable=false]') &&
+  !root.querySelector('[data-attachment-id],[data-composer-attachment],[data-file-attachment]');
+
+const sendLinkedTask = async (id,home,matches,archiveSource) => {
+  const editor = home.root.querySelector('.ProseMirror[contenteditable="true"]');
+  if (!emptyHandoffDraft(home.root,editor)) return branchStatus("新聊天有草稿或附件，未发送，原对话已保留");
+  const link = "codex://threads/" + id;
+  const message = link + "\n继续任务";
+  const unchanged = () => !destroyed && matches() && editor.isConnected &&
+    !document.querySelector('[aria-modal=true][data-state=open]') &&
+    !home.root.querySelector('[data-attachment-id],[data-composer-attachment],[data-file-attachment]');
+  editor.focus();
+  if (!unchanged() || document.activeElement !== editor || !document.execCommand("insertText",false,message)) {
+    return branchStatus("无法填入交接消息，原对话已保留");
+  }
+  const send = await waitFor(() => {
+    const button = handoffAction(home.root,/^(发送|发送消息|Send|Send message)$/i);
+    return handoffReady(button) && button;
+  },3000);
+  if (!send || !unchanged() || handoffText(editor.innerText) !== handoffText(message)) {
+    return branchStatus("未能确认待发送内容或档位，原对话已保留");
+  }
+  const existing = new Set([...document.querySelectorAll("[data-app-action-sidebar-thread-id]")]
+    .map(sidebarThreadId));
+  const accepted = new Set();
+  const observe = event => {
+    if (event.source !== window || event.origin !== window.location.origin || !event.isTrusted) return;
+    const { type,method,params } = event.data || {};
+    if (type !== "mcp-notification" || !["item/started","item/completed"].includes(method) ||
+        params?.item?.type !== "userMessage" || !Array.isArray(params.item.content)) return;
+    const text = params.item.content.map(part => part.text || "").join(" ");
+    if (handoffText(text) === handoffText(message)) accepted.add(params.threadId);
+  };
+  window.addEventListener("message",observe);
+  try {
+    send.click();
+    const confirmed = await waitFor(() => {
+      if (destroyed) return false;
+      const next = handoffCurrent();
+      if (!next || next === id || existing.has(next)) return false;
+      if (accepted.has(next)) return next;
+      const page = branchPage();
+      const bubble = [...page.querySelectorAll("[data-user-message-bubble]")].at(-1);
+      const body = bubble?.textContent || "";
+      const linked = body.includes(link) || [...(bubble?.querySelectorAll("a") || [])].some(a => a.href === link);
+      return linked && body.includes("继续任务") && (islandRow(next)?.dataset.sidebarIndicator === "working" ||
+        handoffStop(page)) && next;
+    },15000);
+    if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
+    if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
+    const source = islandRow(id);
+    const context = branchProps(source?.querySelector("[data-interactive-row-button]"),p => typeof p.getItems === "function");
+    const archive = (await context?.getItems())?.find(item => item.id === "archive-thread");
+    if (destroyed || !source || !archive?.onSelect || archive.enabled === false ||
+        source !== islandRow(id) || ["working","input"].includes(source.dataset.sidebarIndicator)) {
+      return branchStatus("已发送交接消息，原对话状态有变化，未归档");
+    }
+    await archive.onSelect();
+    const removed = await waitFor(() => !islandRow(id),4000);
+    branchStatus(removed ? "新对话已接收任务，原对话已归档" : "交接消息已发送，请检查原对话的归档状态");
+  } finally {
+    window.removeEventListener("message",observe);
+  }
+};
+
+const startLinkedChat = async (id, menuProps, archiveSource) => {
+  if (branchBusy) return;
+  branchBusy = true;
+  try {
+    const source = islandRow(id);
+    const findLauncher = () => {
+      const project = islandRow(id)?.closest("[data-sidebar-project-container-id]");
+      if (project) return [...project.querySelectorAll("button")].find(button =>
+        !button.closest("[data-app-action-sidebar-thread-row]") && /新聊天|新对话|new chat/i.test(button.ariaLabel));
+      return [...document.querySelectorAll('[data-ds-part="sidebar"] button')]
+        .find(button => /^(新聊天|新对话|New chat)$/i.test(button.textContent.trim()));
+    };
+    if (!source || !handoffReady(findLauncher()) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
+      return branchStatus("没有找到对应项目的新聊天入口");
+    }
+    const items = await menuProps.getItems();
+    const copy = items.find(item => item.id === "copy-actions")?.submenu?.find(item => item.id === "copy-deeplink");
+    if (archiveSource) {
+      const archive = items.find(item => item.id === "archive-thread");
+      if (!archive?.onSelect || archive.enabled === false) return branchStatus("原对话不支持归档，未开始交接");
+    }
+    if (!copy?.onSelect || copy.enabled === false || destroyed) return branchStatus("无法复制该对话的深度链接");
+    menuProps.onOpenChange(false);
+    await copy.onSelect();
+    if (handoffCurrent() !== id) source.querySelector("[data-interactive-row-button]")?.click();
+    const original = await waitFor(() => handoffCurrent() === id && branchSelection("thread"),4000);
+    if (destroyed || !original || handoffCurrent() !== id) return branchStatus("未能读取原对话的模型和推理档位");
+    if (restartTicket?.id === id) cancelRestart();
+    cancelRetry(id);
+    const running = () => ["working","input"].includes(islandRow(id)?.dataset.sidebarIndicator);
+    if (running() || handoffStop(original.root)) {
+      const stop = await waitFor(() => handoffStop(original.root),2000);
+      if (destroyed || handoffCurrent() !== id || !handoffReady(stop) || !stop.isConnected) {
+        return branchStatus("无法安全停止原对话，未创建新对话");
+      }
+      stop.click();
+      const stopped = await waitFor(() => !running() && !handoffStop(original.root),10000);
+      if (!stopped || destroyed || handoffCurrent() !== id) return branchStatus("未确认原对话已停止，交接已取消");
+    }
+    const newChat = findLauncher();
+    if (!newChat?.isConnected || newChat.disabled) return branchStatus("项目入口已变化，请重新选择");
+    newChat.click();
+    const home = await waitFor(() => branchSelection("home"),4000);
+    if (destroyed || !home) return branchStatus("未能打开新聊天");
+    const normalize = value => value?.replace(/^codex\//,"");
+    const option = home.picker.models.find(m => m.model === original.model) ||
+      home.picker.models.find(m => normalize(m.model) === normalize(original.model));
+    if (!option || !option.supportedReasoningEfforts?.some(e => e.reasoningEffort === original.effort)) {
+      return branchStatus("当前项目不支持原模型或档位，请手动选择");
+    }
+    const matches = () => {
+      const now = branchSelection("home");
+      return now?.root === home.root && normalize(now.model) === normalize(original.model) && now.effort === original.effort;
+    };
+    if (!matches()) home.picker.onSelectModel(option.model,original.effort);
+    if (!await waitFor(matches,2200)) return branchStatus("链接已复制，模型或档位未生效，请检查原生选择器");
+    await sendLinkedTask(id,home,matches,archiveSource);
+  } catch (error) {
+    console.warn("[dream-skin] new chat action failed",error);
+    branchStatus(archiveSource ? "交接未完成，请检查新对话发送状态和原对话归档状态" : "原对话已保留，请检查新聊天发送状态");
+  } finally {
+    branchBusy = false;
+  }
+};
+const linkedChatItem = (first,owner,context,archiveSource) => {
+  const item = document.createElement("div");
+  item.className = first.className;
+  item.setAttribute("role","menuitem");
+  item.setAttribute("data-linked-chat",archiveSource ? "archive" : "keep");
+  item.tabIndex = 0;
+  item.title = "停止原对话，沿用原模型和档位发送深度链接与“继续任务”，" +
+    (archiveSource ? "确认后归档原对话" : "保留原对话，不归档");
+  item.style.cssText = "cursor:pointer;justify-content:flex-start;gap:6px";
+  item.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 12.5v-9h10v6H6zM8 5v3M6.5 6.5h3"/></svg>';
+  item.append(archiveSource ? "创建新对话（归档原对话）" : "创建新聊天（保留原对话）");
+  const activate = () => startLinkedChat(owner.conversationId,context,archiveSource);
+  item.addEventListener("pointerenter",() => item.setAttribute("data-highlighted",""));
+  item.addEventListener("pointerleave",() => item.removeAttribute("data-highlighted"));
+  item.addEventListener("click",event => {
+    event.stopPropagation();
+    if (!event.isTrusted) return;
+    void activate();
+  });
+  item.addEventListener("keydown",event => {
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      (event.key === "ArrowUp" ? item.previousElementSibling : item.nextElementSibling || first).focus();
+      return;
+    }
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isTrusted) void activate();
+  });
+  return item;
+};
+const extendBranchMenu = menu => {
+  const trigger = document.getElementById(menu.getAttribute("aria-labelledby"));
+  if (!trigger || !/^(创建聊天分支|Branch chat|Fork chat)$/i.test(trigger.textContent.trim()) ||
+      menu.querySelector("[data-linked-chat]")) return;
+  const owner = branchProps(menu,p => p.conversationId && p.hostId && p.sidebarThreadKey);
+  const context = branchProps(menu,p => typeof p.getItems === "function" && typeof p.onOpenChange === "function");
+  const first = menu.querySelector('[role="menuitem"]');
+  if (!context || !first || owner?.hostId !== "local" || !islandRow(owner.conversationId)) return;
+  const item = linkedChatItem(first,owner,context,true);
+  first.after(item,linkedChatItem(first,owner,context,false));
+  first.addEventListener("keydown",event => {
+    if (event.key !== "ArrowDown" || !item.isConnected) return;
+    event.preventDefault();
+    event.stopPropagation();
+    item.focus();
+  });
+};
+const installNewChat = () => {
+  branchObserver = new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes || []) {
+      if (node.nodeType !== 1) continue;
+      const selector = '[role="menu"][aria-labelledby]';
+      if (node.matches(selector)) extendBranchMenu(node);
+      else node.querySelectorAll(selector).forEach(extendBranchMenu);
+    }
+  });
+  branchObserver.observe(document.body,{childList:true});
+};
+const removeNewChat = () => {
+  branchObserver?.disconnect();
+  clearTimeout(branchTimer);
+  for (const item of document.querySelectorAll("[data-linked-chat]")) item.remove();
+};
+
+  // Keep the controls with the native composer as it moves and expands.
+let composerActions;
+const removeComposerActions = () => {
+  if (!composerActions) return;
+  composerActions.editor.removeAttribute("data-dream-mode-space");
+  composerActions.host.remove();
+  composerActions = null;
+};
+const composerActionState = anchor => {
+  const modes = branchProps(anchor,p => p.commands?.modes)?.commands.modes;
+  const view = branchProps(anchor,p => p.viewProps && "hasGoal" in p);
+  if (!modes || !view) return;
+  // The goal chip can be present before isGoalMode changes. Match its
+  // native remove handler, never the saved thread goal's clear button.
+  const chip = view.hasGoal && typeof view.onClearGoal === "function" &&
+    [...anchor.closest("[data-composer-body]").querySelectorAll("button")].find(button =>
+      branchProps(button,p => p.onClick === view.onClearGoal));
+  return { modes, view, chip, plan:modes.modeControls };
+};
+const createComposerActions = (body,editor) => {
+  const host = document.createElement("div");
+  host.setAttribute("data-dream-composer-actions","");
+  const ui = host.attachShadow({mode:"open"});
+  ui.innerHTML = `<style>
+    :host { position:absolute; right:10px; z-index:3; display:flex; gap:3px; -webkit-app-region:no-drag; }
+    button { display:grid; place-items:center; width:28px; height:28px; padding:0;
+      border:0; border-radius:50%; background:transparent; color:inherit; cursor:pointer; }
+    button:hover { background:color-mix(in srgb,currentColor 10%,transparent); }
+    button:focus-visible { outline:2px solid currentColor; outline-offset:1px; }
+    button[aria-pressed=true] { color:var(--nahida-start,#087961); background:color-mix(in srgb,currentColor 12%,transparent); }
+    button:disabled { opacity:.4; cursor:default; }
+    svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  </style>
+  <button type="button" aria-label="目标"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>
+  </svg></button>
+  <button type="button" aria-label="计划"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <path d="m3 5 1.7 1.7L8 3.5M11 5h10M3 12l1.7 1.7L8 10.5M11 12h10M3 19l1.7 1.7L8 17.5M11 19h10"/>
+  </svg></button>`;
+  const [goal,plan] = ui.querySelectorAll("button");
+  host.addEventListener("mousedown",event => event.preventDefault());
+  ui.addEventListener("click",event => {
+    event.stopPropagation();
+    if (composerActions?.host !== host || !editor.offsetWidth) return;
+    const state = composerActionState(composerActions.anchor);
+    if (!state || state.view.isInteractionBlocked) return;
+    if (goal.contains(event.target)) {
+      if (state.chip) state.chip.click();
+      else if (state.view.viewProps.isGoalMode) state.view.onClearGoal(event);
+      else state.modes.onOpenGoalEditor();
+    } else if (plan.contains(event.target)) {
+      state.plan.setSelectedMode(state.plan.isPlanMode ? "default" : "plan");
+    }
+  });
+  editor.setAttribute("data-dream-mode-space","");
+  body.appendChild(host);
+  return {host,editor,goal,plan};
+};
+const syncComposerActions = toolbar => {
+  const body = toolbar?.closest?.("[data-composer-body]");
+  const editor = body?.querySelector('.ProseMirror[contenteditable="true"]');
+  const anchor = toolbar?.querySelector?.("[data-selected-reasoning-effort]") || toolbar?.querySelector?.("button");
+  const state = editor?.offsetWidth && composerActionState(anchor);
+  if (!state || state.modes.isAeonThread || body.closest('[data-app-shell-active-page="false"]')) {
+    removeComposerActions();
+    return;
+  }
+  if (composerActions?.editor !== editor || !composerActions.host.isConnected) {
+    removeComposerActions();
+    composerActions = createComposerActions(body,editor);
+  }
+  composerActions.anchor = anchor;
+  const {host,goal,plan} = composerActions;
+  const top = Math.max(2,editor.parentElement.getBoundingClientRect().top - body.getBoundingClientRect().top);
+  if (host.style.top !== top + "px") host.style.top = top + "px";
+  const editing = !!state.chip || state.view.viewProps.isGoalMode;
+  const update = (button,active,disabled,title) => {
+    if (button.ariaPressed !== String(active)) button.ariaPressed = String(active);
+    if (button.disabled !== disabled) button.disabled = disabled;
+    if (button.title !== title) button.title = title;
+  };
+  const blocked = !!state.view.isInteractionBlocked;
+  const goalAction = editing ? state.view.onClearGoal : state.modes.onOpenGoalEditor;
+  update(goal,!!editing,blocked || typeof goalAction !== "function",
+    editing ? "取消目标编辑" : state.view.hasGoal ? "编辑目标" : "设定目标");
+  update(plan,!!state.plan?.isPlanMode,blocked || !state.plan?.hasPlanMode || !!state.plan.isLoading,
+    state.plan?.isPlanMode ? "退出计划模式" : "计划模式");
+};
+
+  // Only answer a single native multiple-choice question. Chat text, approval
+// dialogs and the model's default option are not sources of consent.
+const authorizationChoice = (title, options) => {
+  const clean = value => value.normalize("NFKC").trim().replace(/\s+/g, " ");
+  const question = clean(title);
+  if (!/(?:是否|能否|可否|可以|请|需要|请求|愿意|要不要|要)(?:你|您)?(?:同意|给予)?(?:授权|允许)|(?:^|[,。?!\s])(?:允许|授权).{0,100}(?:吗|么|\?)$|(?:能否|是否|可以|请)批准|\b(?:do you (?:allow|authorize|approve)|may i|please (?:allow|authorize|approve))\b/i.test(question)) return -1;
+  if (/不允许|不授权|拒绝授权|取消授权|撤销|禁止|不要|无需|如何|为什么|哪[个种些]|什么|永久|始终|删除|清空|覆盖|付款|转账|购买|密码|密钥|令牌|凭据|外发|发送给|上传|发布|强制|绕过|关闭安全|delete|payment|password|secret|token|upload|publish/i.test(question)) return -1;
+  const once = [], allow = [];
+  for (const [index, raw] of options.entries()) {
+    const label = clean(raw).replace(/\s*\((?:推荐|recommended)\)$/i, "");
+    if (/始终|永久|以后|今后|不再|每次|全部|本次会话|本会话|本对话|所有|always|session|forever|remember/i.test(label)) continue;
+    if (/^(?:(?:仅|只)?(?:允许|授权|批准|同意)(?:仅限|仅|只)?(?:这一次|本次|此次|这次|一次)|(?:仅|只)?(?:本次|此次|这一次|这次)(?:允许|授权|批准|同意)|(?:allow|approve) (?:just )?(?:once|this time))$/i.test(label)) once.push(index);
+    else if (/^(?:允许|授权|批准|同意|确认授权|同意授权|允许执行|允许继续|同意执行|allow|authorize|approve|yes, allow)$/i.test(label)) allow.push(index);
+  }
+  const choices = once.length ? once : allow;
+  return choices.length === 1 ? choices[0] : -1;
+};
+const authKey = "dream-skin.authorization-reply.v1";
+const authSelector = "[data-composer-request-card]";
+const handledQuestions = new Set();
+let authObserver, authTimer, authEnabled = false;
+const readAuthorization = card => {
+  if (!authEnabled || destroyed || !card.isConnected || !card.getClientRects().length ||
+      !card.closest('[data-app-shell-active-page="true"]') || card.closest('[inert],[aria-busy="true"]')) return;
+  const owner = branchProps(card, p => p.activeQuestion?.id && p.activeQuestion.title && p.pagination);
+  const question = owner?.activeQuestion;
+  if (!question || owner.pagination.count !== 1 || owner.isSubmitting || owner.hasSubmitted ||
+      typeof question.title !== "string" || !Array.isArray(question.options) ||
+      !question.options.every(v => typeof v === "string")) return;
+  const index = authorizationChoice(question.title, question.options);
+  if (index < 0) return;
+  const buttons = [...card.querySelectorAll('button[role="radio"]')];
+  if (buttons.length !== question.options.length ||
+      buttons.some((b,i) => b.getAttribute("aria-label") !== question.options[i])) return;
+  const button = buttons[index];
+  const submit = card.querySelector("button[data-request-input-submit]");
+  if (!submit || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+  return { id:question.id, button, submit, buttons, draft:owner.draft, label:question.options[index] };
+};
+const checkAuthorization = () => {
+  const cards = [...document.querySelectorAll(authSelector)].filter(c => c.getClientRects().length);
+  if (cards.length !== 1) return;
+  const card = cards[0], target = readAuthorization(card);
+  if (!target || target.draft || handledQuestions.has(target.id) || target.buttons.some(b => b.ariaChecked === "true")) return;
+  handledQuestions.add(target.id);
+  if (handledQuestions.size > 128) handledQuestions.delete(handledQuestions.values().next().value);
+  target.button.click();
+  requestAnimationFrame(() => {
+    const next = readAuthorization(card);
+    if (!next || next.id !== target.id || next.label !== target.label || (next.draft && next.draft !== next.label) ||
+        next.button.ariaChecked !== "true" || next.submit.disabled || next.submit.ariaDisabled === "true") return;
+    next.submit.click();
+    branchStatus("已自动回复 · " + next.button.getAttribute("aria-label"));
+  });
+};
+const removeAuthorizationReply = () => {
+  authEnabled = false;
+  clearTimeout(authTimer);
+  authObserver?.disconnect();
+};
+const installAuthorizationReply = () => {
+  const toggle = islandBoard.querySelector("[data-auto-authorize]");
+  toggle.title = "对当前可见的单选授权问题自动选择并发送，优先仅允许一次，不选长期授权";
+  const apply = enabled => {
+    removeAuthorizationReply();
+    authEnabled = enabled;
+    toggle.setAttribute("aria-pressed", String(enabled));
+    toggle.textContent = enabled ? "自动授权开" : "自动授权关";
+    if (!enabled) return;
+    const schedule = () => {
+      clearTimeout(authTimer);
+      authTimer = setTimeout(checkAuthorization, 350);
+    };
+    authObserver = new MutationObserver(records => {
+      if (records.some(r => r.target.closest?.(authSelector) ||
+        [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(authSelector) || n.querySelector(authSelector))) ||
+        (r.type === "attributes" && r.target.matches('[data-app-shell-active-page="true"]')))) schedule();
+    });
+    authObserver.observe(document.body, {subtree:true, childList:true, attributes:true,
+      attributeFilter:["data-app-shell-active-page","aria-busy","inert"]});
+    schedule();
+  };
+  toggle.addEventListener("click", () => {
+    localStorage.setItem(authKey, authEnabled ? "0" : "1");
+    apply(!authEnabled);
+  });
+  apply(localStorage.getItem(authKey) === "1");
+};
+
+  // Renderer-side Quota Isolation module. This source is inserted into the
+// control-center payload by tools/sync-runtime-assets.mjs.
+const quotaIsolationDefaultSettings = Object.freeze({
+  enabled: true,
+  hideBlockingDialogs: true,
+  hidePurchaseBanners: true,
+  repairThirdPartyLock: true,
+  preserveNonReasoning: true,
+});
+const quotaQuotaTextPattern = /(?:你的使用额度已用完|使用额度已用完|额度已用尽|额度已用完|usage limit(?: reached)?|rate limit (?:reached|exceeded)|limit reached|立即升级或添加额度|添加额度|购买额度|升级或添加额度|add credits?|buy (?:more )?credits?|reset your usage|usage limit reached)/i;
+const quotaNonQuotaTextPattern = /(?:登录|login|sign in|password|密码|授权登录|同意并继续|删除主题|安装更新|restart|更新已准备)/i;
+const quotaState = {
+  config: null,
+  settings: { ...quotaIsolationDefaultSettings },
+  lastStatus: null,
+  statusWrittenAt: 0,
+  observer: null,
+  observerTimer: null,
+  timer: null,
+  startedAt: Date.now(),
+  thirdPartySince: 0,
+  warned: new Set(),
+  lastProvider: { kind: "unknown", model: null, owner: null, detail: "等待供应商状态" },
+  lastGuard: { status: "waiting", detail: "等待模块状态" },
+  lastMode: "none",
+  lastSelectedModel: null,
+  lastError: null,
+};
+
+const quotaNormalizeSettings = (value) => {
+  const source = value && typeof value === "object" ? value : {};
+  const pick = (key, fallback) => typeof source[key] === "boolean" ? source[key] : fallback;
+  return {
+    enabled: pick("enabled", quotaIsolationDefaultSettings.enabled),
+    hideBlockingDialogs: pick("hideBlockingDialogs", quotaIsolationDefaultSettings.hideBlockingDialogs),
+    hidePurchaseBanners: pick("hidePurchaseBanners", quotaIsolationDefaultSettings.hidePurchaseBanners),
+    repairThirdPartyLock: pick("repairThirdPartyLock", quotaIsolationDefaultSettings.repairThirdPartyLock),
+    preserveNonReasoning: pick("preserveNonReasoning", quotaIsolationDefaultSettings.preserveNonReasoning),
+  };
+};
+
+// Resolves the active model from the official composer model selector and
+// maps it through the Node-side gateway catalog. Unknown models fail closed.
+const QuotaProviderResolver = {
+  selectedModel() {
+    const button = document.querySelector("[data-selected-reasoning-effort]");
+    const label = button?.querySelector?.("[data-model-selection-label]")
+      ?.getAttribute?.("data-model-selection-label");
+    if (typeof label === "string" && label.trim()) return label.trim();
+    const fallback = document.querySelector("[data-model-selection-label]")
+      ?.getAttribute?.("data-model-selection-label");
+    return typeof fallback === "string" && fallback.trim() ? fallback.trim() : null;
+  },
+  resolve(config) {
+    if (!config) return { kind: "unknown", model: null, owner: null, detail: "未取得供应商状态" };
+    if (!config.enabled || !quotaState.settings.enabled) {
+      return { kind: "disabled", model: this.selectedModel(), owner: null, detail: "模块已关闭" };
+    }
+    const model = this.selectedModel();
+    if (!model) return { kind: "unknown", model: null, owner: null, detail: "等待模型选择器" };
+    const models = config.provider?.models && typeof config.provider.models === "object"
+      ? config.provider.models : {};
+    const entry = Object.prototype.hasOwnProperty.call(models, model) ? models[model] : null;
+    if (entry && (entry.kind === "official" || entry.kind === "third-party")) {
+      return {
+        kind: entry.kind,
+        model,
+        owner: entry.owner || null,
+        detail: entry.owner ? `${entry.kind === "official" ? "官方" : "第三方"} · ${entry.owner}` : entry.kind,
+      };
+    }
+    const configDetail = config.provider?.model === model ? config.provider?.detail : null;
+    return {
+      kind: "unknown",
+      model,
+      owner: entry?.owner || null,
+      detail: configDetail || "无法确认当前模型的供应商",
+    };
+  },
+};
+
+const QuotaCompatibilityAdapter = {
+  queryClient: null,
+  unsubscribe: null,
+  records: new WeakMap(),
+  applying: false,
+  locateAttempts: 0,
+
+  rememberWarning(key, message) {
+    if (quotaState.warned.has(key)) return;
+    quotaState.warned.add(key);
+    console.warn(`[dream-skin] quota isolation: ${message}`);
+  },
+
+  findQueryClient() {
+    if (this.queryClient && typeof this.queryClient.getQueryCache === "function") return this.queryClient;
+    const rootFiber = globalThis.__codexRoot?._internalRoot?.current;
+    if (!rootFiber) return null;
+    const seen = new Set();
+    const stack = [rootFiber];
+    let visited = 0;
+    const inspect = (value) => {
+      if (!value || typeof value !== "object") return null;
+      if (typeof value.getQueryCache === "function") return value;
+      if (value.queryClient && typeof value.queryClient.getQueryCache === "function") return value.queryClient;
+      if (value.client && typeof value.client.getQueryCache === "function") return value.client;
+      if (value.value && typeof value.value === "object" &&
+          (typeof value.value.getQueryCache === "function" ||
+            typeof value.value.queryClient?.getQueryCache === "function")) {
+        return typeof value.value.getQueryCache === "function" ? value.value : value.value.queryClient;
+      }
+      return null;
+    };
+    while (stack.length && visited < 60000) {
+      const fiber = stack.pop();
+      if (!fiber || typeof fiber !== "object" || seen.has(fiber)) continue;
+      seen.add(fiber);
+      visited += 1;
+      for (const field of ["memoizedProps", "pendingProps", "stateNode", "memoizedState"]) {
+        let value = fiber[field];
+        if (!value || typeof value !== "object") continue;
+        const direct = inspect(value);
+        if (direct) return direct;
+        if (field === "memoizedState") {
+          // Hook chains are linked lists; QueryClient can live on any hook.
+          let hook = value;
+          for (let i = 0; hook && typeof hook === "object" && i < 64; i++) {
+            const found = inspect(hook.memoizedState);
+            if (found) return found;
+            hook = hook.next;
+          }
+        }
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    return null;
+  },
+
+  queryCache() {
+    return this.queryClient && typeof this.queryClient.getQueryCache === "function"
+      ? this.queryClient.getQueryCache() : null;
+  },
+
+  rawQuotaQueries(queryClient) {
+    if (!queryClient) return [];
+    let all = [];
+    try { all = queryClient.getQueryCache().getAll(); } catch { return []; }
+    return all.filter((query) => Array.isArray(query.queryKey) &&
+      query.queryKey[0] === "rate-limit-status" &&
+      query.queryKey[1] !== "image-generation" &&
+      query.state?.data && typeof query.state.data === "object" &&
+      query.state.data.rate_limit && typeof query.state.data.rate_limit === "object");
+  },
+
+  ensureSubscribed() {
+    if (!this.queryClient) return false;
+    const cache = this.queryCache();
+    if (!cache) return false;
+    if (this.unsubscribe && this.unsubscribe.cache === cache) return true;
+    if (typeof this.unsubscribe?.fn === "function") { try { this.unsubscribe.fn(); } catch {} }
+    const schedule = () => {
+      if (quotaState.observerTimer) return;
+      quotaState.observerTimer = setTimeout(() => {
+        quotaState.observerTimer = null;
+        if (quotaState.config) quotaIsolationReconcile();
+      }, 40);
+    };
+    const fn = cache.subscribe((event) => {
+      if (this.applying || !event || event.type !== "updated") return;
+      const query = event.query;
+      if (!query || !Array.isArray(query.queryKey) || query.queryKey[0] !== "rate-limit-status") return;
+      schedule();
+    });
+    this.unsubscribe = { cache, fn };
+    return true;
+  },
+
+  rawData() {
+    const query = this.rawQuotaQueries(this.queryClient)[0] || null;
+    if (!query) return null;
+    const record = this.records.get(query);
+    if (record) return record.raw;
+    return query.state?.data || null;
+  },
+
+  projectQuery(query, mode) {
+    const record = this.records.get(query);
+    if (!record || !record.raw || typeof record.raw !== "object") return;
+    let projected;
+    try {
+      projected = structuredClone(record.raw);
+    } catch {
+      projected = JSON.parse(JSON.stringify(record.raw));
+    }
+    if (mode === "full" || mode === "full-keep") {
+      if (projected.rate_limit && typeof projected.rate_limit === "object") {
+        projected.rate_limit.allowed = true;
+        projected.rate_limit.limit_reached = false;
+      }
+      if (Array.isArray(projected.additional_rate_limits)) {
+        for (const entry of projected.additional_rate_limits) {
+          if (entry?.rate_limit && typeof entry.rate_limit === "object") {
+            entry.rate_limit.allowed = true;
+            entry.rate_limit.limit_reached = false;
+          }
+        }
+      }
+      if (projected.spend_control && typeof projected.spend_control === "object") {
+        projected.spend_control.reached = false;
+      }
+    }
+    if (mode !== "full-keep") {
+      projected.rate_limit_upsell = null;
+      projected.rate_limit_reached_type = null;
+    }
+    const serialized = JSON.stringify(projected);
+    if (record.projected && record.projectedJson === serialized) return;
+    this.applying = true;
+    try {
+      query.setData(projected, { manual: true });
+    } finally {
+      this.applying = false;
+    }
+    record.projected = true;
+    record.projectedJson = serialized;
+    record.projectedUpdateCount = query.state?.dataUpdateCount ?? 0;
+    record.lastSeenUpdateCount = record.projectedUpdateCount;
+  },
+
+  restoreQuery(query) {
+    const record = this.records.get(query);
+    if (!record) return;
+    if (!record.projected) {
+      record.lastSeenUpdateCount = query.state?.dataUpdateCount ?? 0;
+      return;
+    }
+    this.applying = true;
+    try {
+      query.setData(record.raw, { manual: true });
+    } catch (error) {
+      this.rememberWarning("restore", `restore failed: ${error?.message || error}`);
+    } finally {
+      this.applying = false;
+    }
+    record.projected = false;
+    record.projectedJson = "";
+    record.lastSeenUpdateCount = query.state?.dataUpdateCount ?? 0;
+  },
+
+  prepare() {
+    if (!this.queryClient) {
+      this.queryClient = this.findQueryClient();
+      if (this.queryClient) {
+        this.locateAttempts = 0;
+        this.ensureSubscribed();
+      }
+    }
+    if (!this.queryClient) return { available: false, queries: 0 };
+    this.ensureSubscribed();
+    const queries = this.rawQuotaQueries(this.queryClient);
+    for (const query of queries) {
+      const current = query.state?.data;
+      if (!current || typeof current !== "object") continue;
+      const updateCount = query.state?.dataUpdateCount ?? 0;
+      let record = this.records.get(query);
+      if (!record) {
+        record = {
+          raw: current,
+          projected: false,
+          projectedJson: "",
+          lastSeenUpdateCount: updateCount,
+          projectedUpdateCount: -1,
+        };
+        this.records.set(query, record);
+        continue;
+      }
+      if (record.projected) {
+        if (updateCount !== record.projectedUpdateCount) {
+          record.raw = current;
+          record.projected = false;
+          record.projectedJson = "";
+        }
+      } else if (updateCount !== record.lastSeenUpdateCount) {
+        record.raw = current;
+      }
+      record.lastSeenUpdateCount = updateCount;
+    }
+    return { available: true, queries: queries.length };
+  },
+
+  sync(mode) {
+    const state = this.prepare();
+    if (!state.available) return state;
+    const queries = this.rawQuotaQueries(this.queryClient);
+    for (const query of queries) {
+      if (mode === "none") this.restoreQuery(query);
+      else this.projectQuery(query, mode);
+    }
+    return state;
+  },
+
+  restoreAll() {
+    if (this.queryClient) {
+      for (const query of this.rawQuotaQueries(this.queryClient)) this.restoreQuery(query);
+    }
+    this.records = new WeakMap();
+    if (typeof this.unsubscribe?.fn === "function") {
+      try { this.unsubscribe.fn(); } catch {}
+    }
+    this.unsubscribe = null;
+    this.queryClient = null;
+  },
+};
+
+const QuotaUIController = {
+  suppressed: new Map(),
+  locks: new Map(),
+  mutateDepth: 0,
+
+  isQuotaText(element) {
+    const text = String(element?.innerText || element?.textContent || "").replace(/\s+/g, " ").trim();
+    if (!text || text.length > 6000) return false;
+    if (quotaNonQuotaTextPattern.test(text) && !quotaQuotaTextPattern.test(text)) return false;
+    if (quotaQuotaTextPattern.test(text)) return true;
+    return Boolean(element?.querySelector?.('[data-testid="premium-usage-gauge"]'));
+  },
+
+  bannerCandidates() {
+    const found = new Set();
+    for (const gauge of document.querySelectorAll('[data-testid="premium-usage-gauge"]')) {
+      const banner = gauge.closest('aside[role="status"], [role="status"], [data-testid*="banner"]') || gauge.parentElement;
+      if (banner && !banner.closest("#dream-skin-control-host")) found.add(banner);
+    }
+    for (const aside of document.querySelectorAll('aside[role="status"], [role="status"][data-testid*="banner"]')) {
+      if (aside.closest("#dream-skin-control-host")) continue;
+      if (this.isQuotaText(aside)) found.add(aside);
+    }
+    for (const node of document.querySelectorAll('[data-testid*="rate-limit-banner"], [data-testid*="usage-limit-banner"], [data-testid="usage-limit-banner"]')) {
+      if (this.isQuotaText(node)) found.add(node);
+    }
+    return [...found].filter((node) => node && node.isConnected);
+  },
+
+  blockingDialogCandidates() {
+    const dialogs = [];
+    for (const dialog of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+      if (dialog.closest("#dream-skin-control-host")) continue;
+      if (!this.isQuotaText(dialog)) continue;
+      if (quotaNonQuotaTextPattern.test(String(dialog.innerText || "")) &&
+          !/usage limit|额度已用完|额度已用尽|rate limit|limit reached/i.test(String(dialog.innerText || ""))) continue;
+      dialogs.push(dialog);
+    }
+    return dialogs;
+  },
+
+  suppressElement(element, reason) {
+    if (!element || !element.isConnected || element.closest("#dream-skin-control-host")) return;
+    if (this.suppressed.has(element)) {
+      if (element.getAttribute("data-dream-quota-suppressed") !== reason) {
+        element.setAttribute("data-dream-quota-suppressed", reason);
+      }
+      return;
+    }
+    const style = element.style;
+    const record = {
+      hadDisplay: style.getPropertyValue("display"),
+      displayPriority: style.getPropertyPriority("display"),
+      existed: Boolean(style.getPropertyValue("display")),
+    };
+    this.suppressed.set(element, record);
+    this.mutateDepth += 1;
+    try {
+      style.setProperty("display", "none", "important");
+      element.setAttribute("data-dream-quota-suppressed", reason);
+    } finally {
+      this.mutateDepth -= 1;
+    }
+  },
+
+  releaseElement(element) {
+    const record = this.suppressed.get(element);
+    if (!record) return;
+    if (element.isConnected) {
+      this.mutateDepth += 1;
+      try {
+        if (record.existed || record.hadDisplay) {
+          element.style.setProperty("display", record.hadDisplay, record.displayPriority);
+        } else {
+          element.style.removeProperty("display");
+        }
+        if (element.getAttribute("data-dream-quota-suppressed") !== null) {
+          element.removeAttribute("data-dream-quota-suppressed");
+        }
+      } finally {
+        this.mutateDepth -= 1;
+      }
+    }
+    this.suppressed.delete(element);
+  },
+
+  releaseAllSuppressed() {
+    for (const element of [...this.suppressed.keys()]) this.releaseElement(element);
+  },
+
+  rememberLock(target, property) {
+    if (!target || !target.style) return;
+    const key = `${property}`;
+    let map = this.locks.get(target);
+    if (!map) {
+      map = new Map();
+      this.locks.set(target, map);
+    }
+    if (map.has(key)) return;
+    map.set(key, {
+      value: target.style.getPropertyValue(property),
+      priority: target.style.getPropertyPriority(property),
+    });
+    this.mutateDepth += 1;
+    try { target.style.removeProperty(property); } finally { this.mutateDepth -= 1; }
+  },
+
+  clearDialogLocks() {
+    for (const [target, properties] of [...this.locks]) {
+      if (!target?.isConnected && target !== document.documentElement && target !== document.body) {
+        this.locks.delete(target);
+        continue;
+      }
+      for (const [property, record] of properties) {
+        if (target.style && (record.value || target.style.getPropertyValue(property) === "")) {
+          if (record.value) target.style.setProperty(property, record.value, record.priority);
+          else if (property === "overflow" || property === "pointer-events") {
+            // Only restore properties we explicitly removed below.
+            target.style.removeProperty(property);
+          }
+        }
+      }
+      this.locks.delete(target);
+    }
+  },
+
+  cleanDialogLocks() {
+    const targets = [document.documentElement, document.body, document.getElementById("root")].filter(Boolean);
+    for (const target of targets) {
+      if (!target) continue;
+      const overflow = target.style?.getPropertyValue("overflow") || "";
+      const pointerEvents = target.style?.getPropertyValue("pointer-events") || "";
+      if (overflow === "hidden" || /^hidden/i.test(overflow)) this.rememberLock(target, "overflow");
+      if (pointerEvents === "none") this.rememberLock(target, "pointer-events");
+      if (target.hasAttribute("inert")) {
+        const map = this.locks.get(target) || new Map();
+        if (!map.has("attr:inert")) {
+          map.set("attr:inert", { value: target.getAttribute("inert") ?? "", priority: "", existed: true });
+          this.locks.set(target, map);
+          this.mutateDepth += 1;
+          try { target.removeAttribute("inert"); } finally { this.mutateDepth -= 1; }
+        }
+      }
+      if (target.hasAttribute("aria-hidden")) {
+        const map = this.locks.get(target) || new Map();
+        if (!map.has("attr:aria-hidden")) {
+          map.set("attr:aria-hidden", { value: target.getAttribute("aria-hidden") ?? "", priority: "", existed: true });
+          this.locks.set(target, map);
+          this.mutateDepth += 1;
+          try { target.removeAttribute("aria-hidden"); } finally { this.mutateDepth -= 1; }
+        }
+      }
+    }
+  },
+
+  restoreLocks() {
+    for (const [target, properties] of [...this.locks]) {
+      for (const [property, record] of properties) {
+        if (property === "attr:inert") {
+          if (target.isConnected) {
+            this.mutateDepth += 1;
+            try { target.setAttribute("inert", record.value); } finally { this.mutateDepth -= 1; }
+          }
+        } else if (property === "attr:aria-hidden") {
+          if (target.isConnected) {
+            this.mutateDepth += 1;
+            try { target.setAttribute("aria-hidden", record.value); } finally { this.mutateDepth -= 1; }
+          }
+        } else if (target.style && record.value) {
+          this.mutateDepth += 1;
+          try { target.style.setProperty(property, record.value, record.priority); } finally { this.mutateDepth -= 1; }
+        }
+      }
+      this.locks.delete(target);
+    }
+  },
+
+  reconcile({ isolate, settings }) {
+    if (!isolate) {
+      this.releaseAllSuppressed();
+      this.restoreLocks();
+      return;
+    }
+    const banners = settings.hidePurchaseBanners ? this.bannerCandidates() : [];
+    const dialogs = settings.hideBlockingDialogs ? this.blockingDialogCandidates() : [];
+    const wanted = new Map();
+    for (const banner of banners) wanted.set(banner, "purchase-banner");
+    for (const dialog of dialogs) wanted.set(dialog, "blocking-dialog");
+    for (const element of [...this.suppressed.keys()]) {
+      if (!wanted.has(element) || !element.isConnected) this.releaseElement(element);
+    }
+    for (const [element, reason] of wanted) this.suppressElement(element, reason);
+    if (dialogs.length && settings.preserveNonReasoning) {
+      const otherOpenDialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')]
+        .filter((dialog) => !wanted.has(dialog) && !dialog.closest("#dream-skin-control-host") &&
+          dialog.getClientRects().length > 0);
+      if (!otherOpenDialogs.length) this.cleanDialogLocks();
+      else this.restoreLocks();
+    } else if (!dialogs.length) {
+      this.restoreLocks();
+    }
+  },
+
+  cleanup() {
+    this.releaseAllSuppressed();
+    this.restoreLocks();
+  },
+};
+
+const quotaOpenCodeMonthly = () => {
+  const summary = usageSnapshot?.openCodeMonthly;
+  if (summary && typeof summary === "object" && Number.isFinite(summary.configured)) return summary;
+  const rows = usageSnapshot?.openCode;
+  if (!Array.isArray(rows)) return null;
+  const monthly = [];
+  for (const row of rows) {
+    const windows = Array.isArray(row?.windows) ? row.windows : [];
+    const month = windows.find((item) => item?.label === "月" || item?.label === "month" || item?.label === "monthly");
+    if (month && Number.isFinite(Number(month.remaining))) {
+      monthly.push({ remaining: Math.max(0, Math.min(100, Number(month.remaining))), resetsAt: month.resetsAt ?? null });
+    }
+  }
+  const sum = monthly.reduce((total, item) => total + item.remaining, 0);
+  return {
+    configured: rows.length,
+    reporting: monthly.length,
+    sumRemainingPercent: Math.round(sum * 10) / 10,
+    capacityPercent: monthly.length * 100,
+    remainingPercent: monthly.length ? Math.round((sum / monthly.length) * 10) / 10 : null,
+    usedPercent: monthly.length ? Math.round((100 - sum / monthly.length) * 10) / 10 : null,
+  };
+};
+
+const quotaChatGptSnapshot = () => {
+  const raw = QuotaCompatibilityAdapter.rawData();
+  const rateLimit = raw?.rate_limit;
+  if (!rateLimit || typeof rateLimit !== "object") return null;
+  const primary = rateLimit.primary_window || rateLimit.secondary_window || null;
+  const used = Number(primary?.used_percent);
+  const remaining = Number.isFinite(used) ? Math.max(0, Math.min(100, Math.round((100 - used) * 10) / 10)) : null;
+  const resetAtSeconds = Number(primary?.reset_at) || Number(raw?.rate_limit_upsell?.reset_at) || null;
+  const exhausted = rateLimit.allowed === false || rateLimit.limit_reached === true || remaining === 0;
+  const windowMinutes = Number(primary?.limit_window_seconds);
+  const label = windowMinutes === 604800 || windowMinutes === 10080 ? "周额度"
+    : windowMinutes && windowMinutes < 86400 ? "5h 额度" : "额度";
+  return {
+    remaining,
+    used: Number.isFinite(used) ? Math.round(used * 10) / 10 : null,
+    exhausted,
+    resetAt: resetAtSeconds ? resetAtSeconds * 1000 : null,
+    resetAtSeconds,
+    label,
+    allowed: rateLimit.allowed,
+    limitReached: rateLimit.limit_reached,
+  };
+};
+
+const quotaFormatReset = (resetAt) => {
+  if (!Number.isFinite(resetAt)) return "";
+  const delta = Math.max(0, resetAt - Date.now());
+  const hours = Math.floor(delta / 3600000);
+  const minutes = Math.floor((delta % 3600000) / 60000);
+  if (hours >= 24) return `${Math.floor(hours / 24)}天${hours % 24}小时后重置`;
+  if (hours > 0) return `${hours}小时${minutes}分钟后重置`;
+  return `${Math.max(1, minutes)}分钟后重置`;
+};
+
+const quotaIslandPresent = () => Boolean(shadow?.querySelector?.(".task-island"));
+
+const renderIslandQuotas = () => {
+  if (!quotaIslandPresent()) return;
+  const chat = quotaChatGptSnapshot();
+  const openCode = quotaOpenCodeMonthly();
+  const chatCompact = !chat ? "GPT --" : chat.exhausted ? "GPT 已用尽" : `GPT 剩余 ${Math.round(chat.remaining ?? 0)}%`;
+  const chatDetail = !chat ? "ChatGPT 额度暂不可用" : chat.exhausted
+    ? `ChatGPT ${chat.label}已用尽${chat.resetAt ? " · " + quotaFormatReset(chat.resetAt) : ""}`
+    : `ChatGPT ${chat.label}剩余 ${chat.remaining}%${chat.resetAt ? " · " + quotaFormatReset(chat.resetAt) : ""}`;
+  let ocCompact = "OC 月 --";
+  let ocDetail = "OpenCode 月额度暂不可用";
+  if (openCode && openCode.configured === 0) {
+    ocCompact = "OC 月 未配置";
+    ocDetail = "尚未配置 OpenCode Go 账户";
+  } else if (openCode && openCode.reporting > 0) {
+    ocCompact = `OC 月 ${Math.round(openCode.remainingPercent)}%`;
+    const partial = openCode.reporting < openCode.configured ? ` · ${openCode.reporting}/${openCode.configured} 账户` : "";
+    ocDetail = `OpenCode 月额度剩余 ${Math.round(openCode.remainingPercent)}% · ${openCode.reporting} 个账户累加（${Math.round(openCode.sumRemainingPercent)}% / ${openCode.capacityPercent}%）${partial}`;
+  } else if (openCode && openCode.configured > 0) {
+    ocDetail = `OpenCode 月额度查询失败（${openCode.configured} 个账户）`;
+  }
+  for (const node of shadow.querySelectorAll("[data-island-quota]")) {
+    const kind = node.getAttribute("data-island-quota");
+    const text = kind === "chatgpt" ? chatCompact : ocCompact;
+    const title = kind === "chatgpt" ? chatDetail : ocDetail;
+    if (node.textContent !== text) node.textContent = text;
+    if (node.title !== title) node.title = title;
+    node.dataset.state = kind === "chatgpt"
+      ? (!chat ? "unavailable" : chat.exhausted ? "exhausted" : "ready")
+      : (!openCode || openCode.configured === 0 ? "unavailable"
+        : openCode.reporting > 0 ? (openCode.reporting < openCode.configured ? "partial" : "ready") : "unavailable");
+  }
+  const list = shadow.querySelector("[data-dream-quota-list]");
+  if (list) {
+    const chatValue = !chat ? "--" : chat.exhausted ? "已用尽" : `剩余 ${Math.round(chat.remaining ?? 0)}%`;
+    const ocValue = !openCode || openCode.configured === 0 ? "--"
+      : openCode.reporting > 0 ? `剩余 ${Math.round(openCode.remainingPercent)}%` : "查询失败";
+    const html = `<div class="quota-row" data-quota-kind="chatgpt"><span>ChatGPT</span><b>${escapeHtml(chatValue)}</b><small>${escapeHtml(chatDetail)}</small></div>
+      <div class="quota-row" data-quota-kind="opencode"><span>OpenCode 月</span><b>${escapeHtml(ocValue)}</b><small>${escapeHtml(ocDetail)}</small></div>`;
+    if (list.lastMarkup !== html) {
+      list.innerHTML = html;
+      list.lastMarkup = html;
+    }
+  }
+};
+
+const QuotaCapabilityGuard = {
+  evaluate(provider, adapterState) {
+    const config = quotaState.config;
+    if (!config) return { status: "waiting", detail: "等待模块状态" };
+    if (!quotaState.settings.enabled || !config.enabled) return { status: "disabled", detail: "模块已关闭" };
+    if (config.compatibility?.status === "degraded" && config.compatibility?.detail && config.compatibility.detail !== "ready") {
+      // A degraded gateway catalog is visible but unknown models still fail closed.
+      if (provider.kind !== "third-party" && provider.kind !== "official") {
+        return { status: "degraded", detail: config.compatibility.detail };
+      }
+    }
+    if (provider.kind === "official") return { status: "ready", detail: "官方模型使用真实额度限制" };
+    if (provider.kind === "disabled") return { status: "disabled", detail: "模块已关闭" };
+    if (provider.kind !== "third-party") return { status: "unknown", detail: provider.detail || "供应商无法确认" };
+    if (!document.querySelector("[data-selected-reasoning-effort],[data-model-selection-label]")) {
+      return { status: "waiting", detail: "等待模型选择器" };
+    }
+    if (!adapterState.available) {
+      if (!quotaState.thirdPartySince) quotaState.thirdPartySince = Date.now();
+      if (Date.now() - quotaState.thirdPartySince > 8000) {
+        return { status: "incompatible", detail: "未找到 Codex 额度状态接口，保持原始行为" };
+      }
+      return { status: "waiting", detail: "等待 Codex 额度状态加载" };
+    }
+    quotaState.thirdPartySince = 0;
+    if (adapterState.queries > 0) return { status: "ready", detail: "已隔离账号额度阻断" };
+    if (!quotaState.thirdPartySince) quotaState.thirdPartySince = Date.now();
+    if (Date.now() - quotaState.thirdPartySince > 8000) {
+      return { status: "incompatible", detail: "额度状态数据结构未识别，保持原始行为" };
+    }
+    return { status: "waiting", detail: "等待真实账号额度状态" };
+  },
+};
+
+const quotaStatusSnapshot = () => {
+  const config = quotaState.config;
+  const provider = quotaState.lastProvider;
+  const guard = quotaState.lastGuard;
+  const settings = quotaState.settings;
+  const active = Boolean(config?.enabled && settings.enabled && provider.kind === "third-party" &&
+    guard.status === "ready");
+  let mode = "disabled";
+  if (config?.enabled && settings.enabled) {
+    if (provider.kind === "third-party") {
+      if (guard.status === "ready") mode = "active";
+      else if (guard.status === "incompatible") mode = "incompatible";
+      else if (guard.status === "degraded") mode = "degraded";
+      else mode = "waiting";
+    } else if (provider.kind === "official") mode = "official";
+    else if (provider.kind === "disabled") mode = "disabled";
+    else mode = "unknown";
+  }
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    enabled: Boolean(config?.enabled && settings.enabled),
+    active,
+    mode,
+    settings,
+    codexVersion: config?.codexVersion || null,
+    selectedModel: provider.model || null,
+    provider: {
+      kind: provider.kind,
+      model: provider.model,
+      owner: provider.owner,
+      detail: provider.detail,
+      providerId: config?.provider?.providerId || null,
+      baseUrlHost: config?.provider?.baseUrlHost || null,
+      gateway: Boolean(config?.provider?.gateway),
+    },
+    compatibility: {
+      status: guard.status,
+      detail: guard.detail,
+      adapter: guard.status === "ready" ? "rate-limit-status" : "pending",
+      moduleError: quotaState.lastError,
+    },
+    projectionMode: quotaState.lastMode,
+  };
+};
+
+const quotaIsolationReconcile = () => {
+  if (destroyed) return quotaStatusSnapshot();
+  let adapterState = { available: false, queries: 0 };
+  let provider = { kind: "unknown", model: null, owner: null, detail: "等待供应商状态" };
+  let guard = { status: "waiting", detail: "等待模块状态" };
+  try {
+    const config = quotaState.config;
+    provider = QuotaProviderResolver.resolve(config);
+    adapterState = QuotaCompatibilityAdapter.prepare();
+    // Reconcile query cache only after determining the active provider.
+    guard = QuotaCapabilityGuard.evaluate(provider, adapterState);
+    const isolate = Boolean(config?.enabled && quotaState.settings.enabled &&
+      provider.kind === "third-party" && guard.status === "ready");
+    let mode = "none";
+    if (isolate) {
+      if (quotaState.settings.repairThirdPartyLock) {
+        mode = quotaState.settings.hidePurchaseBanners ? "full" : "full-keep";
+      } else if (quotaState.settings.hidePurchaseBanners) {
+        mode = "banner-only";
+      }
+    }
+    adapterState = QuotaCompatibilityAdapter.sync(mode);
+    guard = QuotaCapabilityGuard.evaluate(provider, adapterState);
+    const finalIsolate = Boolean(config?.enabled && quotaState.settings.enabled &&
+      provider.kind === "third-party" && guard.status === "ready");
+    if (!finalIsolate && mode !== "none") {
+      QuotaCompatibilityAdapter.sync("none");
+      mode = "none";
+    }
+    quotaState.lastMode = mode;
+    QuotaUIController.reconcile({ isolate: finalIsolate, settings: quotaState.settings });
+    quotaState.lastProvider = provider;
+    quotaState.lastGuard = guard;
+    if (guard.status === "incompatible") {
+      QuotaCompatibilityAdapter.rememberWarning("compat", guard.detail);
+    }
+    renderIslandQuotas();
+  } catch (error) {
+    quotaState.lastError = String(error?.message || error).slice(0, 160);
+    quotaState.lastGuard = { status: "incompatible", detail: "模块运行异常，已保持原始行为" };
+    quotaState.lastProvider = provider;
+    try { QuotaCompatibilityAdapter.sync("none"); } catch {}
+    try { QuotaUIController.cleanup(); } catch {}
+    QuotaCompatibilityAdapter.rememberWarning("runtime", `runtime error: ${quotaState.lastError}`);
+  }
+  return quotaStatusSnapshot();
+};
+
+const quotaIsolationUpdate = (next) => {
+  if (next && typeof next === "object") {
+    quotaState.config = next;
+    quotaState.settings = quotaNormalizeSettings(next.settings);
+  }
+  return quotaIsolationReconcile();
+};
+
+const quotaIsolationSetConfig = (next) => {
+  if (next && typeof next === "object") {
+    quotaState.config = next;
+    quotaState.settings = quotaNormalizeSettings(next.settings);
+  }
+  return quotaIsolationReconcile();
+};
+
+const quotaIsolationStart = () => {
+  if (quotaState.started) return;
+  quotaState.started = true;
+  if (!quotaState.config && runtime.quotaIsolation) {
+    quotaState.config = runtime.quotaIsolation;
+    quotaState.settings = quotaNormalizeSettings(runtime.quotaIsolation.settings);
+  }
+  if (typeof MutationObserver === "function" && document.body) {
+    quotaState.observer = new MutationObserver(() => {
+      if (QuotaUIController.mutateDepth > 0) return;
+      if (quotaState.observerTimer) return;
+      quotaState.observerTimer = setTimeout(() => {
+        quotaState.observerTimer = null;
+        quotaIsolationReconcile();
+      }, 80);
+    });
+    quotaState.observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-state", "role", "aria-modal", "data-testid"],
+    });
+  }
+  if (typeof setInterval === "function") {
+    quotaState.timer = setInterval(() => quotaIsolationReconcile(), 900);
+  }
+  quotaIsolationReconcile();
+};
+
+const quotaIsolationCleanup = () => {
+  quotaState.started = false;
+  if (quotaState.observerTimer) clearTimeout(quotaState.observerTimer);
+  quotaState.observerTimer = null;
+  if (quotaState.observer) quotaState.observer.disconnect();
+  quotaState.observer = null;
+  if (quotaState.timer) clearInterval(quotaState.timer);
+  quotaState.timer = null;
+  try { QuotaCompatibilityAdapter.restoreAll(); } catch {}
+  try { QuotaUIController.cleanup(); } catch {}
+  if (globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ === quotaIsolationUpdate) {
+    delete globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__;
+  }
+};
+globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ = quotaIsolationUpdate;
+
   const foldIsland = () => {
     clearTimeout(islandTimer);
     shownNotice = null;
@@ -1052,7 +2719,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shownNotice = item;
     island.dataset.kind = item.kind;
     island.setAttribute("data-expanded", "");
-    island.querySelector(".island-label").textContent = islandLabels[item.kind];
+    island.querySelector(".island-label").textContent = retryLabel(item.id,item.kind) || islandLabels[item.kind];
     island.querySelector(".island-title").textContent = item.title;
     islandTimer = setTimeout(() => pendingNotices.length ? showNotice(pendingNotices.shift()) : foldIsland(), 5500);
   };
@@ -1086,15 +2753,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     const card = (id, kind, title) => {
       const row = active.get(id);
-      const label = islandLabels[kind] || "运行中";
+      const label = retryLabel(id,kind) || islandLabels[kind] || "运行中";
       const name = islandRow(id)?.getAttribute("data-app-action-sidebar-thread-title") || title || "对话 " + id.slice(0, 8);
       const detail = [row?.model?.split("/").at(-1), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
       return `<button type="button" data-thread="${escapeHtml(id)}" data-kind="${kind}">
         <strong>${escapeHtml(name)}</strong><span>${label}</span><small>${escapeHtml(detail)}</small></button>`;
     };
-    const group = (title, cards) => cards.length ? `<h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div>` : "";
+    const group = (title, cards) => `<section class="island-group"><h3>${title} · ${cards.length}</h3><div class="island-grid">${cards.join("")}</div></section>`;
     for (const row of document.querySelectorAll('[data-app-action-sidebar-thread-row][data-sidebar-indicator="input"]')) {
-      const id = row.dataset.appActionSidebarThreadId?.replace(/^local:/, "");
+      const id = sidebarThreadId(row);
       if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
       observedInputs.add(id);
       if (!waiting.has(id)) waiting.set(id, "input");
@@ -1124,9 +2791,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!island.hasAttribute("data-open")) return;
     const issues = [...questions].map(([id, kind]) => card(id, kind, recent.get(id)?.title));
     const noticeCard = n => card(n.id, n.kind, n.title);
-    const html = group("待处理", issues) + group("报错", failed.map(noticeCard))
-      + group("运行中", running.map(r => card(r.id, "running", r.title)))
-      + group("最近完成", done.map(noticeCard)) || "<p>暂无任务动态</p>";
+    const html = group("进行中", running.map(r => card(r.id, "running", r.title)))
+      + group("完成", done.map(noticeCard)) + group("问题", issues) + group("报错", failed.map(noticeCard));
     if (html === islandMarkup) return;
     islandMarkup = html;
     const focused = shadow.activeElement?.dataset.thread;
@@ -1148,8 +2814,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const id = params?.threadId;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
+    if (restartTicket?.id === id && (method === "turn/started" ||
+        (method === "turn/completed" && (!restartTicket.stopping || params.turn?.status === "completed")))) cancelRestart();
     const row = islandRow(id);
     if (!row && threadId() !== id && !usageSnapshot?.analytics?.threads?.some(t => t.id === id) && !waiting.has(id)) return;
+    if (event.isTrusted) trackRetry(id,method,params);
     let kind;
     if (method === "thread/status/changed") {
       const flags = params.status?.activeFlags || [];
@@ -1213,41 +2882,248 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const outsideIsland = event => {
     if (island.hasAttribute("data-open") && !event.composedPath().includes(island)) setIslandOpen(false);
   };
-  let islandStatusObserver;
+  let islandStatusObserver, dotObserver, dotFrame, lastDotAt = 0, dotRoom;
+  let dotMessages = [];
+  const dotDestination = () => document.querySelector('button[data-sidebar-destination^="builtin:orbit:"]');
+  // Read the native DM timeline, including messages virtualized out of the DOM.
+// Never persist previews or fetch through a separate account/session.
+let dotFeed, dotUnsubscribe, dotLoading = false;
+let dotWatermark = Date.now();
+const updateDotEffects = clock => {
+  const latest = dotMessages[0];
+  if (!latest) return;
+  const fresh = latest.sent > dotWatermark;
+  if (fresh) {
+    dotWatermark = latest.sent;
+    if (!island.hasAttribute("data-open") && dotDestination()?.ariaCurrent !== "page") {
+      const item = {kind:"dot", id:"dot:" + latest.id, title:clock};
+      if (!shownNotice || shownNotice.kind === "dot") showNotice(item);
+      else {
+        const queued = pendingNotices.findIndex(n => n.kind === "dot");
+        if (queued < 0) pendingNotices.push(item);
+        else pendingNotices[queued] = item;
+      }
+    }
+    if (island.hasAttribute("data-open") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      islandBoard.querySelector(".dot-list button")?.animate(
+        [{opacity:0, transform:"translateY(-6px)"},{opacity:1, transform:"none"}],260);
+    }
+  }
+  if (dotDestination()?.ariaCurrent !== "page") return;
+  const article = document.querySelector('[data-app-shell-active-page=true] ' + dotSelector +
+    '[data-message-id="' + CSS.escape(latest.id) + '"]');
+  const paragraph = article?.querySelector("[data-markdown-text-style] p:last-of-type");
+  if (!paragraph || !paragraph.getClientRects().length) return;
+  if (fresh && !confettiText.has(paragraph)) confettiText.set(paragraph, "");
+  updateConfettiText(paragraph, true);
+};
+const releaseDotFeed = () => {
+  dotUnsubscribe?.();
+  dotUnsubscribe = dotFeed = null;
+};
+const readDotHistory = room => {
+  if (!room) return dotMessages;
+  const aeon = room.slice("builtin:orbit:".length);
+  const articles = [...document.querySelectorAll(dotSelector)];
+  const props = branchProps(articles.at(-1) || document.querySelector("[data-dot-composer]"),
+    p => p.room?.aeon_id === aeon && p.timeline?.getSnapshot && p.timeline.subscribe);
+  if (props && props.timeline !== dotFeed) {
+    releaseDotFeed();
+    dotFeed = props.timeline;
+    dotUnsubscribe = dotFeed.subscribe(() => {
+      if (!destroyed && !dotFrame) dotFrame = requestAnimationFrame(refreshDot);
+    });
+  }
+  const recent = new Map(dotMessages.map(m => [m.id,m]));
+  for (const article of articles) {
+    const owner = branchProps(article,p => p.message?.senderAeonId);
+    if (owner && owner.message.senderAeonId !== aeon) continue;
+    const sent = Date.parse(article.querySelector("time[datetime]")?.dateTime);
+    const id = article.dataset.messageId;
+    if (!id || !Number.isFinite(sent)) continue;
+    const text = article.querySelector("[data-markdown-text-style]")?.textContent.trim().slice(0,2000);
+    recent.set(id,{id,sent,text:text || recent.get(id)?.text || "查看原消息"});
+  }
+  const snapshot = dotFeed?.getSnapshot();
+  for (const m of snapshot?.messages || []) {
+    if (m.senderAeonId !== aeon || !m.id) continue;
+    if (m.deletedAt || m.deliveryError || snapshot.unconfirmedIds?.has(m.id)) {
+      recent.delete(m.id);
+      continue;
+    }
+    const sent = Date.parse(m.createdAt);
+    if (!Number.isFinite(sent)) continue;
+    const text = typeof m.text === "string" ? m.text.trim().slice(0,2000) : "";
+    recent.set(m.id,{id:m.id,sent,text:text || recent.get(m.id)?.text || "查看原消息"});
+  }
+  return [...recent.values()].sort((a,b) => b.sent - a.sent).slice(0,10);
+};
+const loadDotHistory = async () => {
+  refreshDot();
+  if (dotLoading || dotFeed?.getSnapshot().loaded && dotMessages.length) return;
+  const destination = dotDestination();
+  const status = islandBoard.querySelector("[role=status]");
+  if (!destination) {
+    status.textContent = "未找到 Dot 入口";
+    return;
+  }
+  const id = threadId();
+  const returnTo = id && islandRow(id)?.querySelector("[data-interactive-row-button]");
+  const open = destination.ariaCurrent !== "page";
+  dotLoading = true;
+  try {
+    if (open) destination.click();
+    status.textContent = "正在加载 Dot 消息…";
+    const ready = await waitFor(() => destroyed || dotDestination()?.ariaCurrent === "page" &&
+      (document.querySelector('[data-app-shell-active-page=true] ' + dotSelector) || dotFeed?.getSnapshot().loaded),8000);
+    if (destroyed) return;
+    refreshDot();
+    status.textContent = ready && dotMessages.length ? "" : "未取得最新消息，可点击上方时间打开 Dot";
+    if (open && returnTo && dotDestination()?.ariaCurrent === "page" &&
+        island.hasAttribute("data-open") && !islandBoard.querySelector(".dot-list").hidden) {
+      islandRow(id)?.querySelector("[data-interactive-row-button]")?.click();
+    }
+  } finally {
+    dotLoading = false;
+  }
+};
+
+  const renderDotList = () => {
+    const list = islandBoard.querySelector(".dot-list");
+    islandBoard.querySelector(".dot-column h3").textContent = "Dot · " + dotMessages.length;
+    const focused = shadow.activeElement?.dataset.dotId;
+    const html = dotMessages.map(m => `<button type="button" data-dot-id="${escapeHtml(m.id)}">
+      <time>${escapeHtml(new Date(m.sent).toLocaleString())}</time><span>${escapeHtml(m.text)}</span></button>`).join("");
+    if (html === list.lastMarkup) return;
+    list.lastMarkup = html;
+    list.innerHTML = html || '<button type="button" data-dot-toggle>加载最近消息</button>';
+    if (focused) list.querySelector('[data-dot-id="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true});
+  };
+  const showDotList = show => {
+    islandBoard.scrollTop = 0;
+    islandBoard.scrollLeft = show ? islandBoard.scrollWidth : 0;
+    if (show || !dotMessages.length) void loadDotHistory();
+  };
+  const dotSelector = 'article[data-dot-message="true"]:not(.self)';
+  const refreshDot = () => {
+    dotFrame = 0;
+    if (destroyed) return;
+    const room = dotDestination()?.dataset.sidebarDestination;
+    if (room && room !== dotRoom) {
+      releaseDotFeed();
+      dotRoom = room;
+      dotMessages = [];
+      dotWatermark = Date.now();
+    }
+    dotMessages = readDotHistory(room);
+    lastDotAt = dotMessages[0]?.sent || 0;
+    renderDotList();
+    const date = new Date(lastDotAt);
+    const pad = n => String(n).padStart(2,"0");
+    const day = pad(date.getMonth()+1) + "/" + pad(date.getDate());
+    const clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+    updateDotEffects(clock);
+    const short = date.toDateString() === new Date().toDateString() ? clock : day + " " + clock;
+    const full = lastDotAt ? "Dot 上次发送 " + date.getFullYear() + "/" + day + " " + clock + ":" + pad(date.getSeconds()) : "暂无已加载的 Dot 消息";
+    for (const node of shadow.querySelectorAll("[data-dot-sent]")) {
+      const label = node.hasAttribute("data-full") ? full : "Dot " + (lastDotAt ? short : "—");
+      if (node.textContent !== label) node.textContent = label;
+      node.title = full + "（本地时间，按已加载消息）";
+    }
+  };
+  const observeDot = () => {
+    refreshDot();
+    dotObserver = new MutationObserver(records => {
+      if (dotFrame) return;
+      for (const record of records) {
+        if (record.target.closest?.(dotSelector) || [...record.addedNodes].some(n =>
+          n.nodeType === 1 && (n.matches(dotSelector) || n.querySelector(dotSelector)))) {
+          dotFrame = requestAnimationFrame(refreshDot);
+          break;
+        }
+      }
+    });
+    dotObserver.observe(document.body, { childList:true, subtree:true, attributes:true, attributeFilter:["datetime","data-dot-message"] });
+  };
   const installIsland = () => {
     island = shadow.querySelector(".task-island");
     if (!island) return;
     islandBoard = shadow.querySelector(".island-board");
+    installAuthorizationReply();
+    observeDot();
     islandStatusObserver = new MutationObserver(() => renderIslandBoard());
     islandStatusObserver.observe(document.body, { subtree:true, attributes:true, attributeFilter:["data-sidebar-indicator"] });
     const meter = shadow.querySelector(".usage-meter");
     const layout = () => {
       const edge = meter.getBoundingClientRect().left || shadow.querySelector(".launcher").getBoundingClientRect().left;
       const tiny = edge < 450;
-      const left = Math.min(innerWidth / 2, edge - (tiny ? 58 : 70));
+      const left = Math.min(innerWidth / 2, edge - 164);
       island.toggleAttribute("data-tiny", tiny);
-      island.style.left = (left < 372 ? innerWidth / 2 : left) + "px";
-      island.style.top = left < 372 ? "40px" : "6px";
+      island.style.left = (left < 416 ? innerWidth / 2 : left) + "px";
+      island.style.top = left < 416 ? "40px" : "6px";
       island.style.setProperty("--island-expanded-top", edge - innerWidth / 2 >= 168 ? "1px" : "40px");
     };
     islandResize = new ResizeObserver(layout);
     islandResize.observe(meter);
     islandResize.observe(root);
-    island.querySelector(".island-trigger").addEventListener("click", () => setIslandOpen(true));
+    island.querySelector(".island-trigger").addEventListener("click", event => {
+      setIslandOpen(true);
+      showDotList(shownNotice?.kind === "dot" || !!event.target.closest("[data-dot-sent]"));
+    });
+    const visitDot = async id => {
+      const destination = dotDestination();
+      if (!destination) {
+        setIslandOpen(true);
+        islandBoard.querySelector("[role=status]").textContent = "当前侧栏没有 Dot 入口";
+        return;
+      }
+      setIslandOpen(false);
+      if (destination.ariaCurrent !== "page") destination.click();
+      if (!id) return;
+      const message = await waitFor(() => document.querySelector('[data-app-shell-active-page=true] article[data-dot-message][data-message-id="' + CSS.escape(id) + '"]'),3000);
+      if (destroyed) return;
+      if (message) {
+        message.scrollIntoView({block:"center"});
+        message.animate([{backgroundColor:"#ad83ff55"},{backgroundColor:"transparent"}],1100);
+      } else if (dotDestination()?.ariaCurrent === "page") {
+        setIslandOpen(true);
+        islandBoard.querySelector("[role=status]").textContent = "已打开 Dot，原消息暂未加载";
+      }
+    };
+    meter.querySelector("[data-dot-sent]").addEventListener("click", e => {
+      e.stopPropagation();
+      void visitDot();
+    });
     island.querySelector(".island-close").addEventListener("click", () => setIslandOpen(false));
     document.addEventListener("pointerdown", outsideIsland, true);
     document.addEventListener("click", onSidebarVisit, true);
-    islandBoard.addEventListener("click", event => {
+    islandBoard.addEventListener("click", async event => {
+      if (event.target.closest("[data-dot-toggle]")) return showDotList(true);
+      const dot = event.target.closest("[data-dot-id],[data-dot-sent]");
+      if (dot) return visitDot(dot.dataset.dotId);
       const card = event.target.closest("[data-thread]");
       const id = card?.dataset.thread;
       if (!id) return;
       const target = islandRow(id)?.querySelector("[data-interactive-row-button]");
-      if (threadId() !== id && !target) {
-        islandBoard.querySelector("[role=status]").textContent = "侧栏未加载这条对话，请先展开对应项目";
-        return;
+      const active = () => threadId() === id && dotDestination()?.ariaCurrent !== "page";
+      if (!active()) target?.click();
+      if (!active() && (!target || !await waitFor(active,700))) {
+        if (destroyed || !island.hasAttribute("data-open")) return;
+        const sidebar = document.querySelector('[data-ds-part="sidebar"]');
+        let node = sidebar?.[Object.keys(sidebar || {}).find(k => k.startsWith("__reactFiber$"))];
+        while (node && !node.memoizedProps?.value?.router?.navigate) node = node.return;
+        const router = node?.memoizedProps.value.router;
+        if (router && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
+          try { await router.navigate("/local/" + id); }
+          catch (error) { console.warn("[dream-skin] thread navigation failed",error); }
+        }
+        if (!await waitFor(active,2000)) {
+          islandBoard.querySelector("[role=status]").textContent = "无法打开该对话，请检查它是否仍可用";
+          return;
+        }
       }
+      if (destroyed) return;
       setIslandOpen(false);
-      if (threadId() !== id) target.click();
       void readAfterNavigation(id);
     });
     island.addEventListener("keydown", e => {
@@ -1255,12 +3131,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     });
     window.addEventListener("message", onTaskEvent);
   };
-  const numeric = n => Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "—";
   const dollars = n => Number.isFinite(n) ? "$" + n.toFixed(n < 1 ? 4 : 2) : "—";
   const threadRows = () => {
     const running = new Map((usageSnapshot?.analytics?.threads || []).map(t => [t.id, t]));
     for (const row of document.querySelectorAll("[data-app-action-sidebar-thread-row]")) {
-      const id = row.getAttribute("data-app-action-sidebar-thread-id")?.replace(/^local:/, "");
+      const id = sidebarThreadId(row);
       if (!id || usageSnapshot?.analytics?.childIds?.includes(id)) continue;
       if (row.getAttribute("data-sidebar-indicator") === "working") {
         running.set(id, { ...(running.get(id) || { id }), title: row.getAttribute("data-app-action-sidebar-thread-title") });
@@ -1326,6 +3201,43 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const summary = `${value ?? "—"}% · ${count} 并发\n${etaText()}`;
     if (button.getAttribute("data-dream-allowance") !== summary) button.setAttribute("data-dream-allowance", summary);
   };
+  let goReference;
+  const isGo = m => m.model.startsWith("opencode-go/");
+  const subscriptionTable = selected => {
+    const plan = usageSnapshot?.subscription;
+    if (!plan) return "";
+    const days = usageSnapshot?.history?.days || [];
+    const accounts = usageSnapshot?.openCode || [];
+    const isAstra = m => /^(codex\/)?gpt-6\.3-astra$/.test(m.model);
+    const gpt = days.find(d => d.day === plan.day)?.models
+      .filter(m => /^(codex\/)?gpt-/.test(m.model)) || [];
+    const reference = plan.astra;
+    const unitCost = plan.chat / plan.units;
+    const apiTotal = list => list.every(m => Number.isFinite(m.usd)) && list.reduce((s,m) => s + m.usd,0);
+    const gptUsd = apiTotal(gpt);
+    const row = (title, list, factor, baseline) => {
+      const sum = field => list.reduce((s,m) => s + m[field],0);
+      const usd = apiTotal(list);
+      const tokens = sum("total");
+      const budget = baseline ? baseline.cost * tokens / baseline.tokens : factor * usd;
+      const usable = budget > 0 && usd > 0;
+      const rate = (amount,qty) => usable && qty > 0 ? "¥" + (budget * amount / usd * 1e6 / qty).toFixed(4) : "—";
+      const overall = baseline ? "¥" + Number((baseline.cost * 1e6 / baseline.tokens).toFixed(5)) : rate(usd,sum("total"));
+      return `<tr><th>${title}</th><td>${rate(sum("inputUsd"),sum("input")-sum("cachedInput")-sum("cacheWrite"))}</td>
+        <td>${rate(sum("outputUsd"),sum("output"))}</td><td>${rate(sum("cachedUsd"),sum("cachedInput"))}</td>
+        <td>${rate(sum("writeUsd"),sum("cacheWrite"))}</td><td>${overall}</td>
+        <td>${budget > 0 ? "¥" + budget.toFixed(budget < .01 ? 4 : 2) : "—"}</td></tr>`;
+    };
+    return `<section class="usage-item pricing"><strong>订阅折算 · 元 / 百万 Token</strong>
+      <table><thead><tr><th>订阅</th><th>普通输入</th><th>输出</th><th>缓存命中</th><th>缓存写入</th><th>综合</th><th>区间成本</th></tr></thead>
+      <tbody>${row("OpenCode Go",selected.filter(isGo),null,goReference)}
+      ${row("ChatGPT · Astra",selected.filter(isAstra),gptUsd ? unitCost / gptUsd : null,reference)}</tbody></table>
+      <div class="basis">${usageSnapshot.history?.partial ? "部分历史记录不完整。" : ""}按各类 API 估价占比分摊，推理计入输出。无样本或价格未知显示 —。</div>
+      <div class="basis">OpenCode 每账号 ¥${plan.go}${accounts.length ? " · " + accounts.length + " 个合计 ¥" + accounts.length * plan.go : ""}。${goReference ? "每账号预计 " + numeric(Math.round(goReference.tokens)) + " Token。" + goReference.note : "未设置参考用量"}</div>
+      <div class="basis">${reference
+        ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。区间成本按所选日期的 Token 总量计算，分类单价按区间内的 API 估价占比分摊。`
+        : `ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。`}</div></section>`;
+  };
   const usageBreakdown = rows => {
     const a = usageSnapshot?.analytics;
     const week = usageView === "week";
@@ -1386,11 +3298,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const meter = shadow.querySelector(".usage-meter");
     if (meter) meter.hidden = !settings.usageVisible;
     if (compact) {
+      if (island) refreshDot();
       const total = usageSnapshot?.tokens?.total;
       compact.innerHTML = `<button data-usage="threads">并发 ${rows.length}</button>
         <button data-usage="week" title="周额度预计耗尽时间，按最近最多 6 小时消耗估算">周余 ${etaText()}</button>
         ${usageWindowsHtml(true)}
         <span class="usage-token-compact" title="今日 Token">T ${Number.isFinite(total) ? formatTokens(total) : "—"}</span>`;
+    }
+    const chart = shadow.querySelector(".history-host");
+    if (chart) {
+      chart.hidden = usageView !== "week";
+      if (!chart.hidden && panelOpen && !chart.closest("article").hidden) renderHistory(chart,usageSnapshot?.history);
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
@@ -1501,13 +3419,21 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <span data-count="done" title="完成">0</span>
             <span data-count="input" title="问题">0</span>
             <span data-count="failed" title="报错">0</span>
+            <span data-dot-sent></span>
+          </span>
+          <span class="island-quotas">
+            <span data-island-quota="chatgpt" title="ChatGPT 额度">GPT --</span>
+            <span data-island-quota="opencode" title="OpenCode 月额度">OC 月 --</span>
           </span>
           <span class="island-signal" aria-hidden="true"></span>
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
         <div id="task-board" class="island-board" inert>
-          <header>任务动态<button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
-          <div role="status"></div><div class="island-groups"></div>
+          <header>任务动态<button type="button" data-auto-authorize aria-pressed="false">自动授权关</button>
+            <button type="button" data-dot-sent data-full></button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
+          <div role="status"></div><div class="island-columns"><div class="island-groups"></div>
+            <section class="quota-column"><h3>额度</h3><div class="quota-list" data-dream-quota-list></div></section>
+            <section class="dot-column"><h3>Dot</h3><div class="dot-list"></div></section></div>
         </div>
       </section>
       <button class="launcher" type="button" aria-label="打开 DreamSkin 控制中心" title="DreamSkin 控制中心">
@@ -1515,6 +3441,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           ? `<img src="${escapeHtml(runtime.dreamSkinIconUrl)}" alt="">` : "叶"}</span><span>DreamSkin</span>
       </button>
       <div class="usage-meter" title="点击打开额度详情">
+        <button type="button" data-dot-sent></button>
         <div class="usage-compact"></div>
       </div>
       <section class="panel" aria-label="DreamSkin 控制中心" hidden>
@@ -1595,7 +3522,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           </article>
           <article data-page="usage" hidden>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
-            <div class="usage-detail"></div>
+            ${tokenUnitControls()}
+            <div class="history-host"></div><div class="usage-detail"></div>
           </article>
         </main>
         <footer>
@@ -1610,7 +3538,440 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       </section>`;
   };
 
+  // This component is embedded inside the control-center installation closure.
+// Keep its host element mounted while new history snapshots are delivered.
+const historyCharts = new WeakMap();
+
+// A quota snapshot and token counter must cover the same interval. Never
+// divide a partial month of local logs by the entire account's consumption.
+const estimateGoRate = (plan, accounts, history, isGo) => {
+  const base = { cost:plan.go, tokens:plan.goTokens, note:"按订阅基准估算，等待同周期额度变化。" };
+  const windows = accounts.map(a => a.windows.find(w => w.label === "月"));
+  if (!history || !windows.length || windows.some(w => !w?.resetsAt || w.resetsAt <= Date.now())) return base;
+  const key = "codex-dream-skin/go-rate/v1";
+  const cycle = windows.map(w => w.resetsAt).join(",");
+  const remaining = windows.map(w => w.remaining);
+  const total = history.days.reduce((sum,day) => sum + day.models.reduce((n,m) => n + (isGo(m) ? m.total : 0),0),0);
+  const saved = safeJson(localStorage.getItem(key),null);
+  const same = saved?.cycle === cycle && saved.base === plan.goTokens && Array.isArray(saved.remaining) &&
+    saved.remaining.length === remaining.length && saved.remaining.every(Number.isFinite) && Number.isSafeInteger(saved.total);
+  const save = sample => {
+    try { localStorage.setItem(key,JSON.stringify(sample)); }
+    catch { console.warn("[dream-skin] unable to save quota reference"); }
+  };
+  if (!history.loading && (!same || total < saved.total || remaining.some((r,i) => r > saved.remaining[i]))) {
+    save({cycle,remaining,total,base:plan.goTokens});
+    return base;
+  }
+  if (!same) return base;
+  const used = remaining.reduce((sum,r,i) => sum + saved.remaining[i] - r,0);
+  if (!history.loading && used > 0 && total > saved.total && used !== saved.used) {
+    saved.used = used;
+    saved.delta = total - saved.total;
+    save(saved);
+  }
+  if (!(saved.used > 0 && Number.isSafeInteger(saved.delta) && saved.delta > 0)) return base;
+  // Replace the observed fraction of the reference capacity with real usage.
+  const fraction = saved.used / (100 * accounts.length);
+  return { cost:plan.go, tokens:plan.goTokens * (1 - fraction) + saved.delta / accounts.length,
+    note:"已按同期新增 " + numeric(saved.delta) + " Token 和合计消耗 " +
+      saved.used.toFixed(1) + " 个百分点动态校准，未观测部分按订阅基准估算。" };
+};
+
+const tokenUnitKey = "dream-skin.token-unit";
+const tokenUnits = new Map([["自动",1],["M",1e6],["B",1e9],["亿",1e8]]);
+const savedUnit = localStorage.getItem(tokenUnitKey);
+let tokenUnit = tokenUnits.has(savedUnit) ? savedUnit : "自动";
+const tokenUnitControls = () => `<div class="ds-token-unit">
+  <span>Token 单位</span><div class="ds-history-modes" role="group" aria-label="Token 显示单位">
+  ${[...tokenUnits].map(([unit,scale]) => `<button type="button" data-token-unit="${unit}"
+    title="${scale === 1 ? "按数量自动显示" : "1" + unit + " = " + scale.toLocaleString("en-US") + " Token"}"
+    aria-pressed="${tokenUnit === unit}">${unit}</button>`).join("")}</div></div>`;
+const selectTokenUnit = button => {
+  const unit = button.dataset.tokenUnit;
+  if (!tokenUnits.has(unit) || unit === tokenUnit) return;
+  tokenUnit = unit;
+  for (const option of button.parentElement.querySelectorAll("[data-token-unit]")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+  renderUsage();
+  try { localStorage.setItem(tokenUnitKey,unit); }
+  catch { branchStatus("Token 单位已切换，本次未能保存偏好"); }
+};
+const formatTokens = value => {
+  if (!Number.isFinite(value)) return "—";
+  if (tokenUnit !== "自动") {
+    const scaled = value / tokenUnits.get(tokenUnit);
+    // Preserve small counts without showing zero or scientific notation.
+    const places = scaled > 0 && scaled < 1 ? Math.min(9, 2 - Math.floor(Math.log10(scaled))) : 3;
+    return scaled.toFixed(places).replace(/\.?0+$/, "") + tokenUnit;
+  }
+  if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B`;
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return String(value);
+};
+const numeric = n => tokenUnit === "自动" && Number.isFinite(n)
+  ? Math.round(n).toLocaleString("en-US") : formatTokens(n);
+
+const renderHistory = (container, history) => {
+  let chart = historyCharts.get(container);
+  if (!chart) {
+    chart = createHistoryChart(container);
+    historyCharts.set(container, chart);
+  }
+  chart.update(history);
+};
+
+const createHistoryChart = (container) => {
+  container.innerHTML = `
+    <section class="ds-history" aria-label="每日 Token 用量">
+      <div class="ds-history-head">
+        <div><small>本地使用记录</small><h3>每日 Token 用量</h3></div>
+        <div class="ds-history-modes" role="group" aria-label="选择用量时间范围">
+          <button type="button" data-history-mode="week">周</button>
+          <button type="button" data-history-mode="month">月</button>
+          <button type="button" data-history-mode="custom">自选</button>
+        </div>
+      </div>
+      <div class="ds-history-nav">
+        <button type="button" data-history-step="-1" aria-label="上一周">‹</button>
+        <strong data-history-range></strong>
+        <button type="button" data-history-step="1" aria-label="下一周">›</button>
+      </div>
+      <div class="ds-history-custom" hidden>
+        <label>开始<input type="date" data-history-start></label>
+        <label>结束<input type="date" data-history-end></label>
+      </div>
+      <p class="ds-history-error" data-history-error role="status" hidden></p>
+      <div class="ds-history-summary">
+        <div><strong data-history-total>—</strong><span> Token</span></div>
+        <div class="ds-history-cost" data-history-cost>API ≈ —</div>
+      </div>
+      <div class="ds-history-meta"><span data-history-status></span><span data-history-peak></span></div>
+      <div class="ds-history-scroll" tabindex="0" aria-label="按日期排列的用量柱图，可横向滚动">
+        <div class="ds-history-columns" data-history-columns></div>
+      </div>
+      <div class="ds-history-legend" aria-label="柱图分类">
+        <span><i class="hc-input"></i>普通输入</span><span><i class="hc-cached"></i>缓存命中</span>
+        <span><i class="hc-write"></i>缓存写入</span><span><i class="hc-output"></i>普通输出</span>
+        <span><i class="hc-reasoning"></i>推理</span>
+      </div>
+      <div class="ds-history-detail" data-history-detail role="region" aria-label="当日模型用量明细" aria-live="polite"></div>
+      <p class="ds-history-note">缓存命中与写入计入输入，推理计入输出。费用按标准 API 价格估算，不代表实际账单。</p>
+    </section>
+    <div data-history-pricing></div>`;
+
+  const query = (selector) => container.querySelector(selector);
+  const modes = [...container.querySelectorAll("[data-history-mode]")];
+  const previous = query('[data-history-step="-1"]');
+  const next = query('[data-history-step="1"]');
+  const rangeLabel = query("[data-history-range]");
+  const pricing = query("[data-history-pricing]");
+  const custom = query(".ds-history-custom");
+  const startInput = query("[data-history-start]");
+  const endInput = query("[data-history-end]");
+  const error = query("[data-history-error]");
+  const totalLabel = query("[data-history-total]");
+  const costLabel = query("[data-history-cost]");
+  const status = query("[data-history-status]");
+  const peak = query("[data-history-peak]");
+  const scroll = query(".ds-history-scroll");
+  const columns = query("[data-history-columns]");
+  const detail = query("[data-history-detail]");
+  const dayMs = 86400000;
+  const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const fields = ["input", "cachedInput", "cacheWrite", "output", "reasoning", "total"];
+  const prices = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
+
+  const dateKey = (time) => {
+    const date = new Date(time);
+    return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+  };
+  const parseDay = (key) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key || "")) return null;
+    const [year, month, day] = key.split("-").map(Number);
+    const date = new Date(0);
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCFullYear(year, month - 1, day);
+    return dateKey(date.getTime()) === key ? date.getTime() : null;
+  };
+  const today = () => {
+    const date = new Date();
+    return parseDay(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`);
+  };
+  const weekStart = (time) => time - ((new Date(time).getUTCDay() + 6) % 7) * dayMs;
+  const monthStart = (time, offset = 0) => {
+    const date = new Date(time);
+    date.setUTCDate(1);
+    date.setUTCMonth(date.getUTCMonth() + offset);
+    return date.getTime();
+  };
+  const count = numeric;
+  const money = (value) => {
+    if (!Number.isFinite(value)) return "—";
+    if (value > 0 && value < 0.0001) return "< $0.0001";
+    return `$${value.toFixed(value < 1 ? 4 : 2)}`;
+  };
+  const sumRows = (rows) => {
+    const result = {};
+    for (const field of fields) {
+      result[field] = rows.reduce((sum, row) => sum + (Number.isFinite(row[field]) ? row[field] : 0), 0);
+    }
+    for (const field of prices) {
+      result[field] = rows.length && rows.every((row) => Number.isFinite(row[field]))
+        ? rows.reduce((sum, row) => sum + row[field], 0) : null;
+    }
+    return result;
+  };
+  const parts = (row) => [
+    Math.max(0, row.input - row.cachedInput - row.cacheWrite),
+    row.cachedInput, row.cacheWrite, Math.max(0, row.output - row.reasoning), row.reasoning,
+  ];
+  const state = {
+    mode: "week", anchor: today(), start: dateKey(weekStart(today())),
+    end: dateKey(weekStart(today()) + 6 * dayMs), selected: null,
+    data: null, days: new Map(), bars: new Map(),
+  };
+  startInput.value = state.start;
+  endInput.value = state.end;
+
+  const getRange = () => {
+    if (state.mode === "custom") {
+      const start = parseDay(startInput.value);
+      const end = parseDay(endInput.value);
+      if (start === null || end === null || start > end) return null;
+      return [start, end];
+    }
+    if (state.mode === "week") {
+      const start = weekStart(state.anchor);
+      return [start, start + 6 * dayMs];
+    }
+    const start = monthStart(state.anchor);
+    return [start, monthStart(start, 1) - dayMs];
+  };
+
+  const addText = (parent, tag, className, value) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    element.textContent = value;
+    parent.appendChild(element);
+    return element;
+  };
+  const renderDetail = () => {
+    const entry = state.days.get(state.selected);
+    detail.replaceChildren();
+    if (!entry || !entry.models.length) {
+      addText(detail, "p", "ds-history-empty", state.selected ? `${state.selected} 暂无用量记录` : "悬停或聚焦柱形查看当日明细");
+      return;
+    }
+    const heading = addText(detail, "div", "ds-history-detail-head", "");
+    addText(heading, "strong", "", state.selected);
+    addText(heading, "span", "", `${count(entry.totals.total)} Token · API ≈ ${money(entry.totals.usd)}`);
+    for (const row of entry.models) {
+      const model = addText(detail, "div", "ds-history-model", "");
+      const modelHead = addText(model, "div", "ds-history-model-head", "");
+      const name = typeof row.model === "string" && row.model !== "unknown" ? row.model : "未识别模型";
+      addText(modelHead, "strong", "", name);
+      addText(modelHead, "span", "", `${count(row.total)} Token · ${money(row.usd)}`);
+      const rows = [
+        ["输入（含缓存）", row.input, null, false],
+        ["普通输入", Math.max(0, row.input - row.cachedInput - row.cacheWrite), row.inputUsd, true],
+        ["缓存命中", row.cachedInput, row.cachedUsd, true],
+        ["缓存写入", row.cacheWrite, row.writeUsd, true],
+        ["输出（含推理）", row.output, row.outputUsd, true],
+        ["普通输出", Math.max(0, row.output - row.reasoning), null, false],
+        ["其中推理", row.reasoning, null, false],
+      ];
+      const facts = addText(model, "div", "ds-history-facts", "");
+      for (const [label, value, price, priced] of rows) {
+        const fact = addText(facts, "div", "", "");
+        addText(fact, "span", "", label);
+        addText(fact, "b", "", `${count(value)}${priced ? ` · ${money(price)}` : ""}`);
+      }
+    }
+  };
+  const selectDay = (key) => {
+    if (!state.days.has(key) || state.selected === key) return;
+    state.bars.get(state.selected)?.setAttribute("aria-pressed", "false");
+    state.selected = key;
+    state.bars.get(key)?.setAttribute("aria-pressed", "true");
+    renderDetail();
+  };
+  const makeBar = (key) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ds-history-day";
+    button.dataset.historyDay = key;
+    const bars = addText(button, "span", "ds-history-stack", "");
+    for (const className of ["hc-input", "hc-cached", "hc-write", "hc-output", "hc-reasoning"]) {
+      addText(bars, "span", className, "");
+    }
+    const date = new Date(parseDay(key));
+    addText(button, "span", "ds-history-day-label", `${date.getUTCMonth() + 1}/${date.getUTCDate()}`);
+    addText(button, "small", "ds-history-weekday", weekdays[date.getUTCDay()]);
+    return button;
+  };
+  const render = (resetScroll = false) => {
+    const range = getRange();
+    error.hidden = Boolean(range);
+    error.textContent = range ? "" : "请选择有效的起止日期，结束日期不能早于开始日期。";
+    for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.historyMode === state.mode));
+    custom.hidden = state.mode !== "custom";
+    previous.hidden = next.hidden = state.mode === "custom";
+    pricing.hidden = !range;
+    if (!range) return;
+    const [start, end] = range;
+    rangeLabel.textContent = `${dateKey(start)}  —  ${dateKey(end)}`;
+    if (state.mode !== "custom") {
+      const label = state.mode === "week" ? "周" : "月";
+      previous.setAttribute("aria-label", `上一${label}`);
+      next.setAttribute("aria-label", `下一${label}`);
+      next.disabled = state.mode === "week" ? weekStart(state.anchor) >= weekStart(today()) : monthStart(state.anchor) >= monthStart(today());
+    }
+    const firstKey = dateKey(start), lastKey = dateKey(end);
+    const grouped = new Map();
+    for (const day of state.data?.days || []) {
+      if (day.day < firstKey || day.day > lastKey || parseDay(day.day) === null || !Array.isArray(day.models)) continue;
+      if (!grouped.has(day.day)) grouped.set(day.day, []);
+      grouped.get(day.day).push(...day.models);
+    }
+    const sparse = (end - start) / dayMs > 366;
+    const keys = sparse ? [...grouped.keys()].sort() : [];
+    if (!sparse) for (let time = start; time <= end; time += dayMs) keys.push(dateKey(time));
+    state.days = new Map(keys.map((key) => {
+      const models = grouped.get(key) || [];
+      return [key, { models, totals: sumRows(models) }];
+    }));
+    const allRows = [...grouped.values()].flat();
+    pricing.innerHTML = subscriptionTable(allRows);
+    const totals = sumRows(allRows);
+    const max = Math.max(0, ...[...state.days.values()].map((day) => parts(day.totals).reduce((a, b) => a + b, 0)));
+    totalLabel.textContent = allRows.length ? count(totals.total) : "—";
+    costLabel.textContent = `API ≈ ${money(totals.usd)}`;
+    peak.textContent = max ? `日峰值 ${formatTokens(max)} Token` : "";
+    const messages = [];
+    if (state.data?.loading) messages.push("正在读取历史记录");
+    if (state.data?.partial) messages.push("记录不完整，用量可能偏低");
+    if (!allRows.length && !state.data?.loading) messages.push("此范围暂无记录");
+    if (allRows.length && totals.usd === null) messages.push("部分模型价格未知");
+    if (sparse) messages.push("长日期范围仅显示有记录的日期");
+    status.textContent = messages.join(" · ");
+
+    const keySet = new Set(keys);
+    for (const [key, button] of state.bars) {
+      if (!keySet.has(key)) {
+        button.remove();
+        state.bars.delete(key);
+      }
+    }
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index];
+      let button = state.bars.get(key);
+      if (!button) {
+        button = makeBar(key);
+        state.bars.set(key, button);
+      }
+      if (columns.children[index] !== button) columns.insertBefore(button, columns.children[index] || null);
+      const entry = state.days.get(key);
+      const values = parts(entry.totals);
+      button.dataset.empty = String(!values.some(Boolean));
+      const spans = button.querySelector(".ds-history-stack").children;
+      values.forEach((value, position) => { spans[position].style.height = max ? `${value / max * 100}%` : "0%"; });
+      button.setAttribute("aria-label", `${key}，${count(entry.totals.total)} Token，API 估算 ${money(entry.totals.usd)}`);
+    }
+    if (!state.days.has(state.selected)) {
+      const todayKey = dateKey(today());
+      state.selected = state.days.has(todayKey) ? todayKey : ([...keys].reverse().find((key) => grouped.has(key)) || keys[0] || null);
+    }
+    for (const [key, button] of state.bars) button.setAttribute("aria-pressed", String(key === state.selected));
+    renderDetail();
+    if (resetScroll) scroll.scrollLeft = 0;
+  };
+
+  for (const button of modes) button.addEventListener("click", () => {
+    if (state.mode === button.dataset.historyMode) return;
+    state.mode = button.dataset.historyMode;
+    render(true);
+  });
+  for (const button of [previous, next]) button.addEventListener("click", () => {
+    const step = Number(button.dataset.historyStep);
+    state.anchor = state.mode === "week" ? state.anchor + step * 7 * dayMs : monthStart(state.anchor, step);
+    render(true);
+  });
+  for (const input of [startInput, endInput]) input.addEventListener("change", () => render(true));
+  columns.addEventListener("pointerover", (event) => {
+    const button = event.target.closest("[data-history-day]");
+    if (button) selectDay(button.dataset.historyDay);
+  });
+  columns.addEventListener("focusin", (event) => {
+    const button = event.target.closest("[data-history-day]");
+    if (button) selectDay(button.dataset.historyDay);
+  });
+  columns.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-history-day]");
+    if (button) selectDay(button.dataset.historyDay);
+  });
+  return { update(data) { state.data = data; render(); } };
+};
+
+const historyCss = `
+  .ds-history { min-width:0; padding:14px; border:1px solid rgba(45,75,65,.12); border-radius:14px; color:#1b302b; background:rgba(245,252,247,.64); font-variant-numeric:tabular-nums; }
+  .ds-history[hidden],.ds-history [hidden] { display:none !important; }
+  .ds-history-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  .ds-history-head small { display:block; color:#536f62; font-size:10px; font-weight:650; letter-spacing:.05em; }
+  .ds-history-head h3 { margin:3px 0 0; font-size:16px; line-height:22px; }
+  .ds-token-unit { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:13px; }
+  .ds-history-modes { display:flex; flex:none; padding:3px; border-radius:12px; background:rgba(65,112,89,.1); }
+  .ds-history-modes button,.ds-history-nav button { border:0; color:inherit; cursor:pointer; }
+  .ds-history-modes button { min-width:43px; height:29px; padding:0 9px; border-radius:9px; background:transparent; font-size:12px; font-weight:600; }
+  .ds-history-modes button[aria-pressed="true"] { color:#173e2d; background:#fff; box-shadow:0 1px 4px rgba(28,67,49,.13); }
+  .ds-history button:focus-visible,.ds-history input:focus-visible,.ds-history-scroll:focus-visible { outline:2px solid #287b58; outline-offset:2px; }
+  .ds-history-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; }
+  .ds-history-nav strong { font-size:12px; text-align:center; }
+  .ds-history-nav button { width:30px; height:30px; flex:none; border-radius:9px; background:rgba(61,105,82,.09); font-size:23px; line-height:1; }
+  .ds-history-nav button:hover:not(:disabled) { background:rgba(61,105,82,.17); }
+  .ds-history-nav button:disabled { opacity:.35; cursor:default; }
+  .ds-history-custom { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .ds-history-custom label { display:flex; flex:1 1 150px; align-items:center; gap:6px; min-width:0; font-size:11px; color:#526b60; }
+  .ds-history-custom input { min-width:0; width:100%; height:32px; padding:0 6px; border:1px solid rgba(51,92,70,.22); border-radius:8px; background:rgba(255,255,255,.68); color:#1b302b; font-size:12px; }
+  .ds-history-error { margin:7px 0 0; color:#a13737; font-size:11px; }
+  .ds-history-summary { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin-top:12px; }
+  .ds-history-summary strong { font-size:22px; line-height:1.2; letter-spacing:-.03em; }
+  .ds-history-summary span,.ds-history-cost { font-size:12px; color:#526b60; }
+  .ds-history-cost { font-weight:650; }
+  .ds-history-meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; min-height:20px; margin-top:5px; color:#5a7167; font-size:10px; }
+  .ds-history-scroll { max-width:100%; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:thin; }
+  .ds-history-columns { display:flex; align-items:stretch; gap:8px; width:max-content; min-width:100%; padding:2px 4px 5px; background:repeating-linear-gradient(to top,transparent 0,transparent 31px,rgba(53,88,71,.10) 32px,transparent 33px) 0 0/100% 132px no-repeat; }
+  .ds-history-day { display:flex; flex-direction:column; align-items:center; flex:0 0 50px; width:50px; padding:2px 2px 4px; border:0; border-radius:9px; color:#314d3e; background:transparent; cursor:pointer; }
+  .ds-history-day:hover,.ds-history-day[aria-pressed="true"] { background:rgba(63,120,88,.1); }
+  .ds-history-stack { display:flex; flex-direction:column-reverse; justify-content:flex-start; align-items:stretch; width:27px; height:126px; border-bottom:1px solid rgba(42,84,60,.22); }
+  .ds-history-stack span { display:block; flex:none; min-height:0; }
+  .ds-history-day[data-empty="true"] .ds-history-stack { background:linear-gradient(to top,rgba(78,116,91,.2) 0 2px,transparent 2px); }
+  .ds-history-day-label { margin-top:5px; font-size:11px; font-weight:650; }
+  .ds-history-weekday { margin-top:2px; color:#6a8073; font-size:10px; }
+  .ds-history .hc-input { background:#477bbe; }.ds-history .hc-cached { background:#49a27c; }.ds-history .hc-write { background:#c28b35; }.ds-history .hc-output { background:#8d72b6; }.ds-history .hc-reasoning { background:#c8697c; }
+  .ds-history-legend { display:flex; flex-wrap:wrap; gap:5px 11px; margin:10px 0; color:#526b60; font-size:10px; }
+  .ds-history-legend span { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+  .ds-history-legend i { display:inline-block; width:8px; height:8px; border-radius:3px; }
+  .ds-history-detail { padding:10px 11px; border-radius:11px; background:rgba(255,255,255,.62); font-size:11px; }
+  .ds-history-detail-head,.ds-history-model-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; }
+  .ds-history-detail-head span,.ds-history-model-head span { color:#5b7265; }
+  .ds-history-model { margin-top:8px; padding-top:8px; border-top:1px solid rgba(43,84,60,.1); }
+  .ds-history-model-head strong { min-width:0; overflow-wrap:anywhere; }
+  .ds-history-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:4px 12px; margin-top:7px; }
+  .ds-history-facts div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px; }.ds-history-facts span { color:#62796d; }.ds-history-facts b { font-weight:600; }
+  .ds-history-empty,.ds-history-note { margin:0; color:#60766a; font-size:11px; line-height:1.5; }
+  .ds-history-note { margin-top:9px; }
+`;
+
   const controlCss = `
+    ${historyCss}
+    .panel:has([data-page="usage"]:not([hidden])) { width:min(650px,calc(100vw - 28px)); }
+    .history-host,.usage-detail,.pricing { min-width:0; overflow-x:auto; }
+    .pricing table { width:100%; white-space:nowrap; text-align:right; margin:6px 0; font-size:11px; }
+    .pricing th:first-child { text-align:left; }
+    .effort-capsule[data-note]::before { content:attr(data-note); position:absolute; bottom:28px; left:50%; translate:-50% 0; white-space:nowrap; background:#fffffff5; color:#111; border-radius:9px; padding:4px 8px; font-size:11px; pointer-events:none; }
     :host {
       all: initial;
       position: fixed;
@@ -1631,7 +3992,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher,.usage-meter,.panel { pointer-events: auto; }
     .task-island {
       position:fixed; left:50%; top:6px; translate:-50% 0; z-index:721;
-      width:122px; height:25px; border-radius:20px; overflow:hidden;
+      width:min(500px,98vw); height:25px; border-radius:20px; overflow:hidden;
       background:rgb(225 246 236 / .52); color:#142d29; pointer-events:auto;
       backdrop-filter:var(--dream-filter-sidebar,blur(26px) saturate(1.24));
       box-shadow:0 2px 9px #142e2226,inset 0 1px #fff7;
@@ -1639,43 +4000,91 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       -webkit-app-region:no-drag; app-region:no-drag; --signal:#00865d;
     }
     .island-trigger {
-      display:flex; align-items:center; justify-content:center; gap:8px;
-      width:100%; height:100%; padding:0 12px; border:none; background:none;
+      display:flex; align-items:center; justify-content:center; gap:6px;
+      width:100%; height:100%; padding:0 10px; border:none; background:none;
       cursor:pointer; white-space:nowrap;
     }
-    .island-counts { display:flex; gap:7px; }
+    .island-counts { display:flex; gap:4px; flex:none; }
+    .island-quotas { display:flex; gap:4px; min-width:0; flex:none; }
+    .island-quotas [data-island-quota] {
+      height:19px; display:flex; align-items:center; padding:0 6px; border-radius:10px;
+      font:700 10px/1 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
+      border:1px solid #2c7a5a55; background:#ffffff80; color:#165b46; white-space:nowrap;
+    }
+    .island-quotas [data-island-quota="chatgpt"][data-state="exhausted"] { color:#a60d35; border-color:#f1496066; background:#fff1f3cc; }
+    .island-quotas [data-island-quota="opencode"][data-state="partial"] { color:#8a4600; border-color:#f38b1266; }
+    .island-quotas [data-island-quota][data-state="unavailable"] { opacity:.65; }
+    .task-island[data-expanded] .island-quotas { display:none; }
     .island-counts span {
-      width:20px; height:20px; display:grid; place-items:center; border-radius:50%;
+      height:20px; display:flex; align-items:center; gap:2px; padding:0 4px; border-radius:10px;
       font:700 11px/1 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
       border:1.6px solid var(--ring); background:#fff9; box-shadow:0 0 4px color-mix(in srgb,var(--ring) 28%,transparent);
     }
+    .island-counts span::before { content:attr(title); font-weight:600; }
     [data-count="running"] { --ring:#397df6; color:#1447ae; }
     [data-count="done"] { --ring:#00a46b; color:#006641; }
     [data-count="input"] { --ring:#f38b12; color:#8a4600; }
     [data-count="failed"] { --ring:#f14960; color:#a60d35; }
     .task-island[data-expanded] .island-counts,
     .task-island:not([data-expanded]) :is(.island-label,.island-signal) { display:none; }
-    .task-island[data-tiny]:not([data-expanded],[data-open]) { width:104px; }
-    .task-island[data-tiny] .island-counts { gap:3px; }
+    [data-dot-sent] { --ring:#8c62d5; color:#593195; font:600 11px/1.3 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .island-counts [data-dot-sent]::before,.usage-meter [data-dot-sent]::before {
+      content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--ring); margin-right:3px;
+    }
+    .usage-meter:not([hidden]) { display:flex; align-items:center; gap:7px; }
+    .usage-meter [data-dot-sent],.island-board header [data-dot-sent],.island-board header [data-dot-toggle] {
+      cursor:pointer; padding:3px 6px; border:none; border-radius:10px; background:#ffffff65; font-size:11px;
+    }
+    .island-board header { flex-wrap:wrap; gap:5px; }
+    .island-board header [data-auto-authorize] { padding:5px 10px; font:600 12px system-ui; }
+    .island-board header [data-auto-authorize][aria-pressed=true] { background:#cbf5e2; color:#075940; }
+    .dot-list button { display:grid; width:100%; text-align:left; gap:6px; padding:14px; min-height:100px; margin-bottom:9px; }
+    .dot-list time { color:#593195; font:600 12px system-ui; }
+    @media screen and (forced-colors:none) {
+      .task-island[data-open] .dot-list span, .task-island[data-kind="dot"] .island-title {
+        background-image:linear-gradient(90deg,var(--nahida-ink,#ce1748,#008044,#174de1,#8621d2),var(--nahida-start,#ce1748));
+        background-size:240px 100%; background-clip:text; -webkit-text-fill-color:transparent;
+        text-shadow:0 0 2px var(--nahida-halo);
+      }
+    }
+    @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+      .task-island[data-open] .dot-list span { animation:effort-ink-flow 3s steps(90) infinite; }
+    }
+    .dot-list span { font:14px/1.55 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+    @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
+    @media (max-width:520px) { .task-island { width:98vw; } .island-quotas [data-island-quota] { padding:0 4px; font-size:9px; } }
+    @media (max-width:540px) { .island-counts span { padding:0 2px; font-size:10px; } }
     .task-island[data-open] {
-      width:min(1000px,94vw); height:min(640px,76dvh); left:50% !important; top:6px !important;
-      border-radius:30px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
+      width:min(1240px,96vw); height:min(600px,78dvh); left:50% !important; top:40px !important;
+      border-radius:20px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
     }
     .task-island[data-open] .island-trigger { display:none; }
     .island-board {
-      width:min(1000px,94vw); height:min(640px,76dvh); overflow:auto; padding:20px 24px 26px;
+      width:min(1240px,96vw); height:min(600px,78dvh); overflow:auto; padding:16px 20px 22px;
       position:absolute; top:0; left:50%; translate:-50% 0;
     }
     .island-board[inert] { visibility:hidden; }
     .island-board header { display:flex; align-items:center; justify-content:space-between; font-size:16px; font-weight:650; }
     .island-board button { cursor:pointer; border:0; border-radius:14px; background:#ffffff74; }
-    .island-board header button { width:28px; height:28px; font-size:19px; }
+    .island-board header .island-close { width:28px; height:28px; font-size:19px; }
     .island-board h3,.island-board p,.island-board [role=status] { margin:12px 2px 7px; font-size:12px; }
     .island-board [role=status]:empty { display:none; }
-    .island-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr)); gap:8px; }
-    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:18px; min-height:90px; align-content:center; text-align:left; }
+    .island-columns { display:grid; grid-template-columns:repeat(4,minmax(150px,1fr)) minmax(180px,.9fr) minmax(200px,1.15fr); gap:10px; }
+    .island-groups { display:contents; }
+    .quota-column { min-width:0; }
+    .quota-column h3 { color:#096753; }
+    .quota-list { display:grid; gap:9px; }
+    .island-board .quota-row { display:grid; gap:5px; padding:13px; border-radius:14px; background:#ffffff74; }
+    .island-board .quota-row span { font-size:12px; color:#435b54; }
+    .island-board .quota-row b { font-size:17px; color:#0d5a46; font-variant-numeric:tabular-nums; }
+    .island-board .quota-row small { font-size:11px; line-height:1.45; color:#435b54; overflow-wrap:anywhere; }
+    .dot-column { min-width:0; }
+    .dot-column h3 { color:#593195; }
+    .island-group { min-width:0; }
+    .island-grid { display:grid; gap:9px; }
+    .island-grid button { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:14px; min-height:100px; align-content:center; text-align:left; }
     .island-grid strong,.island-grid small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .island-grid strong { font-size:14px; }
+    .island-grid strong { font-size:15px; white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
     .island-grid small { grid-column:1/-1; color:#435b54; font-size:12px; }
     .island-grid small:empty { display:none; }
     .island-grid span { font-size:12px; color:#096753; }
@@ -1704,6 +4113,30 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       color:var(--ds-text, var(--color-text-secondary, currentColor)); font:500 11px/18px system-ui,sans-serif;
       font-variant-numeric:tabular-nums; white-space:pre; overflow:hidden; text-overflow:ellipsis;
       cursor:help; user-select:none; z-index:718; }
+    .effort-capsule { position:fixed; transform:translate(-50%,-50%); z-index:718; height:22px; padding:1px;
+      display:flex; align-items:stretch; border-radius:999px; pointer-events:auto;
+      background:rgba(255,255,255,.34); box-shadow:inset 0 1px rgba(255,255,255,.72),0 2px 9px rgba(9,39,32,.14);
+      -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
+      cursor:pointer; user-select:none; touch-action:none; }
+    .effort-capsule[hidden] { display:none; }
+    .effort-capsule[data-shell="dark"] {
+      background:rgba(255,255,255,.75); box-shadow:inset 0 1px rgba(255,255,255,.2),0 2px 10px rgba(0,0,0,.24); }
+    .effort-label { position:relative; z-index:2; flex:1 1 0; min-width:0; display:grid; place-items:center;
+      font:600 1em/1 system-ui,sans-serif; letter-spacing:.02em; white-space:nowrap;
+      color:#000; }
+    .effort-capsule[data-shell="dark"] .effort-label { color:#000; }
+    .effort-label[data-active] { color:transparent; font-weight:700;
+      background-image:linear-gradient(90deg,#18b58b,#39c8ef,#8067ff,#f05baf,#ffab45,#83d445,#18b58b);
+      background-size:240px 100%; background-clip:text; -webkit-background-clip:text;
+      -webkit-text-fill-color:transparent; animation:effort-ink-flow 3.2s linear infinite; }
+    .effort-thumb { position:absolute; left:1px; top:1px; bottom:1px; z-index:1; border-radius:999px;
+      overflow:visible; pointer-events:none; will-change:transform;
+      transition:transform .46s linear(0,.23 8%,.67 18%,.96 29%,1.055 41%,1.023 57%,.992 73%,1),width .22s ease; }
+    .effort-capsule[data-dragging="true"] .effort-thumb { transition:none; }
+    .effort-thumb-ring { position:absolute; inset:0; display:block; width:100%; height:100%;
+      overflow:visible; }
+    @keyframes effort-ink-flow { to { background-position:-240px 50%; } }
+    @media (prefers-reduced-motion: reduce) { .effort-label[data-active] { animation:none; } }
     .usage-meter { position:fixed; top:7px; right:266px; z-index:719; width:max-content; height:28px; padding:3px 8px; border:0; border-radius:10px; color:#111; background:transparent; -webkit-backdrop-filter:blur(26px) saturate(1.24); backdrop-filter:blur(26px) saturate(1.24); box-shadow:none; cursor:pointer; }
     .usage-compact button,.usage-tabs button { border:0; border-radius:8px; background:transparent; font-size:11px; font-weight:600; cursor:pointer; padding:4px 6px; white-space:nowrap; }
     .usage-compact button:hover,.usage-tabs button[aria-pressed="true"],.usage-window[data-usage]:hover { background:rgba(255,255,255,.46); }
@@ -1843,6 +4276,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const button = event.target.closest("button,[data-tab],.usage-meter");
     if (!button) return;
     if (button.classList.contains("launcher")) return setPanelOpen(!panelOpen);
+    if (button.hasAttribute("data-token-unit")) return selectTokenUnit(button);
     const usageTarget = event.target.closest("[data-usage]");
     if (usageTarget) {
       usageView = usageTarget.dataset.usage;
@@ -2239,6 +4673,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
     installIsland();
+    installNewChat();
     shadow.addEventListener("click", onShadowClick);
     shadow.addEventListener("keydown", event => {
       if (event.target.matches('[data-usage][role="button"]') && ["Enter", " "].includes(event.key)) {
@@ -2293,8 +4728,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     await configureMediaNode();
     if (destroyed) return;
     renderUsage();
+    quotaIsolationStart();
     scheduleDragOverlayRelease();
     reconcileCapabilityCards();
+    scheduleTurnSync();
   };
 
   const updateTurn = (id, turn) => {
@@ -2305,22 +4742,32 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const updateUsage = (next) => {
     if (next && typeof next === "object") {
+      if (next.subscription?.goTokens) goReference = estimateGoRate(next.subscription,next.openCode || [],next.history,isGo);
       if (Array.isArray(next.analytics?.completed)) recentCompletions = next.analytics.completed;
       usageSnapshot = next;
       runtime.usage = next;
     }
     if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
     else if (!document.hidden) renderIslandBoard();
+    renderIslandQuotas();
   };
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    quotaIsolationCleanup();
+    removeComposerActions();
+    removeAuthorizationReply();
     clearTimeout(islandTimer);
     islandResize?.disconnect();
+    dotObserver?.disconnect();
+    releaseDotFeed();
+    if (dotFrame) cancelAnimationFrame(dotFrame);
     islandStatusObserver?.disconnect();
     if (island) document.removeEventListener("pointerdown", outsideIsland, true);
     if (island) document.removeEventListener("click", onSidebarVisit, true);
     window.removeEventListener("message", onTaskEvent);
+    clearRetries();
+    removeNewChat();
     tabFade?.cancel();
     tabFade = null;
     if (destroyed) return;
@@ -2346,6 +4793,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     splitObserver?.disconnect();
     clearInk();
     turnResize?.disconnect();
+    clearTimeout(turnSyncTimer);
+    cancelRestart();
+    clearTimeout(noticeTimer);
+    effortCapsule = null;
+    effortThumb = null;
+    effortLabels = [];
     window.removeEventListener("scroll", positionTurnMeter, true);
     window.removeEventListener("resize", positionTurnMeter);
     browserObserver?.disconnect();

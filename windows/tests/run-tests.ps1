@@ -1021,9 +1021,17 @@ try {
     throw 'An invalid packaged-app application ID was accepted.'
   }
   $fakeManifest.Package.Applications.Application[1].Id = 'App'
-  $fakeManifest.Package.Applications.Application += [pscustomobject]@{ Id = 'Duplicate'; Executable = 'app\ChatGPT.exe' }
+  $fakeManifest.Package.Applications.Application += @(
+    [pscustomobject]@{ Id = 'Skydive'; Executable = 'app/ChatGPT.exe' },
+    [pscustomobject]@{ Id = 'Duplicate'; Executable = 'app\ChatGPT.exe' }
+  )
+  $primaryInstall = ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest
+  if ($null -eq $primaryInstall -or $primaryInstall.AppUserModelId -cne 'OpenAI.Codex_test!App') {
+    throw 'A primary App entry was not selected when companion entries share its executable.'
+  }
+  $fakeManifest.Package.Applications.Application[-1].Id = 'App'
   if ($null -ne (ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest)) {
-    throw 'An ambiguous packaged-app manifest was accepted.'
+    throw 'An ambiguous duplicated primary App entry was accepted.'
   }
   $fakeManifest.Package.Applications.Application = @($fakeManifest.Package.Applications.Application[0..1])
   $fakePackage.SignatureKind = 'Developer'
@@ -1172,7 +1180,7 @@ try {
   foreach ($releaseAsset in @(
     'dream-skin.css', 'renderer-inject.js', 'safe-css-policy.json', 'safe-css-validator.mjs', 'selectors.json',
     'codex-dream-skin.ico', 'nahida-dream-skin.png', 'control-center.js', 'cdp-json.mjs', 'renderer-readiness.mjs',
-    'theme-package-validator.mjs', 'theme-preferences.mjs', 'appearance-presets.json'
+    'theme-package-validator.mjs', 'theme-preferences.mjs', 'appearance-presets.json', 'quota-isolation.mjs'
   )) {
     Copy-Item -LiteralPath (Join-Path $Root "assets\$releaseAsset") `
       -Destination $releaseFixtureAssets -Force
@@ -1695,6 +1703,12 @@ try {
   $imageMetadataTest = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
     (Join-Path $PSScriptRoot 'image-metadata.test.mjs'))
   if ($imageMetadataTest.ExitCode -ne 0) { throw 'Image metadata regression test failed.' }
+  $quotaIsolationTest = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
+    (Join-Path $PSScriptRoot 'quota-isolation.test.mjs'))
+  if ($quotaIsolationTest.ExitCode -ne 0) {
+    $quotaIsolationDetail = ($quotaIsolationTest.Output -join "`n").Trim()
+    throw "Quota isolation regression test failed.`n$quotaIsolationDetail"
+  }
 
   Write-Host 'PASS: config transactions, restore scoping, state safety, argument quoting, and loopback CDP validation.'
 } finally {

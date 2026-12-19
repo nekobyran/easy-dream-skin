@@ -29,6 +29,12 @@ runtime/*
 !runtime/theme-package-validator.mjs
 !runtime/validate-safe-css-file.mjs
 
+!runtime/usage-chart.js
+!runtime/turn-retry.js
+!runtime/new-chat.js
+!runtime/dot-history.js
+!runtime/quota-isolation.js
+!runtime/quota-isolation.mjs
 # local agent context
 TASK_PROGRESS.md
 .local-evidence/

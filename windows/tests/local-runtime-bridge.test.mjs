@@ -203,14 +203,42 @@ try {
   const monitor = watch();
   await monitor.tick(80);
   assert.equal(monitor.status, null);
+  assert.deepEqual(monitor.windows.map(w => [w.label,w.remainingPercent]), [["7d",80]]);
+  assert.equal(probes, 0);
   await fs.writeFile(path.join(root, "weekly-probe.enabled"), Buffer.from([1]));
   await monitor.tick(80);
   assert.equal(probes, 0);
   quota = week(0);
   await Promise.all([monitor.tick(100), monitor.tick(100)]);
   assert.equal(monitor.status.result, "decreased");
+  assert.equal(monitor.windows[0].remainingPercent, 99);
   await watch().tick(100);
   assert.equal(probes, 1);
+  for (const stage of ["thread_start","turn_start","turn_failed"]) {
+    const account = "fixture-" + stage;
+    let attempts = 0;
+    const simulate = async (_, dir, run) => run(async () => quota, async () => {
+      if (++attempts === 1) throw Object.assign(new Error("fixture"), { stage, rpcCode:-32001 });
+      return { ...week(0,account), replied:true };
+    });
+    const probeMonitor = () => weeklyMonitor(root,"fixture",() => true,simulate);
+    quota = week(40,account);
+    await probeMonitor().tick(60);
+    quota = week(0,account);
+    const raised = probeMonitor();
+    await raised.tick(100);
+    await probeMonitor().tick(100);
+    if (stage === "thread_start") {
+      assert.equal(attempts,2);
+      assert.equal(raised.status.result,"completed");
+      assert.equal(raised.status.probeInfo.replied,true);
+    } else {
+      assert.equal(attempts,1);
+      assert.equal(raised.status.result,"failed");
+      assert.equal(raised.status.probeInfo.stage,stage);
+      assert.equal(raised.status.probeInfo.rpcCode,-32001);
+    }
+  }
   const checkpoint = path.join(root, "desktop-turns.json");
   const id = "019abcde-1234-4567-8abc-0123456789ab";
   const turn = "019abcde-1234-4567-8abc-0123456789ac";

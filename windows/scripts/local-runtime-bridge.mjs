@@ -483,17 +483,25 @@ const standardRates = new Map([
   ["gpt-5.4", [2.5, 0.25, 15]], ["gpt-5.4-mini", [0.75, 0.075, 4.5]],
 ]);
 
-function requestCost(model, usage) {
-  const rate = standardRates.get(model);
+function requestCostParts(model, usage) {
+  const name = typeof model === "string" && model.startsWith("codex/") ? model.slice(6) : model;
+  const rate = standardRates.get(name);
   if (!rate) return null;
   const [input, hit, output] = rate;
-  const long = !model.startsWith("opencode-go/") && usage.input_tokens > 272000;
+  const long = !name.startsWith("opencode-go/") && usage.input_tokens > 272000;
   const cached = usage.cached_input_tokens ?? 0;
   const written = usage.cache_write_input_tokens ?? 0;
   const normal = usage.input_tokens - cached - written;
   if (![normal, cached, written, usage.output_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
-  return ((normal * input + cached * hit + written * input * 1.25) * (long ? 2 : 1)
-    + usage.output_tokens * output * (long ? 1.5 : 1)) / 1e6;
+  const inputUsd = normal * input * (long ? 2 : 1) / 1e6;
+  const cachedUsd = cached * hit * (long ? 2 : 1) / 1e6;
+  const writeUsd = written * input * 1.25 * (long ? 2 : 1) / 1e6;
+  const outputUsd = usage.output_tokens * output * (long ? 1.5 : 1) / 1e6;
+  return { inputUsd, cachedUsd, writeUsd, outputUsd, usd: inputUsd + cachedUsd + writeUsd + outputUsd };
+}
+
+function requestCost(model, usage) {
+  return requestCostParts(model, usage)?.usd ?? null;
 }
 
 function applyTurnRecords(state, text) {
@@ -504,11 +512,18 @@ function applyTurnRecords(state, text) {
     const data = record.payload;
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
-    if (record.type === "turn_context") { state.model = data.model; continue; }
+    if (record.type === "turn_context") {
+      state.model = data.model;
+      state.requestedModel = data.model;
+      state.requestedEffort = data.effort;
+      continue;
+    }
     if (record.type !== "event_msg") continue;
     if (data.type === "task_started") {
       state.turn = { start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
       state.model = null;
+      state.requestedModel = null;
+      state.requestedEffort = null;
     } else if (state.turn && ["task_complete", "turn_aborted"].includes(data.type)) {
       state.turn.end = time;
     } else if (data.type === "token_count") {
@@ -548,7 +563,9 @@ function turnResult(state, live = false) {
   }
   const result = { tps: turn.sample && seconds > 0 ? turn.output / seconds : null,
     tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
-  return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end) } : result;
+  return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end),
+    model: typeof state.requestedModel === "string" ? state.requestedModel : null,
+    effort: typeof state.requestedEffort === "string" ? state.requestedEffort : null } : result;
 }
 
 export function summarizeTurn(text) {
@@ -812,7 +829,260 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
 
 }
 
-export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set()) {
+const MAX_HISTORY_FILES = 16000;
+const MAX_HISTORY_BUCKETS = 64000;
+const MAX_HISTORY_LINE_BYTES = 1024 * 1024;
+const HISTORY_CHUNK_BYTES = 64 * 1024;
+const HISTORY_RESCAN_MS = 10000;
+const historyFields = ["input", "cachedInput", "cacheWrite", "output", "reasoning", "total",
+  "usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
+const historyPriceFields = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
+
+// Scan all session dates outside the refresh path. Keep only counters and the
+// read position for each file, so a growing rollout is never counted twice.
+function createUsageHistory(codexHome) {
+  const files = new Map();
+  const totals = new Map();
+  let buckets = 0, revision = 0, snapshotRevision = -1, days = [];
+  let loading = false, partial = false, scanPartial = false, scanDirectoryError = false;
+  let nextScan = 0, stopped = false;
+  const empty = (day, model) => Object.fromEntries([
+    ["day", day], ["model", model], ["unknownPrice", 0], ...historyFields.map(key => [key, 0]),
+  ]);
+  const removeFile = item => {
+    for (const [key, row] of item.buckets) {
+      const total = totals.get(key);
+      for (const field of historyFields) total[field] -= row[field];
+      total.unknownPrice -= row.unknownPrice;
+      if (--total.references === 0) totals.delete(key);
+      buckets--;
+    }
+    revision++;
+  };
+  const markFilePartial = item => { item.partial = true; scanPartial = true; };
+  const consume = (item, text) => {
+    if (!/"(?:turn_context|task_started|token_count)"/.test(text)) return true;
+    let record;
+    try { record = JSON.parse(text); } catch { return false; }
+    const data = record?.payload;
+    if (record.type === "turn_context") {
+      if (typeof data?.model === "string" && data.model.length <= 256) item.model = data.model;
+      else item.model = null;
+      return true;
+    }
+    if ((record.type !== "event_msg" && record.type != null) || !data) return true;
+    if (data.type === "task_started") {
+      item.model = null;
+      return true;
+    }
+    if (data.type !== "token_count") return true;
+    const usage = data.info?.last_token_usage;
+    if (!usage || typeof usage !== "object") return true;
+    const number = key => usage[key] == null ? 0 : usage[key];
+    const input = number("input_tokens"), cachedInput = number("cached_input_tokens");
+    const cacheWrite = number("cache_write_input_tokens"), output = number("output_tokens");
+    const reasoning = number("reasoning_output_tokens");
+    const sum = usage.total_tokens == null ? input + output : usage.total_tokens;
+    if (![input, cachedInput, cacheWrite, output, reasoning, sum].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        cachedInput + cacheWrite > input || reasoning > output) {
+      markFilePartial(item);
+      return true;
+    }
+    const cumulative = data.info?.total_token_usage?.total_tokens;
+    if (Number.isSafeInteger(cumulative) && cumulative >= 0) {
+      if (cumulative === item.previous) return true;
+      item.previous = cumulative;
+      item.lastUsage = null;
+    } else {
+      // Without a cumulative total equal consecutive samples are ambiguous.
+      const signature = [input, cachedInput, cacheWrite, output, reasoning, sum].join(":");
+      markFilePartial(item);
+      if (signature === item.lastUsage) return true;
+      item.lastUsage = signature;
+    }
+    const day = typeof record.timestamp === "string" && record.timestamp
+      ? localDayKey(record.timestamp) : null;
+    if (!day) {
+      markFilePartial(item);
+      return true;
+    }
+    if (!input && !output && !sum) return true;
+    const model = item.model || "unknown", key = day + "\0" + model;
+    let row = item.buckets.get(key), aggregate = totals.get(key);
+    if (!row) {
+      if (buckets >= MAX_HISTORY_BUCKETS) {
+        markFilePartial(item);
+        return true;
+      }
+      row = empty(day, model);
+      item.buckets.set(key, row);
+      buckets++;
+      if (!aggregate) {
+        aggregate = { ...empty(day, model), references: 0 };
+        totals.set(key, aggregate);
+      }
+      aggregate.references++;
+    }
+    const cost = requestCostParts(model, {
+      input_tokens: input, cached_input_tokens: cachedInput, cache_write_input_tokens: cacheWrite,
+      output_tokens: output,
+    });
+    const values = { input, cachedInput, cacheWrite, output, reasoning, total: sum, ...cost };
+    for (const target of [row, aggregate]) {
+      for (const field of historyFields) target[field] += values[field] ?? 0;
+      if (!cost) target.unknownPrice++;
+    }
+    revision++;
+    return true;
+  };
+  const readFile = async (item, stat) => {
+    const handle = await fs.open(item.path, "r");
+    let position = item.offset, pending = Buffer.alloc(0), dropping = item.dropping;
+    try {
+      while (!stopped && position < stat.size) {
+        const chunk = Buffer.allocUnsafe(Math.min(HISTORY_CHUNK_BYTES, stat.size - position));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+        if (!bytesRead) break;
+        const start = position;
+        position += bytesRead;
+        let data = chunk.subarray(0, bytesRead);
+        if (dropping) {
+          const newline = data.indexOf(10);
+          if (newline < 0) {
+            item.offset = position;
+            continue;
+          }
+          item.offset = start + newline + 1;
+          data = data.subarray(newline + 1);
+          dropping = false;
+        }
+        pending = pending.length ? Buffer.concat([pending, data]) : data;
+        let newline;
+        while ((newline = pending.indexOf(10)) >= 0) {
+          const line = pending.subarray(0, newline);
+          if (line.length > MAX_HISTORY_LINE_BYTES) markFilePartial(item);
+          else if (!consume(item, line.toString("utf8"))) markFilePartial(item);
+          item.offset += newline + 1;
+          pending = pending.subarray(newline + 1);
+        }
+        if (pending.length > MAX_HISTORY_LINE_BYTES) {
+          markFilePartial(item);
+          item.offset = position;
+          pending = Buffer.alloc(0);
+          dropping = true;
+        }
+      }
+      if (!stopped && pending.length) {
+        // A complete final JSON record need not end with a newline. Otherwise
+        // reread only this unfinished line after the next append.
+        const tail = pending.toString("utf8");
+        try {
+          JSON.parse(tail);
+          if (!consume(item, tail)) markFilePartial(item);
+          item.offset = position;
+        } catch { /* An incomplete last line can be completed by the writer. */ }
+      }
+      item.dropping = dropping;
+      item.size = stat.size;
+      item.mtimeMs = stat.mtimeMs;
+    } finally {
+      await handle.close();
+    }
+  };
+  async function* walk(root, depth) {
+    let directory;
+    try { directory = await fs.opendir(root); }
+    catch (error) {
+      if (error?.code !== "ENOENT") scanPartial = scanDirectoryError = true;
+      return;
+    }
+    try {
+      for await (const entry of directory) {
+        if (stopped) return;
+        const fullPath = path.join(root, entry.name);
+        if (entry.isDirectory() && depth > 0) yield* walk(fullPath, depth - 1);
+        else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield fullPath;
+      }
+    } catch {
+      scanPartial = scanDirectoryError = true;
+    }
+  }
+  const scan = async () => {
+    const seen = new Set();
+    scanPartial = false;
+    scanDirectoryError = false;
+    for (const [root, depth] of [[path.join(codexHome, "sessions"), 4], [path.join(codexHome, "archived_sessions"), 1]]) {
+      for await (const filePath of walk(root, depth)) {
+        if (stopped) return;
+        const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(filePath)?.[1]?.toLowerCase();
+        const key = id || filePath;
+        if (seen.has(key)) continue;
+        let item = files.get(key);
+        if (!item && files.size >= MAX_HISTORY_FILES) {
+          scanPartial = true;
+          continue;
+        }
+        seen.add(key);
+        try {
+          const stat = await fs.stat(filePath);
+          if (!stat.isFile()) continue;
+          if (item && (item.path !== filePath || stat.size < item.size ||
+              (stat.size === item.size && stat.mtimeMs !== item.mtimeMs))) {
+            removeFile(item);
+            files.delete(key);
+            item = null;
+          }
+          if (!item) {
+            item = { path: filePath, offset: 0, size: -1, mtimeMs: -1, model: null,
+              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map() };
+            files.set(key, item);
+          }
+          if (stat.size !== item.size || stat.mtimeMs !== item.mtimeMs) await readFile(item, stat);
+        } catch {
+          scanPartial = true;
+        }
+      }
+    }
+    if (!scanDirectoryError) {
+      for (const [key, item] of files) {
+        if (seen.has(key)) continue;
+        removeFile(item);
+        files.delete(key);
+      }
+    }
+    partial = scanPartial || [...files.values()].some(item => item.partial);
+  };
+  return {
+    snapshot() {
+      if (!stopped && !loading && Date.now() >= nextScan) {
+        loading = true;
+        void scan().catch(() => { partial = true; console.warn("[dream-skin] incomplete usage history"); }).finally(() => {
+          loading = false;
+          nextScan = Date.now() + HISTORY_RESCAN_MS;
+        });
+      }
+      if (snapshotRevision !== revision) {
+        const byDay = new Map();
+        for (const row of totals.values()) {
+          const model = { model: row.model };
+          for (const field of historyFields) {
+            model[field] = historyPriceFields.includes(field) && row.unknownPrice ? null : row[field];
+          }
+          if (!byDay.has(row.day)) byDay.set(row.day, []);
+          byDay.get(row.day).push(model);
+        }
+        days = [...byDay].sort(([a], [b]) => b.localeCompare(a)).map(([day, models]) => ({
+          day, models: models.sort((a, b) => b.total - a.total || a.model.localeCompare(b.model)),
+        }));
+        snapshotRevision = revision;
+      }
+      return { days, loading, partial: partial || scanPartial };
+    },
+    stop() { stopped = true; },
+  };
+}
+
+export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), sessions, activeIds = new Set(), liveWindows) {
   const today = localDayKey(new Date());
   const aggregate = { input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0 };
   const seenDeltas = new Set();
@@ -832,7 +1102,10 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
     for (const item of sorted) {
       const payload = item.record.payload;
       if (!latest || item.timestampMs > latest.timestampMs) latest = item;
-      if (payload?.rate_limits && (!latestLimits || item.timestampMs > latestLimits.timestampMs)) {
+      const limits = payload?.rate_limits;
+      if (limits && (!limits.limit_id || limits.limit_id === "codex") &&
+          [limits.primary, limits.secondary].some(w => Number.isFinite(w?.used_percent)) &&
+          (!latestLimits || item.timestampMs > latestLimits.timestampMs)) {
         latestLimits = item;
       }
       const candidateContext = Number(payload?.info?.model_context_window);
@@ -841,14 +1114,20 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
       }
     }
 
-    const todayRecords = sorted.filter((item) => localDayKey(item.timestampMs) === today);
+    let previousTotal = null;
+    const todayRecords = sorted.filter((item) => {
+      const current = item.record.payload?.info?.total_token_usage?.total_tokens;
+      const duplicate = Number.isFinite(current) && current === previousTotal;
+      if (Number.isFinite(current)) previousTotal = current;
+      return localDayKey(item.timestampMs) === today && !duplicate;
+    });
     if (!todayRecords.length) continue;
     let addedDelta = false;
     for (const item of todayRecords) {
       const usage = item.record.payload?.info?.last_token_usage;
       if (!usage || typeof usage !== "object") continue;
       const delta = tokenTotals(usage);
-      const fingerprint = `${item.timestampMs}\0${Object.values(delta).join(":")}`;
+      const fingerprint = `${id?.toLowerCase() || entry.path}\0${item.timestampMs}\0${Object.values(delta).join(":")}`;
       if (seenDeltas.has(fingerprint)) continue;
       seenDeltas.add(fingerprint);
       addTokenTotals(aggregate, delta);
@@ -869,12 +1148,12 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   }
 
   const limits = latestLimits?.record?.payload?.rate_limits;
-  const windows = limits ? [
+  const windows = liveWindows ?? (limits ? [
     normalizeWindow(limits.secondary, "Secondary"),
     normalizeWindow(limits.primary, "Primary"),
-  ].filter(Boolean).sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity)) : [];
+  ].filter(Boolean).sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity)) : []);
   const weeklyWindow = windows.find(window => window.label === "7d");
-  if (weeklyWindow) weeklyWindow.limitId = limits?.limit_id;
+  if (weeklyWindow) weeklyWindow.limitId = liveWindows?.length ? "codex" : limits?.limit_id;
   const analytics = summarizeAnalytics(analyticsFiles, weeklyWindow, Date.now(), entries.length >= MAX_USAGE_FILES);
   const selectedPaths = new Set(entries.map(entry => entry.path));
   for (const key of usageRecordCache.keys()) if (!selectedPaths.has(key)) usageRecordCache.delete(key);
@@ -961,6 +1240,33 @@ async function openCodeAllowances() {
       return { label, remaining, resetsAt };
     }) };
   });
+}
+
+// Aggregate the monthly allowance across every configured account. Each
+// account contributes equal monthly capacity, so the combined remaining
+// percentage is total remaining points divided by total capacity. Failed
+// accounts are reported as missing rather than silently counted as zero.
+export function summarizeOpenCodeMonthly(rows) {
+  if (!Array.isArray(rows)) return null;
+  const monthly = [];
+  for (const row of rows) {
+    const windows = Array.isArray(row?.windows) ? row.windows : [];
+    const month = windows.find((item) => item?.label === "月");
+    if (month && Number.isFinite(Number(month.remaining))) {
+      monthly.push(Math.max(0, Math.min(100, Number(month.remaining))));
+    }
+  }
+  const sumRemainingPercent = Math.round(monthly.reduce((sum, value) => sum + value, 0) * 10) / 10;
+  const capacityPercent = monthly.length * 100;
+  const remainingPercent = monthly.length ? Math.round((sumRemainingPercent / monthly.length) * 10) / 10 : null;
+  return {
+    configured: rows.length,
+    reporting: monthly.length,
+    sumRemainingPercent,
+    capacityPercent,
+    remainingPercent,
+    usedPercent: remainingPercent == null ? null : Math.round((100 - remainingPercent) * 10) / 10,
+  };
 }
 
 // Only persist IDs of desktop turns that were running at the last heartbeat.
@@ -1082,7 +1388,12 @@ export function weeklyReading(result) {
       window.usedPercent < 0 || window.usedPercent > 100 || !Number.isSafeInteger(window.resetsAt) ||
       typeof result.accountId !== "string" || !result.accountId) return null;
   const account = createHash("sha256").update(JSON.stringify([result.accountId, limits.planType])).digest("hex");
-  return { account, remaining: 100 - window.usedPercent, reset: window.resetsAt };
+  const windows = [limits.primary, limits.secondary].filter(w =>
+    [300,10080].includes(w?.windowDurationMins) && Number.isFinite(w.usedPercent) &&
+    w.usedPercent >= 0 && w.usedPercent <= 100 && Number.isSafeInteger(w.resetsAt))
+    .map(w => normalizeWindow({ used_percent:w.usedPercent, window_minutes:w.windowDurationMins,
+      resets_at:w.resetsAt })).sort((a,b) => a.windowMinutes - b.windowMinutes);
+  return { account, remaining: 100 - window.usedPercent, reset: window.resetsAt, windows };
 }
 
 export function weeklyRise(previous, current) {
@@ -1092,18 +1403,18 @@ export function weeklyRise(previous, current) {
     (current.remaining === 100 || current.remaining - previous.remaining >= 1);
 }
 
-async function withQuotaClient(executable, root, run) {
+export async function withQuotaClient(executable, root, run) {
   const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
     cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
   const pending = new Map();
-  let seq = 0, buffer = "", finished, activeId;
+  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false;
   const fail = () => {
     for (const p of pending.values()) p.reject(new Error("Quota client unavailable"));
     pending.clear();
-    finished?.(false);
+    finished?.("unconfirmed");
   };
-  const timeout = setTimeout(() => { fail(); child.kill(); }, 60000);
+  const timeout = setTimeout(() => { timedOut = true; fail(); child.kill(); }, 120000);
   child.once("error", fail);
   child.once("exit", () => { clearTimeout(timeout); fail(); });
   child.stdin.on("error", fail);
@@ -1124,14 +1435,17 @@ async function withQuotaClient(executable, root, run) {
       buffer = buffer.slice(end + 1);
       let msg;
       try { msg = JSON.parse(line); } catch { fail(); child.kill(); return; }
-      if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
-        finished?.(msg.params.turn?.status === "completed");
+      if (msg?.method === "item/completed" && msg.params?.threadId === activeId &&
+          msg.params.item?.type === "agentMessage") {
+        replied = /^OK[.!]?$/i.test(msg.params.item.text?.trim());
+      } else if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
+        finished?.(msg.params.turn?.status === "completed" ? "completed" : "turn_failed");
       } else if (msg?.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: "Unsupported request" } });
       } else if (pending.has(msg?.id)) {
         const p = pending.get(msg.id);
         pending.delete(msg.id);
-        if (msg.error) p.reject(new Error("Quota request failed"));
+        if (msg.error) p.reject(Object.assign(new Error("Quota request failed"), {rpcCode:msg.error.code}));
         else p.resolve(msg.result);
       }
     }
@@ -1140,22 +1454,43 @@ async function withQuotaClient(executable, root, run) {
     await ask("initialize", { clientInfo: { name:"dream_skin", version:"1.6.1" }, capabilities:{ experimentalApi:true } });
     send({ method:"initialized" });
     const read = async () => weeklyReading(await ask("account/rateLimits/read", {}));
-    const probe = async account => {
-      const start = await ask("thread/start", {
-        ephemeral:true, approvalPolicy:"never", sandbox:"read-only", config:{ project_doc_max_bytes:0 },
-        baseInstructions:"Reply with OK only. Do not use tools or access files.",
-      });
-      activeId = start?.thread?.id;
-      if (!recoveryId.test(activeId) || start.thread.ephemeral !== true || start.thread.path) throw new Error("Temporary thread required");
+    const probe = async (account, enabled = () => true) => {
+      // The desktop provider may be "openai" even for a third-party model.
+      const model = "gpt-6.3-astra";
+      let stage = "thread_start";
+      replied = false;
+      activeId = null;
       try {
-        if (start.modelProvider !== "openai" || (await read())?.account !== account) throw new Error("Quota account changed");
+        const start = await ask("thread/start", {
+          modelProvider:"openai", model, ephemeral:true, approvalPolicy:"never", sandbox:"read-only",
+          config:{ project_doc_max_bytes:0 }, baseInstructions:"Reply with OK only. Do not use tools or access files.",
+        });
+        activeId = start?.thread?.id;
+        stage = "thread_check";
+        if (!recoveryId.test(activeId) || start.thread.ephemeral !== true || start.thread.path ||
+            start.modelProvider !== "openai" || start.model !== model) throw new Error("Unexpected quota thread");
+        stage = "account_check";
+        if ((await read())?.account !== account || !await enabled()) throw new Error("Quota probe no longer authorized");
         const complete = new Promise(resolve => { finished = resolve; });
+        stage = "turn_start";
         await ask("turn/start", { threadId:activeId, input:[{ type:"text", text:"Reply OK.", text_elements:[] }], effort:"low" });
-        if (!await complete) throw new Error("Quota turn failed");
+        stage = await complete;
+        if (stage !== "completed") throw new Error("Quota turn not confirmed");
+      } catch (error) {
+        error.stage = stage;
+        error.timedOut = timedOut;
+        throw error;
       } finally {
-        await ask("thread/unsubscribe", { threadId:activeId });
+        finished = null;
+        if (recoveryId.test(activeId)) {
+          try { await ask("thread/unsubscribe", { threadId:activeId }); }
+          catch { console.warn("[dream-skin] quota thread release unconfirmed"); }
+        }
       }
-      return read();
+      let after;
+      try { after = await read(); }
+      catch { console.warn("[dream-skin] quota refresh after completion unavailable"); }
+      return { ...after, replied, model };
     };
     return await run(read, probe);
   } finally {
@@ -1166,7 +1501,7 @@ async function withQuotaClient(executable, root, run) {
 export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   const optIn = path.join(root, "weekly-probe.enabled");
   const file = path.join(root, "weekly-probe.json");
-  let busy = false, next = 0, lastHint, status = null;
+  let busy = false, next = 0, lastHint, status = null, windows = [], wasEnabled = false;
   const enabled = async () => {
     if (!active() || !await exists(optIn)) return false;
     const stat = await fs.lstat(optIn);
@@ -1179,37 +1514,55 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   };
   return {
     get status() { return status; },
+    get windows() { return windows.filter(w => w.resetsAt * 1000 > Date.now()); },
     async tick(hint) {
       if (busy || !client || !active()) return;
       busy = true;
       try {
-        if (!await enabled()) { status = null; next = 0; return; }
-        const rising = Number.isFinite(hint) && hint > lastHint;
+        const optedIn = await enabled();
+        if (optedIn !== wasEnabled) { next = 0; wasEnabled = optedIn; }
+        if (!optedIn) status = null;
+        const changed = Number.isFinite(hint) && hint !== lastHint;
         if (Number.isFinite(hint)) lastHint = hint;
-        if (!rising && Date.now() < next) return;
+        if (!changed && Date.now() < next) return;
         next = Date.now() + 60000;
-        const saved = await exists(file) ? JSON.parse(await readBoundedText(file, 2048)) : null;
+        const saved = optedIn && await exists(file) ? JSON.parse(await readBoundedText(file, 2048)) : null;
         await connect(client, root, async (read, probe) => {
           const current = await read();
           if (!current) throw new Error("Missing Codex week");
+          windows = current.windows;
+          if (!optedIn) return;
           const same = saved?.account === current.account;
           const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
           const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
-          status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent };
+          status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent,
+            probeInfo:same ? saved.probeInfo : undefined };
           if (trigger && await enabled()) {
             // Commit the observed rise before sending. Never retry a possibly billed turn.
             status.sent = Date.now();
             status.result = "sending";
+            status.probeInfo = { before:current.remaining };
             await save({ ...current, ...status });
             let after;
             try {
-              after = await probe(current.account);
+              try { after = await probe(current.account, enabled); }
+              catch (error) {
+                if (error.stage !== "thread_start" || error.timedOut || !await enabled()) throw error;
+                status.probeInfo.retried = true;
+                after = await probe(current.account, enabled);
+              }
+              status.probeInfo.replied = after?.replied;
+              if (after?.account === current.account) status.probeInfo.after = after.remaining;
               status.result = after?.account === current.account && after.remaining < current.remaining ? "decreased" : "completed";
-            } catch {
+            } catch (error) {
               status.result = "failed";
-              console.warn("[dream-skin] weekly quota probe did not confirm completion");
+              status.probeInfo.stage = error.stage || "unknown";
+              if (Number.isInteger(error.rpcCode)) status.probeInfo.rpcCode = error.rpcCode;
+              if (error.timedOut) status.probeInfo.timedOut = true;
+              console.warn("[dream-skin] weekly quota probe failed at", status.probeInfo.stage);
             }
             const final = after?.account === current.account ? after : current;
+            windows = final.windows;
             status.remaining = final.remaining;
             await save({ ...final, ...status });
           } else if (!same || current.remaining !== saved.remaining || current.reset !== saved.reset) {
@@ -1217,22 +1570,49 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
           }
         });
       } catch {
-        status = { result:"unavailable" };
+        windows = [];
+        status = wasEnabled ? { result:"unavailable" } : null;
         console.warn("[dream-skin] weekly quota check unavailable");
       } finally { busy = false; }
     },
   };
 }
 
+async function subscriptionSettings() {
+  if (!process.env.LOCALAPPDATA) return null;
+  const file = path.join(process.env.LOCALAPPDATA, "CodexDreamSkin", "subscription.json");
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Invalid subscription settings");
+    const { go, goTokens, chat, units, day, astra } = JSON.parse(await readBoundedText(file, 1024));
+    if (![go, chat, units].every(n => Number.isFinite(n) && n > 0 && n <= 1000000) ||
+        typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Invalid subscription settings");
+    if (goTokens !== undefined && (!Number.isSafeInteger(goTokens) || goTokens <= 0)) throw new Error("Invalid Go reference");
+    if (astra === undefined) return { go, goTokens, chat, units, day };
+    if (!Number.isFinite(astra?.cost) || astra.cost <= 0 || !Number.isSafeInteger(astra.tokens) ||
+        astra.tokens <= 0 || typeof astra.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(astra.day)) {
+      throw new Error("Invalid Astra reference");
+    }
+    return { go, goTokens, chat, units, day, astra: { day:astra.day, cost:astra.cost, tokens:astra.tokens } };
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("[dream-skin] invalid local subscription settings");
+    return null;
+  }
+}
+
 export async function createLocalRuntimeBridge(options = {}) {
+  const subscription = options.codexHome ? null : await subscriptionSettings();
   const catalog = await discoverWallpaperEngineCatalog();
   let sessions = new Map();
   const selectedTurns = new Map();
   const selectedReads = new Map();
+  const codexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const history = createUsageHistory(codexHome);
   let nextQuotaCheck = 0, openCode = null;
   const weekly = options.quotaClient && process.platform === "win32"
     ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
   const refreshUsage = async (activeIds = new Set(), hint = null) => {
+    const daily = history.snapshot();
     if (!options.codexHome && Date.now() >= nextQuotaCheck) {
       nextQuotaCheck = Date.now() + 60000;
       openCodeAllowances().then(rows => { openCode = rows; }, () => {
@@ -1241,11 +1621,16 @@ export async function createLocalRuntimeBridge(options = {}) {
       });
     }
     const nextSessions = new Map();
-    const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds);
+    const snapshot = await readLatestCodexUsage(options.codexHome, nextSessions, activeIds, weekly?.windows);
+    const today = daily.days.find(d => d.day === snapshot.tokens.day);
+    if (today) {
+      for (const field of ["input","output","cachedInput","cacheWrite","reasoning","total"]) {
+        snapshot.tokens[field] = today.models.reduce((sum,m) => sum + m[field],0);
+      }
+    }
     sessions = nextSessions;
-    if (weekly && sessionsInitialized) void weekly.tick(Number.isFinite(hint) ? hint :
-      snapshot.windows.find(w => w.label === "7d")?.remainingPercent);
-    return { ...snapshot, openCode, weeklyProbe: weekly?.status };
+    if (weekly && sessionsInitialized) void weekly.tick(hint);
+    return { ...snapshot, history: daily, subscription, openCode, openCodeMonthly: summarizeOpenCodeMonthly(openCode), weeklyProbe: weekly?.status };
   };
   let sessionsInitialized = false;
   let usage = null;
@@ -1327,6 +1712,9 @@ export async function createLocalRuntimeBridge(options = {}) {
       selectedReads.set(key, pending);
       try { return await pending; } finally { selectedReads.delete(key); }
     },
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => {
+      history.stop();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }
