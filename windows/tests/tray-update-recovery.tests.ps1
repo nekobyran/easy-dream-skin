@@ -25,7 +25,6 @@ $script:verified = $false
 $script:updateApplyCalls = 0
 $script:updateRestart = $false
 $script:plainStarts = 0
-$script:trayStartedAt = $script:desktopStart.AddMinutes(-5)
 $script:lastDesktop = ''
 $script:plainReader = $null
 $StateRoot = 'C:\fixture\state'
@@ -81,8 +80,7 @@ function Reset-Fixture {
   $script:plainStarts = 0
   $script:plainReader = $null
   $script:lastDesktop = ''
-  $script:trayStartedAt = $script:desktopStart.AddMinutes(-5)
-}
+  }
 $born = ([DateTimeOffset]$script:desktopStart).ToUnixTimeMilliseconds()
 $identity = "$($script:desktopPid)-$born"
 
@@ -95,9 +93,8 @@ Sync-DreamSkinPlainReader
 if ($script:updateApplyCalls -ne 1) { throw 'Same update process launched more than one recovery.' }
 
 Reset-Fixture
-$script:trayStartedAt = $script:desktopStart.AddSeconds(1)
 Sync-DreamSkinPlainReader
-if ($script:updateApplyCalls -ne 0) { throw 'An update process that predated this tray was restarted unexpectedly.' }
+if ($script:updateApplyCalls -ne 1) { throw 'An existing official update window was skipped when the tray started after it.' }
 
 Reset-Fixture
 $script:paused = $true

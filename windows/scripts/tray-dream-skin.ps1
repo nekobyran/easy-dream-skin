@@ -472,7 +472,6 @@ try {
   # Inspect a new main window once. The managed desktop already owns a watcher.
   $script:lastDesktop = ''
   $script:plainReader = $null
-  $script:trayStartedAt = Get-Date
   function Sync-DreamSkinPlainReader {
     if ($script:plainReader) {
       if (-not $script:plainReader.HasExited) { return }
@@ -502,7 +501,6 @@ try {
       $script:plainReader = Start-Process -FilePath $node.Path -ArgumentList $arguments -WindowStyle Hidden -PassThru
     }
     if ($info.CommandLine -match '--codex-update-attempt=' -and
-        $desktop.StartTime -gt $script:trayStartedAt -and
         -not (Test-DreamSkinPaused -StateRoot $StateRoot) -and
         $null -eq (Get-DreamSkinVerifiedCdpIdentityForAnyRegistered -Port $Port) -and
         -not $script:trayApplyPending) {
