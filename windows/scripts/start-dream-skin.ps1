@@ -3,6 +3,8 @@ param(
   [int]$Port = 9335,
   [switch]$RestartExisting,
   [switch]$OpenDesktop,
+  [switch]$TakeOverPlain,
+  [switch]$FastTakeover,
   [switch]$PromptRestart,
   [string]$ProfilePath,
   [switch]$ForegroundInjector,
@@ -133,10 +135,15 @@ try {
         return
       }
       if (-not $verified) {
-        [void](Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)
-        Add-Type -AssemblyName System.Windows.Forms
-        [void][System.Windows.Forms.MessageBox]::Show('普通版正在运行。请在文件菜单中退出 ChatGPT，再从桌面打开以启用换肤。', 'DreamSkin')
-        return
+        if (-not $TakeOverPlain) {
+          [void](Invoke-DreamSkinCodexWindowActivation -Codex $currentCodex)
+          Add-Type -AssemblyName System.Windows.Forms
+          [void][System.Windows.Forms.MessageBox]::Show('普通版正在运行。请在文件菜单中退出 ChatGPT，再从桌面打开以启用换肤。', 'DreamSkin')
+          return
+        }
+        # The desktop shortcut explicitly asks to take over a plain launch so
+        # the skin is applied without asking the user to quit Codex by hand.
+        $RestartExisting = $true
       }
     }
     if (Test-DreamSkinPaused -StateRoot $StateRoot) {
@@ -266,7 +273,8 @@ try {
     if (-not $restartAuthorized) {
       throw 'Codex is open without a verified Dream Skin CDP endpoint. Close it first or explicitly use -RestartExisting.'
     }
-    Stop-DreamSkinCodex -Codex $codexToStop -AllowForce
+    $gracefulCloseSeconds = if ($FastTakeover) { 2 } else { 15 }
+    Stop-DreamSkinCodex -Codex $codexToStop -AllowForce -GracefulCloseSeconds $gracefulCloseSeconds
     $closedExistingCodex = $true
     $codex = $currentCodex
   }
@@ -655,7 +663,7 @@ try {
       }
       if ($daemon.HasExited) { throw "The injector exited during startup. See $StderrPath" }
       if ((Get-Date) -ge $verifyDeadline) { throw "Dream Skin verification failed. See $VerifyPath" }
-      Start-Sleep -Seconds 3
+      Start-Sleep -Seconds $(if ($FastTakeover) { 1 } else { 3 })
     }
     if ($null -ne $appearanceTransaction) {
       Complete-DreamSkinAppearanceTransaction `
@@ -795,6 +803,15 @@ try {
   }
 } catch {
   $startError = $_
+  try {
+    $detail = @(
+      "time=$((Get-Date).ToString('o'))",
+      "category=$startFailureCategory",
+      "message=$($startError.Exception.Message)",
+      "stack=$($startError.ScriptStackTrace)"
+    ) -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $StateRoot 'start-error.log'), $detail, [System.Text.Encoding]::UTF8)
+  } catch {}
   if ($OpenDesktop) {
     Add-Type -AssemblyName System.Windows.Forms
     [void][System.Windows.Forms.MessageBox]::Show('换肤启动未完成。请通过 DreamSkin 检查运行时，已保留当前主题。', 'DreamSkin')

@@ -125,7 +125,7 @@ try {
   }
 
   function Start-DreamSkinVerifiedTrayApply {
-    param([string]$ThemeName = '', [string]$ThemeDirectory = '', [switch]$UpdateRestart)
+    param([string]$ThemeName = '', [string]$ThemeDirectory = '')
     if ($script:trayApplyPending) { return }
     $script:trayApplyPending = $true
     $script:trayApplyOperation = $null
@@ -144,9 +144,6 @@ try {
         ' -PromptRestart -ResultToken ' + $token
       if ($ThemeDirectory) {
         $arguments += ' -SavedThemeDirectory ' + (ConvertTo-DreamSkinProcessArgument -Value $ThemeDirectory)
-      }
-      if ($UpdateRestart) {
-        $arguments += ' -RestartExisting'
       }
       $timer = [System.Windows.Forms.Timer]::new()
       $timer.Interval = 300
@@ -472,6 +469,9 @@ try {
   # Inspect a new main window once. The managed desktop already owns a watcher.
   $script:lastDesktop = ''
   $script:plainReader = $null
+  $script:autoTakeover = Join-Path $StateRoot 'auto-takeover.enabled'
+  $script:takeoverAttempts = @{}
+  $script:trayStartedAt = Get-Date
   function Sync-DreamSkinPlainReader {
     if ($script:plainReader) {
       if (-not $script:plainReader.HasExited) { return }
@@ -485,35 +485,53 @@ try {
     $main = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
     if ($main.Count -ne 1) { return }
     $desktop = $main[0]
+    # Let a freshly launched skinned client bring its CDP listener up before
+    # deciding that the window is a plain one.
+    if (((Get-Date) - $desktop.StartTime).TotalSeconds -lt 2) { return }
     $born = ([DateTimeOffset]$desktop.StartTime).ToUnixTimeMilliseconds()
     $identity = "$($desktop.Id)-$born"
     if ($identity -eq $script:lastDesktop) { return }
     $codex = Get-DreamSkinCodexInstall
-    if (-not (Test-DreamSkinPathEqual -Left $desktop.Path -Right $codex.Executable)) { return }
+    if ($desktop.Path -and -not (Test-DreamSkinPathEqual -Left $desktop.Path -Right $codex.Executable)) { return }
     $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($desktop.Id)"
-    if (-not $info.CommandLine -or $desktop.HasExited) { return }
-    if ($info.CommandLine -notmatch '--codex-update-attempt=' -and
-        $info.CommandLine -notmatch '--remote-debugging-port|--type=') {
+    if ($desktop.HasExited) { return }
+    # AppX hides ExecutablePath/CommandLine for the browser process. Fall back
+    # to the Dream Skin port owner: a skinned client owns the loopback port.
+    $isPlain = if ($info.CommandLine) {
+      $info.CommandLine -notmatch '--remote-debugging-port|--type='
+    } else {
+      $listener = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1)
+      $listener.Count -eq 0 -or [int]$listener[0].OwningProcess -ne [int]$desktop.Id
+    }
+    if ($isPlain) {
+      # A shortcut or Start-menu launch can bypass the skinned launcher. When
+      # the marker exists, take the plain client over once and let the start
+      # script relaunch it with CDP instead of leaving it unskinned.
+      if ((Test-Path -LiteralPath $script:autoTakeover -PathType Leaf) -and
+          -not $script:takeoverAttempts.ContainsKey($identity) -and
+          -not $script:trayApplyPending -and
+          ((Get-Date) - $script:trayStartedAt).TotalSeconds -ge 12 -and
+          -not (Test-DreamSkinPaused -StateRoot $StateRoot)) {
+        $script:takeoverAttempts[$identity] = Get-Date
+        try {
+          Start-DreamSkinPowerShell -Script $startScript -Arguments @('-RestartExisting', '-FastTakeover')
+          $script:lastDesktop = $identity
+          return
+        } catch {
+          Write-Warning 'DreamSkin could not start the automatic takeover.'
+        }
+      }
       $reader = Join-Path $PSScriptRoot 'local-runtime-bridge.mjs'
       Assert-DreamSkinNoReparseComponents -Path $reader
       $node = Get-DreamSkinNodeRuntime
       $arguments = (ConvertTo-DreamSkinProcessArgument -Value $reader) + " --observe-plain $($desktop.Id) $born $PID"
       $script:plainReader = Start-Process -FilePath $node.Path -ArgumentList $arguments -WindowStyle Hidden -PassThru
     }
-    if ($info.CommandLine -match '--codex-update-attempt=' -and
-        -not (Test-DreamSkinPaused -StateRoot $StateRoot) -and
-        $null -eq (Get-DreamSkinVerifiedCdpIdentityForAnyRegistered -Port $Port) -and
-        -not $script:trayApplyPending) {
-      $null = Start-DreamSkinVerifiedTrayApply -UpdateRestart
-      if ($script:trayApplyPending) {
-        $script:lastDesktop = $identity
-        return
-      }
-    }
     $script:lastDesktop = $identity
   }
   $desktopTimer = [System.Windows.Forms.Timer]::new()
-  $desktopTimer.Interval = 5000
+  $desktopTimer.Interval = 2000
   $desktopTimer.add_Tick({
     try { Sync-DreamSkinPlainReader }
     catch { Write-Warning 'DreamSkin could not check the desktop for conversation maintenance.' }

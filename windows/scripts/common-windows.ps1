@@ -1486,38 +1486,88 @@ function Get-DreamSkinCodexProcessesExcept {
   )
 }
 
+function Stop-DreamSkinProcessForce {
+  param([Parameter(Mandatory = $true)][int]$ProcessId)
+  # Windows PowerShell 5.1 Stop-Process can return access denied for an AppX
+  # browser process even when its own Kill() call succeeds.
+  try {
+    $process = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+    $process.Kill()
+  } catch {}
+}
+
 function Stop-DreamSkinCodex {
   param(
     [Parameter(Mandatory = $true)][object]$Codex,
     [AllowEmptyCollection()][int[]]$PreserveProcessIds = @(),
+    [ValidateRange(0, 120)][int]$GracefulCloseSeconds = 15,
     [switch]$AllowForce
   )
+  $preserved = @{}
+  foreach ($processId in $PreserveProcessIds) {
+    if ($processId -gt 0) { $preserved[$processId] = $true }
+  }
+  # AppX can hide ExecutablePath for the browser process, so the path-filtered
+  # list may miss the only main window. Track it by window identity as well.
+  $mainIds = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 -and -not $preserved.ContainsKey([int]$_.Id) } |
+    ForEach-Object { [int]$_.Id })
   $processes = Get-DreamSkinCodexProcessesExcept -Codex $Codex -PreserveProcessIds $PreserveProcessIds
-  if ($processes.Count -eq 0) { return }
+  if ($processes.Count -eq 0 -and $mainIds.Count -eq 0) { return }
   foreach ($item in $processes) {
     try { [void](Get-Process -Id $item.ProcessId -ErrorAction Stop).CloseMainWindow() } catch {}
   }
+  foreach ($processId in $mainIds) {
+    try { [void](Get-Process -Id $processId -ErrorAction Stop).CloseMainWindow() } catch {}
+  }
 
-  $deadline = (Get-Date).AddSeconds(15)
-  while ((Get-DreamSkinCodexProcessesExcept -Codex $Codex `
-      -PreserveProcessIds $PreserveProcessIds).Count -gt 0 -and (Get-Date) -lt $deadline) {
+  $deadline = (Get-Date).AddSeconds($GracefulCloseSeconds)
+  while ((Get-Date) -lt $deadline) {
+    $stillRunning = (Get-DreamSkinCodexProcessesExcept -Codex $Codex `
+        -PreserveProcessIds $PreserveProcessIds).Count -gt 0 -or
+      @($mainIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0
+    if (-not $stillRunning) { return }
     Start-Sleep -Milliseconds 250
   }
   $remaining = Get-DreamSkinCodexProcessesExcept -Codex $Codex -PreserveProcessIds $PreserveProcessIds
-  if ($remaining.Count -eq 0) { return }
+  $liveMains = @($mainIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+  if ($remaining.Count -eq 0 -and $liveMains.Count -eq 0) { return }
   if (-not $AllowForce) {
-    throw 'Codex did not close within 15 seconds. Close it manually or explicitly authorize a forced restart.'
+    throw "Codex did not close within $GracefulCloseSeconds seconds. Close it manually or explicitly authorize a forced restart."
   }
   foreach ($item in $remaining) {
-    $current = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$item.ProcessId)" -ErrorAction SilentlyContinue
+    # The list above was already filtered to this Codex install. Re-reading
+    # Win32_Process can lose ExecutablePath for AppX helpers, which used to
+    # leave the plain client half-open after an explicit takeover.
+    $current = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+    if ($current -and $current.ProcessName -eq 'ChatGPT') {
+      Stop-DreamSkinProcessForce -ProcessId $item.ProcessId
+    }
+  }
+  foreach ($processId in $liveMains) {
+    $current = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction SilentlyContinue
     $currentPath = if ($current) { Get-DreamSkinProcessExecutablePath -ProcessInfo $current } else { $null }
-    if ($currentPath -and (Test-DreamSkinPathEqual -Left $currentPath -Right $Codex.Executable)) {
-      Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
+    if (-not $currentPath -or (Test-DreamSkinPathEqual -Left $currentPath -Right $Codex.Executable)) {
+      Stop-DreamSkinProcessForce -ProcessId $processId
     }
   }
   Start-Sleep -Milliseconds 500
   if ((Get-DreamSkinCodexProcessesExcept -Codex $Codex `
-      -PreserveProcessIds $PreserveProcessIds).Count -gt 0) {
+      -PreserveProcessIds $PreserveProcessIds).Count -gt 0 -or
+    @($mainIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
+    # AppX can hide both ExecutablePath and the main window while the browser
+    # process keeps its children alive. At this point the caller explicitly
+    # authorized force, and earlier checks rejected multiple active installs.
+    foreach ($current in @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue)) {
+      if (-not $preserved.ContainsKey([int]$current.Id)) {
+        Stop-DreamSkinProcessForce -ProcessId $current.Id
+      }
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if ((Get-DreamSkinCodexProcessesExcept -Codex $Codex `
+      -PreserveProcessIds $PreserveProcessIds).Count -gt 0 -or
+    @($mainIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
     throw 'Codex could not be stopped safely.'
   }
 }

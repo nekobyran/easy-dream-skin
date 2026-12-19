@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'scripts/common-windows.ps1')
 Add-Type -AssemblyName System.Windows.Forms
@@ -88,18 +88,6 @@ try {
     $env:DREAMSKIN_LANG -cne $priorLanguage) { throw 'Launch failure did not restore the tray state.' }
   if (-not $script:launchArguments.Contains(' -SavedThemeDirectory "C:\saved themes\Paper"')) {
     throw 'The tray did not pass the selected theme safely to its verified child.'
-  }
-  if ($script:launchArguments -match '-RestartExisting') {
-    throw 'Manual theme apply unexpectedly authorized a restart.'
-  }
-
-  $script:launchArguments = ''
-  $script:trayApplyPending = $false
-  $launchFailed = $false
-  try { Start-DreamSkinVerifiedTrayApply -ThemeName 'Paper' -UpdateRestart } catch { $launchFailed = $true }
-  if (-not $launchFailed -or -not $script:launchArguments.Contains(' -RestartExisting') -or
-    -not $script:launchArguments.Contains(' -PromptRestart')) {
-    throw 'Automatic update recovery did not request the explicit restart path.'
   }
 
   # Import only reusable transaction helpers: no community UI, strict-mode,
