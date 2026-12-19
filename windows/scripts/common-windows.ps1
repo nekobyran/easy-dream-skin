@@ -1,4 +1,4 @@
-. (Join-Path $PSScriptRoot 'config-utf8.ps1')
+﻿. (Join-Path $PSScriptRoot 'config-utf8.ps1')
 
 $script:DreamSkinStartResultCategories = @(
   'none',
@@ -903,8 +903,13 @@ function ConvertTo-DreamSkinCodexInstall {
     $applications = @($Manifest.Package.Applications.Application | Where-Object {
       "$($_.Executable)".Replace('/', '\') -ieq 'app\ChatGPT.exe'
     })
-    if ($applications.Count -ne 1) { return $null }
-    $applicationId = "$($applications[0].Id)"
+    # Newer Store packages expose companion entries (for example Skydive)
+    # pointing at the same executable. The main desktop entry is always App.
+    $primary = @($applications | Where-Object { "$($_.Id)" -ceq 'App' })
+    $application = if ($primary.Count -eq 1) { $primary[0] }
+      elseif ($applications.Count -eq 1) { $applications[0] } else { $null }
+    if ($null -eq $application) { return $null }
+    $applicationId = "$($application.Id)"
   } catch {
     return $null
   }

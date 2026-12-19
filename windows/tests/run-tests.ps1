@@ -1021,9 +1021,17 @@ try {
     throw 'An invalid packaged-app application ID was accepted.'
   }
   $fakeManifest.Package.Applications.Application[1].Id = 'App'
-  $fakeManifest.Package.Applications.Application += [pscustomobject]@{ Id = 'Duplicate'; Executable = 'app\ChatGPT.exe' }
+  $fakeManifest.Package.Applications.Application += @(
+    [pscustomobject]@{ Id = 'Skydive'; Executable = 'app/ChatGPT.exe' },
+    [pscustomobject]@{ Id = 'Duplicate'; Executable = 'app\ChatGPT.exe' }
+  )
+  $primaryInstall = ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest
+  if ($null -eq $primaryInstall -or $primaryInstall.AppUserModelId -cne 'OpenAI.Codex_test!App') {
+    throw 'A primary App entry was not selected when companion entries share its executable.'
+  }
+  $fakeManifest.Package.Applications.Application[-1].Id = 'App'
   if ($null -ne (ConvertTo-DreamSkinCodexInstall -Package $fakePackage -Manifest $fakeManifest)) {
-    throw 'An ambiguous packaged-app manifest was accepted.'
+    throw 'An ambiguous duplicated primary App entry was accepted.'
   }
   $fakeManifest.Package.Applications.Application = @($fakeManifest.Package.Applications.Application[0..1])
   $fakePackage.SignatureKind = 'Developer'
