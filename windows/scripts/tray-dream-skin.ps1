@@ -508,11 +508,16 @@ try {
       # A shortcut or Start-menu launch can bypass the skinned launcher. When
       # the marker exists, take the plain client over once and let the start
       # script relaunch it with CDP instead of leaving it unskinned.
-      if ((Test-Path -LiteralPath $script:autoTakeover -PathType Leaf) -and
-          -not $script:takeoverAttempts.ContainsKey($identity) -and
-          -not $script:trayApplyPending -and
-          ((Get-Date) - $script:trayStartedAt).TotalSeconds -ge 12 -and
-          -not (Test-DreamSkinPaused -StateRoot $StateRoot)) {
+      $takeoverAvailable = (Test-Path -LiteralPath $script:autoTakeover -PathType Leaf) -and
+        -not $script:takeoverAttempts.ContainsKey($identity) -and
+        -not $script:trayApplyPending -and
+        -not (Test-DreamSkinPaused -StateRoot $StateRoot)
+      if ($takeoverAvailable -and ((Get-Date) - $script:trayStartedAt).TotalSeconds -lt 12) {
+        # During startup grace this is likely our own managed client still
+        # opening CDP. Retry the next tick instead of marking it as observed.
+        return
+      }
+      if ($takeoverAvailable) {
         $script:takeoverAttempts[$identity] = Get-Date
         try {
           Start-DreamSkinPowerShell -Script $startScript -Arguments @('-RestartExisting', '-FastTakeover')
