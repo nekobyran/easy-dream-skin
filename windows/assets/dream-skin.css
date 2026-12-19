@@ -2683,6 +2683,14 @@ html[data-dream-skin="active"][data-dream-viewing-image] #dream-skin-control-hos
   }
 }
 
+/* The shadow-root model picker replaces the native trigger visually and by pointer. */
+@layer properties {
+  html[data-dream-skin="active"] [data-dream-model-trigger="hidden"] {
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
+
 /* Windows 26.930 application-menu chrome already overlays the painted main.
    The macOS titlebar extension instead paints at y=0, doubling the Windows
    menu scrim and ending mid-header. Keep only the existing native surfaces.

@@ -159,7 +159,8 @@ home.querySelector = (selector) => selector === '[data-feature="game-source"]' ?
 home.querySelectorAll = (selector) => selector === '[class~="group/home-suggestions"]' ? [suggestion] : [];
 const timers = new Map(); let nextTimer = 0;
 const windowListeners = new Map(); const observers = [];
-const window = { addEventListener(name, fn) { windowListeners.set(name, fn); }, removeEventListener(name) { windowListeners.delete(name); } };
+const window = { innerWidth: 1200, innerHeight: 800,
+  addEventListener(name, fn) { windowListeners.set(name, fn); }, removeEventListener(name) { windowListeners.delete(name); } };
 class Observer { constructor(callback) { this.callback = callback; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } }
 const runtime = { usage: { tokens: { total: 1 } }, control: { pauseBinding: "pause-test" } };
 const context = { document, window, localStorage: { getItem() { return null; }, setItem() {} },
@@ -206,13 +207,44 @@ const thread = "12345678-1234-1234-1234-123456789012";
 window.location = { hash: "#/thread/" + thread };
 const access = node("button"), model = node("button"), toolbar = node("footer");
 access.textContent = "完全访问";
-model.textContent = "GPT-6.3 Astra";
+model.textContent = "DeepSeek 高";
+const modelLabel = node("span");
+modelLabel.setAttribute("data-model-selection-label", "deepseek-chat");
+model.appendChild(modelLabel);
+model.setAttribute("data-selected-reasoning-effort", "high");
+model.querySelector = selector => selector === "[data-model-selection-label]" ? modelLabel : null;
 for (const button of [access, model, toolbar]) {
   button.isConnected = true;
   button.getClientRects = () => [1];
 }
-access.getBoundingClientRect = () => ({ width: 100, top: 400, height: 30, right: 140 });
-model.getBoundingClientRect = () => ({ width: 120, top: 400, height: 30, left: 500 });
+access.getBoundingClientRect = () => ({ width: 100, top: 400, height: 30, right: 140, bottom: 430 });
+model.getBoundingClientRect = () => ({ width: 120, top: 400, height: 30, left: 500, right: 620, bottom: 430 });
+const powerSelections = [
+  { model: "deepseek-chat", modelLabel: "DeepSeek", reasoningEffort: "low" },
+  { model: "deepseek-chat", modelLabel: "DeepSeek", reasoningEffort: "high" },
+  { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "low" },
+  { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "medium" },
+  { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "high" },
+  { model: "gpt-6.3-astra", modelLabel: "GPT-6.3 Astra", reasoningEffort: "ultra" },
+  { model: "locked-model", modelLabel: "Locked", reasoningEffort: "high", isLocked: true },
+  { model: "current-only-model", modelLabel: "Current Only", reasoningEffort: "high", isCurrentOnly: true },
+];
+let selectedPower = null;
+const pickerRoot = {};
+const pickerNode = {
+  alternate: null,
+  return: pickerRoot,
+  memoizedProps: {
+    powerSelections,
+    onSelectPower(selection) {
+      selectedPower = selection;
+      modelLabel.setAttribute("data-model-selection-label", selection.model);
+      model.setAttribute("data-selected-reasoning-effort", selection.reasoningEffort);
+    },
+  },
+};
+pickerRoot.stateNode = { current: pickerRoot };
+model["__reactFiber$test"] = pickerNode;
 toolbar.querySelectorAll = () => [access, model];
 const queryAll = document.querySelectorAll;
 document.querySelectorAll = selector => selector.includes("composer-toolbar") ? [toolbar] : queryAll(selector);
@@ -229,7 +261,62 @@ live.updateUsage({ turn: { id: thread, tps: 25, tokens: 4000, usd: 0.125, quota:
 const meter = meterHost.children.find(child => child.className === "turn-meter");
 assert.equal(meter.style.left, "320px");
 assert.equal(meter.textContent, "25.0 TPS  ·  本轮 5h ≈2%  ·  API ≈$0.13");
+const modelSelector = meterHost.children.find(child => child.className === "model-selector");
+const modelMenu = meterHost.children.find(child => child.className === "model-menu");
+const effortCapsule = meterHost.children.find(child => child.className === "effort-capsule");
+assert.ok(modelSelector && modelMenu, "The custom model selector belongs to the shadow root.");
+assert.ok(effortCapsule, "The existing effort selector remains available beside the model selector.");
+assert.equal(modelSelector.children[0].textContent, "DeepSeek");
+assert.equal(modelSelector.children.length, 2, "The collapsed model selector shows only the current model and chevron.");
+assert.equal(modelSelector.getAttribute("data-current-model"), "deepseek-chat");
+assert.equal(modelSelector.style.left, "500px");
+assert.ok(Number.parseFloat(modelSelector.style.left) > Number.parseFloat(effortCapsule.style.left),
+  "The model selector sits after the effort selector.");
+assert.equal(model.getAttribute("data-dream-model-trigger"), "hidden");
+assert.equal(modelMenu.hidden, true);
+const mouse = { preventDefault() {}, stopPropagation() {} };
+modelSelector.events.get("click")(mouse);
+assert.equal(modelMenu.hidden, false);
+assert.equal(modelMenu.style.left, "410px");
+assert.equal(modelMenu.style.top, "436px");
+assert.equal(modelSelector.getAttribute("aria-expanded"), "true");
+const option = id => modelMenu.children.find(button => button.getAttribute("data-model-id") === id);
+assert.deepEqual(modelMenu.children.map(button => button.children[0].textContent),
+  ["DeepSeek", "GPT-6.3 Astra", "Locked", "Current Only"]);
+assert.equal(option("locked-model").disabled, true);
+assert.equal(option("current-only-model").disabled, true);
+option("gpt-6.3-astra").events.get("click")(mouse);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "gpt-6.3-astra");
+assert.equal(selectedPower.reasoningEffort, "high", "A model change preserves the current effort when it is supported.");
+assert.equal(modelLabel.getAttribute("data-model-selection-label"), "gpt-6.3-astra");
+assert.equal(model.getAttribute("data-selected-reasoning-effort"), "high");
+assert.equal(modelSelector.children[0].textContent, "GPT-6.3 Astra");
+assert.equal(modelMenu.hidden, true);
+const effortLabels = () => effortCapsule.children
+  .filter(child => child.className === "effort-label").map(child => child.textContent);
+assert.deepEqual(effortLabels(), ["low", "medium", "high", "ultra"]);
+effortCapsule.getBoundingClientRect = () => ({
+  left: 0, top: 0, height: 22, width: Number.parseFloat(effortCapsule.style.width) || 240,
+});
+effortCapsule.events.get("pointerdown")({
+  pointerType: "mouse", button: 0, pointerId: 7, preventDefault() {}, stopPropagation() {},
+});
+effortCapsule.events.get("pointerup")({
+  pointerId: 7, clientX: 20, preventDefault() {}, stopPropagation() {},
+});
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(selectedPower.model, "gpt-6.3-astra");
+assert.equal(selectedPower.reasoningEffort, "low");
+assert.equal(model.getAttribute("data-selected-reasoning-effort"), "low");
+modelSelector.events.get("click")(mouse);
+assert.equal(modelMenu.hidden, false);
+documentListeners.get("pointerdown")({
+  isPrimary: true, button: 0, composedPath: () => [], preventDefault() {}, stopPropagation() {},
+});
+assert.equal(modelMenu.hidden, true, "A pointer press outside the menu closes it.");
 window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
 live.reconcile();
 assert.doesNotMatch(meter.textContent, /25\.0|0\.13/);
 live.cleanup();
+assert.equal(model.hasAttribute("data-dream-model-trigger"), false);

@@ -134,6 +134,7 @@ const newChatSource = await fs.readFile(path.join(projectRoot, "runtime", "new-c
 const dotHistorySource = await fs.readFile(path.join(projectRoot, "runtime", "dot-history.js"), "utf8");
 const authorizationSource = await fs.readFile(path.join(projectRoot, "runtime", "authorization-reply.js"), "utf8");
 const composerActionsSource = await fs.readFile(path.join(projectRoot, "runtime", "composer-actions.js"), "utf8");
+const composerControlsSource = await fs.readFile(path.join(projectRoot, "runtime", "composer-controls.js"), "utf8");
 const quotaIsolationSource = await fs.readFile(path.join(projectRoot, "runtime", "quota-isolation.js"), "utf8");
 const quotaIsolationNodeSource = await fs.readFile(path.join(projectRoot, "runtime", "quota-isolation.mjs"), "utf8");
 const sourceRuntime = await fs.readFile(path.join(projectRoot, "runtime", "renderer-inject.js"), "utf8");
@@ -177,6 +178,7 @@ const outputs = [
       .replace("/* INSERT_NEW_CHAT */", () => newChatSource)
       .replace("/* INSERT_AUTHORIZATION_REPLY */", () => authorizationSource)
       .replace("/* INSERT_COMPOSER_ACTIONS */", () => composerActionsSource)
+      .replace("/* INSERT_COMPOSER_CONTROLS */", () => composerControlsSource)
       .replace("/* INSERT_QUOTA_ISOLATION */", () => quotaIsolationSource)
       .replace("/* INSERT_DOT_HISTORY */", () => dotHistorySource),
     paths: ["macos/assets/control-center.js", "windows/assets/control-center.js"],
