@@ -230,7 +230,22 @@ const powerSelections = [
   { model: "locked-model", modelLabel: "Locked", reasoningEffort: "high", isLocked: true },
   { model: "current-only-model", modelLabel: "Current Only", reasoningEffort: "high", isCurrentOnly: true },
 ];
-let selectedPower = null;
+const catalogOptions = [
+  { model: { id: "deepseek-chat", model: "deepseek-chat", displayName: "DeepSeek",
+    defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] }, disabledReason: null },
+  { model: { id: "gpt-6.3-astra", model: "gpt-6.3-astra", displayName: "GPT-6.3 Astra",
+    defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" },
+      { reasoningEffort: "high" }, { reasoningEffort: "ultra" }] }, disabledReason: null },
+  { model: { id: "gpt-6.3-sol", model: "gpt-6.3-sol", displayName: "GPT-6.3 Sol",
+    defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" },
+      { reasoningEffort: "high" }, { reasoningEffort: "max" }] }, disabledReason: null },
+  { model: { id: "locked-model", model: "locked-model", displayName: "Locked",
+    defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }, disabledReason: "plan" },
+  { model: { id: "current-only-model", model: "current-only-model", displayName: "Current Only",
+    defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }, disabledReason: "unavailable" },
+];
+let selectedPower = null, selectedModel = null;
+const beforeModelCalls = [];
 const pickerRoot = {};
 const pickerNode = {
   alternate: null,
@@ -242,6 +257,17 @@ const pickerNode = {
       modelLabel.setAttribute("data-model-selection-label", selection.model);
       model.setAttribute("data-selected-reasoning-effort", selection.reasoningEffort);
     },
+  },
+};
+pickerRoot.memoizedProps = {
+  modelOptions: catalogOptions,
+  hiddenModelIds: [],
+  modelOptionsDisabled: false,
+  onBeforeSelectModel(id) { beforeModelCalls.push(id); return true; },
+  onSelectModel(id, effort) {
+    selectedModel = { id, effort };
+    modelLabel.setAttribute("data-model-selection-label", id);
+    model.setAttribute("data-selected-reasoning-effort", effort);
   },
 };
 pickerRoot.stateNode = { current: pickerRoot };
@@ -290,23 +316,24 @@ const wheel = (target, deltaY) => {
 assert.equal(wheel(modelSelector, 100), true, "The model wheel event prevents transcript scrolling.");
 assert.equal(wheel(modelSelector, 100), true, "Rapid model wheels queue the next native selection.");
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "gpt-6.3-sol");
-assert.equal(selectedPower.reasoningEffort, "high", "A model change preserves the current effort when it is supported.");
+assert.deepEqual(selectedModel, { id: "gpt-6.3-sol", effort: "high" },
+  "A catalog model change preserves the current effort when it is supported.");
+assert.deepEqual(beforeModelCalls.slice(0, 2), ["gpt-6.3-astra", "gpt-6.3-sol"]);
 assert.equal(modelLabel.getAttribute("data-model-selection-label"), "gpt-6.3-sol");
 assert.equal(model.getAttribute("data-selected-reasoning-effort"), "high");
 assert.equal(modelSelector.children[0].textContent, "GPT-6.3 Sol");
 assert.equal(modelSelector.getAttribute("aria-valuenow"), "3");
 assert.equal(wheel(modelSelector, -100), true);
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "gpt-6.3-astra");
+assert.equal(selectedModel.id, "gpt-6.3-astra");
 assert.equal(modelSelector.children[0].textContent, "GPT-6.3 Astra");
 assert.equal(wheel(modelSelector, -100), true);
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "deepseek-chat");
+assert.equal(selectedModel.id, "deepseek-chat");
 assert.equal(modelSelector.children[0].textContent, "DeepSeek");
 assert.equal(wheel(modelSelector, -100), true);
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "deepseek-chat");
+assert.equal(selectedModel.id, "deepseek-chat");
 assert.equal(modelSelector.getAttribute("data-note"), "已是第一个模型");
 const effortLabels = () => effortCapsule.children
   .filter(child => child.className === "effort-label").map(child => child.textContent);
@@ -318,8 +345,8 @@ assert.equal(selectedPower.reasoningEffort, "low");
 assert.equal(model.getAttribute("data-selected-reasoning-effort"), "low");
 assert.equal(wheel(modelSelector, 100), true);
 await new Promise(resolve => setImmediate(resolve));
-assert.equal(selectedPower.model, "gpt-6.3-astra");
-assert.equal(selectedPower.reasoningEffort, "low", "Wheel model switching also preserves the supported current effort.");
+assert.deepEqual(selectedModel, { id: "gpt-6.3-astra", effort: "low" },
+  "Wheel model switching also preserves the supported current effort.");
 assert.deepEqual(effortLabels(), ["low", "medium", "high", "ultra"]);
 window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
 live.reconcile();

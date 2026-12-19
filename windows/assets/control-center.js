@@ -1122,8 +1122,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!node) return null;
     let owner = node;
     while (owner.return) owner = owner.return;
-    const props = (owner.stateNode?.current === owner ? node : node.alternate)?.memoizedProps;
-    return Array.isArray(props?.powerSelections) && typeof props.onSelectPower === "function" ? props : null;
+    const current = owner.stateNode?.current === owner ? node : node.alternate;
+    const props = current?.memoizedProps;
+    if (!Array.isArray(props?.powerSelections) || typeof props.onSelectPower !== "function") return null;
+    let catalog = current;
+    while (catalog && !(Array.isArray(catalog.memoizedProps?.modelOptions) &&
+      typeof catalog.memoizedProps?.onSelectModel === "function")) catalog = catalog.return;
+    return { ...props, modelCatalog: catalog?.memoizedProps || null };
   };
   const activeOptions = picker => picker?.powerSelections.filter(o =>
     o.model === selectedModelId() && !o.isLocked && (!o.isCurrentOnly || o.reasoningEffort === selectedEffort())) || [];
@@ -1134,6 +1139,34 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   };
   const modelDisplayName = option => String(option?.modelLabel || modelShort(option?.model || "")).trim();
   const modelGroups = picker => {
+    const catalog = picker?.modelCatalog;
+    const catalogOptions = Array.isArray(catalog?.modelOptions) ? catalog.modelOptions : null;
+    if (catalogOptions) {
+      const hidden = new Set(Array.isArray(catalog.hiddenModelIds) ? catalog.hiddenModelIds : []);
+      const groups = new Map();
+      for (const entry of catalogOptions) {
+        const model = entry?.model;
+        const id = model?.model || model?.id;
+        if (!id || model?.hidden || hidden.has(id) || groups.has(id)) continue;
+        const label = String(model.displayName || modelShort(id)).trim();
+        const efforts = (model.supportedReasoningEfforts || []).flatMap(item => {
+          const effort = typeof item === "string" ? item : item?.reasoningEffort;
+          return effort ? [effortName(effort)] : [];
+        });
+        const supported = efforts.length ? efforts : [effortName(model.defaultReasoningEffort || "medium")];
+        const locked = !!entry.disabledReason;
+        groups.set(id, {
+          id,
+          label,
+          defaultEffort: effortName(model.defaultReasoningEffort || ""),
+          disabled: locked,
+          options: supported.map(effort => ({
+            model: id, modelLabel: label, reasoningEffort: effort, isLocked: locked,
+          })),
+        });
+      }
+      if (groups.size) return [...groups.values()];
+    }
     const groups = new Map();
     for (const option of picker?.powerSelections || []) {
       if (!option?.model) continue;
@@ -1147,8 +1180,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     return [...groups.values()];
   };
   const modelTarget = (picker, id) => {
-    const options = picker?.powerSelections?.filter(option =>
-      option.model === id && !option.isLocked && !option.isCurrentOnly) || [];
+    const group = modelGroups(picker).find(item => item.id === id);
+    if (!group) return null;
+    if (group.disabled || (group.options.length && group.options.every(option => option.isLocked)) ||
+        picker?.modelCatalog?.modelOptionsDisabled) return null;
+    const options = group.options.filter(option => !option.isLocked && !option.isCurrentOnly);
     if (!options.length) return null;
     const normal = options.filter(option =>
       !["ultra", "persistent"].includes(effortName(option.reasoningEffort)));
@@ -1156,6 +1192,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const selected = selectedEffort();
     const exact = pool.find(option => effortName(option.reasoningEffort) === selected);
     if (exact) return exact;
+    if (group.defaultEffort) {
+      const fallback = pool.find(option => effortName(option.reasoningEffort) === group.defaultEffort);
+      if (fallback) return fallback;
+    }
     const rank = effortRank(selected);
     if (rank === Number.MAX_SAFE_INTEGER) return pool[0];
     return pool.reduce((best, option) => {
@@ -1263,7 +1303,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       return;
     }
     const target = modelTarget(picker, id);
-    if (!picker || !target || picker.powerSelectionDisabled || modelButton?.disabled) {
+    if (!picker || !target || picker.powerSelectionDisabled ||
+        picker.modelCatalog?.modelOptionsDisabled || modelButton?.disabled) {
       hintModel("当前模型不可用，请检查原生模型菜单");
       return;
     }
@@ -1272,7 +1313,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     modelSwitching = true;
     modelSelectorButton?.setAttribute("data-pending", "true");
     try {
-      picker.onSelectPower(target);
+      const catalog = picker.modelCatalog;
+      if (catalog && typeof catalog.onSelectModel === "function") {
+        if (typeof catalog.onBeforeSelectModel === "function" && catalog.onBeforeSelectModel(id) === false) {
+          hintModel("当前模型暂不可切换");
+          return;
+        }
+        catalog.onSelectModel(id, target.reasoningEffort);
+      } else {
+        picker.onSelectPower(target);
+      }
       const dialogSelector = '[role=dialog][aria-modal=true][data-state=open]';
       const result = await waitFor(() => destroyed || threadId() !== thread ||
         selectedModelId() !== current || document.querySelector(dialogSelector), 1600);
@@ -1321,7 +1371,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const currentGroup = groups.find(group => group.id === current) || null;
     const selectedOption = picker.powerSelections.find(option =>
       option.model === current && effortName(option.reasoningEffort) === selectedEffort())
-      || picker.powerSelections.find(option => option.model === current);
+      || picker.powerSelections.find(option => option.model === current)
+      || currentGroup?.options.find(option => effortName(option.reasoningEffort) === selectedEffort())
+      || currentGroup?.options[0];
     if (!currentGroup || !selectedOption || selectedOption.isLocked) {
       hideModelSelector();
       return;
@@ -1341,7 +1393,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     modelSelectorButton.setAttribute("aria-valuenow", String(currentIndex + 1));
     modelSelectorButton.setAttribute("aria-valuetext", label);
     modelSelectorButton.setAttribute("aria-label", "当前模型 " + label + "，滚轮切换");
-    const disabled = !!picker.powerSelectionDisabled || !!modelButton?.disabled;
+    const disabled = !!picker.powerSelectionDisabled || !!picker.modelCatalog?.modelOptionsDisabled ||
+      !!modelButton?.disabled;
     if (modelSelectorButton.disabled !== disabled) modelSelectorButton.disabled = disabled;
     modelSelectorButton.setAttribute("aria-disabled", String(disabled));
     modelSelectorButton.hidden = false;
