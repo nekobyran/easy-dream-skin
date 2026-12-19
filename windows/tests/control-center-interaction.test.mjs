@@ -178,7 +178,7 @@ assert.equal(react.getAttribute("data-dream-browser-host"), null);
 assert.equal(suggestion.getAttribute("data-dream-native-suggestions"), "hidden");
 assert.equal(suggestion.style.getPropertyValue("display"), "grid");
 const grid = document.getElementById("codex-dream-capability-grid");
-assert.equal(grid.children.length, 4);
+assert.equal(grid.children.length, 8);
 grid.children[0].events.get("click")();
 assert.match(editor.textContent, /UI/);
 guest.style.visibility = "hidden";

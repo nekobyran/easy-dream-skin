@@ -50,6 +50,7 @@
 - 可导入字体、设置不同范围的字体与颜色，支持自动取壁纸主题色或自定义主题色。
 - 壁纸水波纹与落叶默认关闭。可单独调整动画帧率、渲染比例和抗锯齿。
 - 顶栏本地额度视图读取 Codex 会话中的 `token_count` 快照，显示 5 小时/7 天剩余额度、重置时间和 Token 用量。
+- 新聊天页提供可配置的快捷卡片，默认包含 UI、体积、性能、安全、磁盘清理、后台内存、版本发布和源码发布目标。可在 DreamSkin 的「卡片」设置中启停内置卡片、添加自定义卡片；一键发送默认开启，关闭后只写入输入框，已有草稿或附件时不会自动发送。
 
 > 当前源码基于 [Fei-Away/Codex-Dream-Skin v1.6.0-beta.2](https://github.com/Fei-Away/Codex-Dream-Skin/tree/944182e3e20d06f52b448e6563977b39edc7c258)。
 > 本版的更新源为 nekobyran/easy-dream-skin 的 [最新正式版](https://github.com/nekobyran/easy-dream-skin/releases/latest)。上游许可与素材使用范围见
