@@ -1370,6 +1370,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   /* INSERT_NEW_CHAT */
   /* INSERT_COMPOSER_ACTIONS */
   /* INSERT_AUTHORIZATION_REPLY */
+  /* INSERT_QUOTA_ISOLATION */
   const foldIsland = () => {
     clearTimeout(islandTimer);
     shownNotice = null;
@@ -1983,6 +1984,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             <span data-count="failed" title="报错">0</span>
             <span data-dot-sent></span>
           </span>
+          <span class="island-quotas">
+            <span data-island-quota="chatgpt" title="ChatGPT 额度">GPT --</span>
+            <span data-island-quota="opencode" title="OpenCode 月额度">OC 月 --</span>
+          </span>
           <span class="island-signal" aria-hidden="true"></span>
           <span class="island-label">任务动态</span><span class="island-title"></span>
         </button>
@@ -1990,6 +1995,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <header>任务动态<button type="button" data-auto-authorize aria-pressed="false">自动授权关</button>
             <button type="button" data-dot-sent data-full></button><button type="button" class="island-close" aria-label="收起任务动态">×</button></header>
           <div role="status"></div><div class="island-columns"><div class="island-groups"></div>
+            <section class="quota-column"><h3>额度</h3><div class="quota-list" data-dream-quota-list></div></section>
             <section class="dot-column"><h3>Dot</h3><div class="dot-list"></div></section></div>
         </div>
       </section>
@@ -2123,7 +2129,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .launcher,.usage-meter,.panel { pointer-events: auto; }
     .task-island {
       position:fixed; left:50%; top:6px; translate:-50% 0; z-index:721;
-      width:min(316px,98vw); height:25px; border-radius:20px; overflow:hidden;
+      width:min(500px,98vw); height:25px; border-radius:20px; overflow:hidden;
       background:rgb(225 246 236 / .52); color:#142d29; pointer-events:auto;
       backdrop-filter:var(--dream-filter-sidebar,blur(26px) saturate(1.24));
       box-shadow:0 2px 9px #142e2226,inset 0 1px #fff7;
@@ -2131,11 +2137,21 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       -webkit-app-region:no-drag; app-region:no-drag; --signal:#00865d;
     }
     .island-trigger {
-      display:flex; align-items:center; justify-content:center; gap:8px;
-      width:100%; height:100%; padding:0 12px; border:none; background:none;
+      display:flex; align-items:center; justify-content:center; gap:6px;
+      width:100%; height:100%; padding:0 10px; border:none; background:none;
       cursor:pointer; white-space:nowrap;
     }
-    .island-counts { display:flex; gap:4px; }
+    .island-counts { display:flex; gap:4px; flex:none; }
+    .island-quotas { display:flex; gap:4px; min-width:0; flex:none; }
+    .island-quotas [data-island-quota] {
+      height:19px; display:flex; align-items:center; padding:0 6px; border-radius:10px;
+      font:700 10px/1 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
+      border:1px solid #2c7a5a55; background:#ffffff80; color:#165b46; white-space:nowrap;
+    }
+    .island-quotas [data-island-quota="chatgpt"][data-state="exhausted"] { color:#a60d35; border-color:#f1496066; background:#fff1f3cc; }
+    .island-quotas [data-island-quota="opencode"][data-state="partial"] { color:#8a4600; border-color:#f38b1266; }
+    .island-quotas [data-island-quota][data-state="unavailable"] { opacity:.65; }
+    .task-island[data-expanded] .island-quotas { display:none; }
     .island-counts span {
       height:20px; display:flex; align-items:center; gap:2px; padding:0 4px; border-radius:10px;
       font:700 11px/1 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
@@ -2173,7 +2189,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     .dot-list span { font:14px/1.55 system-ui; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
     @media (max-width:900px) { .usage-meter:not([hidden]) { display:none; } }
-    @media (max-width:340px) { .island-counts span { padding:0 2px; font-size:10px; } }
+    @media (max-width:520px) { .task-island { width:98vw; } .island-quotas [data-island-quota] { padding:0 4px; font-size:9px; } }
+    @media (max-width:540px) { .island-counts span { padding:0 2px; font-size:10px; } }
     .task-island[data-open] {
       width:min(1240px,96vw); height:min(600px,78dvh); left:50% !important; top:40px !important;
       border-radius:20px; box-shadow:0 16px 52px #09272038,inset 0 1px #fff9;
@@ -2189,8 +2206,15 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .island-board header .island-close { width:28px; height:28px; font-size:19px; }
     .island-board h3,.island-board p,.island-board [role=status] { margin:12px 2px 7px; font-size:12px; }
     .island-board [role=status]:empty { display:none; }
-    .island-columns { display:grid; grid-template-columns:repeat(4,minmax(170px,1fr)) minmax(200px,1.15fr); gap:10px; }
+    .island-columns { display:grid; grid-template-columns:repeat(4,minmax(150px,1fr)) minmax(180px,.9fr) minmax(200px,1.15fr); gap:10px; }
     .island-groups { display:contents; }
+    .quota-column { min-width:0; }
+    .quota-column h3 { color:#096753; }
+    .quota-list { display:grid; gap:9px; }
+    .island-board .quota-row { display:grid; gap:5px; padding:13px; border-radius:14px; background:#ffffff74; }
+    .island-board .quota-row span { font-size:12px; color:#435b54; }
+    .island-board .quota-row b { font-size:17px; color:#0d5a46; font-variant-numeric:tabular-nums; }
+    .island-board .quota-row small { font-size:11px; line-height:1.45; color:#435b54; overflow-wrap:anywhere; }
     .dot-column { min-width:0; }
     .dot-column h3 { color:#593195; }
     .island-group { min-width:0; }
@@ -2841,6 +2865,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     await configureMediaNode();
     if (destroyed) return;
     renderUsage();
+    quotaIsolationStart();
     scheduleDragOverlayRelease();
     reconcileCapabilityCards();
     scheduleTurnSync();
@@ -2861,10 +2886,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
     else if (!document.hidden) renderIslandBoard();
+    renderIslandQuotas();
   };
   globalThis.__CODEX_DREAM_SKIN_UPDATE_USAGE__ = updateUsage;
 
   const cleanup = () => {
+    quotaIsolationCleanup();
     removeComposerActions();
     removeAuthorizationReply();
     clearTimeout(islandTimer);

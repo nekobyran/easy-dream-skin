@@ -1242,6 +1242,33 @@ async function openCodeAllowances() {
   });
 }
 
+// Aggregate the monthly allowance across every configured account. Each
+// account contributes equal monthly capacity, so the combined remaining
+// percentage is total remaining points divided by total capacity. Failed
+// accounts are reported as missing rather than silently counted as zero.
+export function summarizeOpenCodeMonthly(rows) {
+  if (!Array.isArray(rows)) return null;
+  const monthly = [];
+  for (const row of rows) {
+    const windows = Array.isArray(row?.windows) ? row.windows : [];
+    const month = windows.find((item) => item?.label === "月");
+    if (month && Number.isFinite(Number(month.remaining))) {
+      monthly.push(Math.max(0, Math.min(100, Number(month.remaining))));
+    }
+  }
+  const sumRemainingPercent = Math.round(monthly.reduce((sum, value) => sum + value, 0) * 10) / 10;
+  const capacityPercent = monthly.length * 100;
+  const remainingPercent = monthly.length ? Math.round((sumRemainingPercent / monthly.length) * 10) / 10 : null;
+  return {
+    configured: rows.length,
+    reporting: monthly.length,
+    sumRemainingPercent,
+    capacityPercent,
+    remainingPercent,
+    usedPercent: remainingPercent == null ? null : Math.round((100 - remainingPercent) * 10) / 10,
+  };
+}
+
 // Only persist IDs of desktop turns that were running at the last heartbeat.
 // A generic turn_aborted/interrupted event is also used by the Stop button,
 // so it must never authorize an automatic send on its own.
@@ -1603,7 +1630,7 @@ export async function createLocalRuntimeBridge(options = {}) {
     }
     sessions = nextSessions;
     if (weekly && sessionsInitialized) void weekly.tick(hint);
-    return { ...snapshot, history: daily, subscription, openCode, weeklyProbe: weekly?.status };
+    return { ...snapshot, history: daily, subscription, openCode, openCodeMonthly: summarizeOpenCodeMonthly(openCode), weeklyProbe: weekly?.status };
   };
   let sessionsInitialized = false;
   let usage = null;

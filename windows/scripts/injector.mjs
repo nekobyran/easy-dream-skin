@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import { fetchCdpJson } from "../assets/cdp-json.mjs";
 import { assessRendererReadiness, rendererReadinessExpression } from "../assets/renderer-readiness.mjs";
 import { readThemePreferences, validateAppearancePresets, validateThemePreferences, themePreferencesPath } from "../assets/theme-preferences.mjs";
@@ -14,6 +15,7 @@ import {
 import { compileSafeCss, decodeAndValidateSafeCss } from "../assets/safe-css-validator.mjs";
 import { SAFE_CSS_PARTS } from "../assets/safe-css-validator.mjs";
 import { createLocalRuntimeBridge } from "./local-runtime-bridge.mjs";
+import { QUOTA_ISOLATION_DEFAULTS, resolveQuotaIsolationState, writeQuotaIsolationStatus } from "../assets/quota-isolation.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const here = path.dirname(scriptPath);
@@ -958,6 +960,48 @@ async function updateUsageInSession(session, usage, bridge) {
     return true;
   })()`);
   if (!updated) throw new Error("Renderer usage update handler is unavailable");
+}
+
+export async function updateQuotaIsolationInSession(session, quotaState) {
+  const probe = await probeSession(session);
+  if (!probe?.codex) throw new Error("Renderer quota isolation target is not verified");
+  const serialized = JSON.stringify(quotaState);
+  const status = await session.evaluate(`(() => {
+    if (typeof globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ !== "function") return null;
+    return globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__(${serialized});
+  })()`);
+  return status && typeof status === "object" ? status : null;
+}
+
+function quotaIsolationFallbackStatus(quotaState, detail = null) {
+  const settings = quotaState.settings || QUOTA_ISOLATION_DEFAULTS;
+  const kind = quotaState.provider?.modelKind || "unknown";
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    enabled: Boolean(quotaState.enabled && settings.enabled),
+    active: false,
+    mode: !quotaState.enabled || !settings.enabled ? "disabled" : kind === "official" ? "official" : "waiting",
+    settings,
+    codexVersion: quotaState.codexVersion || null,
+    selectedModel: quotaState.defaultModel || null,
+    provider: {
+      kind,
+      model: quotaState.defaultModel || null,
+      owner: quotaState.provider?.models?.[quotaState.defaultModel]?.owner || null,
+      detail: detail || quotaState.provider?.detail || "等待客户端状态",
+      providerId: quotaState.provider?.providerId || null,
+      baseUrlHost: quotaState.provider?.baseUrlHost || null,
+      gateway: Boolean(quotaState.provider?.gateway),
+    },
+    compatibility: {
+      status: quotaState.compatibility?.status || "waiting",
+      detail: detail || quotaState.compatibility?.detail || "等待客户端状态",
+      adapter: "pending",
+      moduleError: null,
+    },
+    projectionMode: "none",
+  };
 }
 
 export async function attachEmergencyPauseBinding(session, pauseBinding, requestPause) {
@@ -2173,6 +2217,70 @@ async function runWatch(options) {
       .catch(() => console.error("[dream-skin] emergency pause request failed"))
       .finally(() => { pauseMarkerWrite = null; });
   };
+  const quotaStateRoot = options.pauseFile
+    ? path.dirname(path.resolve(options.pauseFile))
+    : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "CodexDreamSkin");
+  let quotaState = null, lastQuotaResolveAt = 0, lastQuotaPushAt = 0;
+  let lastQuotaStatusKey = "", lastQuotaErrorLogAt = 0;
+  const resolveQuota = async (force = false) => {
+    if (!force && quotaState && Date.now() - lastQuotaResolveAt < 2000) return quotaState;
+    try {
+      quotaState = await resolveQuotaIsolationState({ stateRoot: quotaStateRoot, timeoutMs: 1200 });
+      lastQuotaResolveAt = Date.now();
+    } catch (error) {
+      if (Date.now() - lastQuotaErrorLogAt >= 30000) {
+        lastQuotaErrorLogAt = Date.now();
+        console.warn("[dream-skin] quota isolation resolver unavailable");
+      }
+      if (!quotaState) {
+        quotaState = {
+          schemaVersion: 1,
+          enabled: false,
+          settings: { ...QUOTA_ISOLATION_DEFAULTS },
+          codexVersion: null,
+          defaultModel: null,
+          provider: { providerId: null, baseUrlHost: null, gateway: false, model: null,
+            modelKind: "unknown", detail: "quota resolver unavailable", models: {} },
+          compatibility: { status: "degraded", detail: "quota resolver unavailable" },
+        };
+      }
+    }
+    return quotaState;
+  };
+  const writeQuotaStatus = async (status) => {
+    if (!status || typeof status !== "object") return;
+    const keyPayload = { ...status };
+    delete keyPayload.updatedAt;
+    const key = JSON.stringify(keyPayload);
+    if (key === lastQuotaStatusKey) return;
+    try {
+      await writeQuotaIsolationStatus(quotaStateRoot, status);
+      lastQuotaStatusKey = key;
+    } catch {
+      if (Date.now() - lastQuotaErrorLogAt >= 30000) {
+        lastQuotaErrorLogAt = Date.now();
+        console.warn("[dream-skin] quota isolation status file unavailable");
+      }
+    }
+  };
+  const pushQuotaIsolation = async () => {
+    const next = await resolveQuota(true);
+    if (!next) return;
+    localBridge.config.quotaIsolation = next;
+    let rendererStatus = null;
+    for (const session of sessions.values()) {
+      try {
+        const result = await updateQuotaIsolationInSession(session, next);
+        if (result && !rendererStatus) rendererStatus = result;
+      } catch {
+        if (Date.now() - lastQuotaErrorLogAt >= 30000) {
+          lastQuotaErrorLogAt = Date.now();
+          console.warn("[dream-skin] quota isolation renderer update unavailable");
+        }
+      }
+    }
+    await writeQuotaStatus(rendererStatus || quotaIsolationFallbackStatus(next));
+  };
   const rejectTarget = (target, baseDelayMs, error = null) => {
     const previous = targetFailures.get(target.id) ?? { failures: 0, lastLogAt: 0 };
     const failures = previous.failures + 1;
@@ -2214,9 +2322,20 @@ async function runWatch(options) {
       recovery = desktopRecovery(path.join(path.dirname(options.pauseFile), "desktop-turns.json"), options.browserId, localBridge);
     }
     if (!options.pauseFile) delete localBridge.config.control.pauseBinding;
+    quotaState = await resolveQuota(true);
+    if (quotaState) localBridge.config.quotaIsolation = quotaState;
     loadedPayload = await loadPayload(options.themeDir, null, localBridge.config);
     lastStrongThemeAuditAt = Date.now();
     paused = await fileExists(options.pauseFile);
+    if (paused) {
+      await writeQuotaStatus({
+        ...quotaIsolationFallbackStatus(quotaState || { enabled: false, settings: QUOTA_ISOLATION_DEFAULTS }),
+        enabled: false,
+        active: false,
+        mode: "paused",
+        compatibility: { status: "paused", detail: "DreamSkin 已暂停", adapter: "paused", moduleError: null },
+      });
+    }
     while (!stopping) {
       if (identityAnchor.closed) {
         console.error("[dream-skin] original CDP browser identity closed; watcher is stopping instead of reconnecting");
@@ -2277,6 +2396,24 @@ async function runWatch(options) {
       const payloadChanged = !nextPaused && nextPayload !== loadedPayload;
       loadedPayload = nextPayload;
       paused = nextPaused;
+
+      if (paused && pauseChanged) {
+        await writeQuotaStatus({
+          ...quotaIsolationFallbackStatus(quotaState || { enabled: false, settings: QUOTA_ISOLATION_DEFAULTS }),
+          enabled: false,
+          active: false,
+          mode: "paused",
+          compatibility: { status: "paused", detail: "DreamSkin 已暂停", adapter: "paused", moduleError: null },
+        });
+      } else if (!paused && (pauseChanged || Date.now() - lastQuotaPushAt >= 2500)) {
+        lastQuotaPushAt = Date.now();
+        try { await pushQuotaIsolation(); } catch {
+          if (Date.now() - lastQuotaErrorLogAt >= 30000) {
+            lastQuotaErrorLogAt = Date.now();
+            console.warn("[dream-skin] quota isolation refresh unavailable");
+          }
+        }
+      }
 
       if (!paused && Date.now() - lastUsageRefreshAt >= 5000) {
         lastUsageRefreshAt = Date.now();

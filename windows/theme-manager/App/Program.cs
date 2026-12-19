@@ -446,6 +446,108 @@ internal sealed class ManagerForm : Form
         };
         PageRow(weekly, probe);
         PageRow(weekly, NativeUi.Label(T("Uses quota. No saved conversation. Reset timing is set by the service.", "会消耗额度，不保留对话。重置时间由服务端决定。")));
+        var isolation = Group(T("Quota Limit Isolation", "额度限制隔离"));
+        PageRow(isolation, NativeUi.Label(T("When a third-party provider is active, isolate ChatGPT account quota blocks while keeping login, official real limits and third-party responses unchanged.", "第三方供应商生效时隔离 ChatGPT 账号额度阻断，保留账号登录、官方模型真实额度限制和第三方真实错误。")));
+        var isolationMaster = new CheckBox { AutoSize = true, Checked = settings.QuotaIsolationEnabled, Text = T("Enable quota limit isolation", "启用额度限制隔离") };
+        var isolationDialogs = new CheckBox { AutoSize = true, Checked = settings.QuotaIsolationHideDialogs, Text = T("Hide blocking quota dialogs", "隐藏阻断式额度弹窗") };
+        var isolationBanners = new CheckBox { AutoSize = true, Checked = settings.QuotaIsolationHideBanners, Text = T("Hide duplicate purchase banners", "隐藏重复购买额度横幅") };
+        var isolationLock = new CheckBox { AutoSize = true, Checked = settings.QuotaIsolationRepairLock, Text = T("Repair third-party model send lock", "修复第三方模型错误锁定") };
+        var isolationFeatures = new CheckBox { AutoSize = true, Checked = settings.QuotaIsolationPreserveNonReasoning, Text = T("Preserve non-reasoning interactions", "保留非推理功能交互") };
+        void SyncIsolationToggles()
+        {
+            isolationDialogs.Enabled = isolationBanners.Enabled = isolationLock.Enabled = isolationFeatures.Enabled = isolationMaster.Checked;
+        }
+        isolationMaster.CheckedChanged += (_, _) => { settings = settings with { QuotaIsolationEnabled = isolationMaster.Checked }; SaveSettings(); SyncIsolationToggles(); };
+        isolationDialogs.CheckedChanged += (_, _) => { settings = settings with { QuotaIsolationHideDialogs = isolationDialogs.Checked }; SaveSettings(); };
+        isolationBanners.CheckedChanged += (_, _) => { settings = settings with { QuotaIsolationHideBanners = isolationBanners.Checked }; SaveSettings(); };
+        isolationLock.CheckedChanged += (_, _) => { settings = settings with { QuotaIsolationRepairLock = isolationLock.Checked }; SaveSettings(); };
+        isolationFeatures.CheckedChanged += (_, _) => { settings = settings with { QuotaIsolationPreserveNonReasoning = isolationFeatures.Checked }; SaveSettings(); };
+        var isolationModule = NativeUi.Label("");
+        var isolationVersion = NativeUi.Label("");
+        var isolationProvider = NativeUi.Label("");
+        var isolationCompatibility = NativeUi.Label("");
+        void RefreshQuotaIsolationStatus()
+        {
+            try
+            {
+                var path = Path.Combine(store.Root, "quota-isolation-status.json");
+                SafeFiles.CheckPath(path);
+                if (!File.Exists(path))
+                {
+                    isolationModule.Text = T("Module status: waiting for the Codex client", "模块状态：等待 Codex 客户端");
+                    isolationVersion.Text = T("Codex version: unknown", "Codex 版本：未知");
+                    isolationProvider.Text = T("Provider: not detected", "供应商识别：尚未识别");
+                    isolationCompatibility.Text = T("Compatibility: waiting", "兼容性状态：等待中");
+                    return;
+                }
+                var data = SafeFiles.ReadObject(path, 32 * 1024);
+                static string ReadText(JsonObject? source, string name) =>
+                    source?[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+                var provider = data["provider"] as JsonObject;
+                var compatibility = data["compatibility"] as JsonObject;
+                var mode = ReadText(data, "mode");
+                var moduleError = ReadText(compatibility, "moduleError");
+                var modeText = mode switch
+                {
+                    "active" => T("Module status: active (third-party model isolated)", "模块状态：已启用（第三方模型已隔离）"),
+                    "official" => T("Module status: official model uses real quota limits", "模块状态：官方模型应用真实额度限制"),
+                    "disabled" => T("Module status: disabled, original behavior kept", "模块状态：已关闭，保持原始行为"),
+                    "paused" => T("Module status: DreamSkin paused", "模块状态：DreamSkin 已暂停"),
+                    "incompatible" => T("Module status: incompatible, original behavior kept", "模块状态：兼容性异常，保持原始行为"),
+                    _ => T("Module status: waiting for provider detection", "模块状态：等待供应商识别")
+                };
+                isolationModule.Text = modeText + (string.IsNullOrWhiteSpace(moduleError) ? "" : " · " + moduleError);
+                var codexVersion = ReadText(data, "codexVersion");
+                isolationVersion.Text = T("Codex version: ", "Codex 版本：") + (string.IsNullOrWhiteSpace(codexVersion) ? T("unknown", "未知") : codexVersion);
+                var kind = ReadText(provider, "kind");
+                var kindText = kind switch
+                {
+                    "official" => T("official", "官方"),
+                    "third-party" => T("third-party", "第三方"),
+                    "disabled" => T("disabled", "已关闭"),
+                    _ => T("unconfirmed", "未确认")
+                };
+                var model = ReadText(provider, "model");
+                var owner = ReadText(provider, "owner");
+                var detail = ReadText(provider, "detail");
+                var providerParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(model)) providerParts.Add(model);
+                providerParts.Add(kindText);
+                if (!string.IsNullOrWhiteSpace(owner)) providerParts.Add(owner);
+                if (!string.IsNullOrWhiteSpace(detail)) providerParts.Add(detail);
+                isolationProvider.Text = T("Provider: ", "供应商识别：") + string.Join(" · ", providerParts);
+                var status = ReadText(compatibility, "status");
+                var statusText = status switch
+                {
+                    "ready" => T("ready", "正常"),
+                    "disabled" => T("disabled", "已关闭"),
+                    "degraded" => T("degraded", "降级"),
+                    "incompatible" => T("incompatible", "不兼容"),
+                    "paused" => T("paused", "已暂停"),
+                    _ => T("waiting", "等待中")
+                };
+                var compatDetail = ReadText(compatibility, "detail");
+                isolationCompatibility.Text = T("Compatibility: ", "兼容性状态：") + statusText +
+                    (string.IsNullOrWhiteSpace(compatDetail) ? "" : " · " + compatDetail);
+            }
+            catch
+            {
+                isolationModule.Text = T("Module status: status file could not be read", "模块状态：状态文件读取失败");
+                isolationVersion.Text = T("Codex version: unknown", "Codex 版本：未知");
+                isolationProvider.Text = T("Provider: unconfirmed", "供应商识别：未确认");
+                isolationCompatibility.Text = T("Compatibility: check the DreamSkin runtime", "兼容性状态：请检查 DreamSkin 运行时");
+            }
+        }
+        var refreshIsolation = NativeUi.ActionButton(T("Refresh status", "刷新状态"));
+        refreshIsolation.Click += (_, _) => RefreshQuotaIsolationStatus();
+        foreach (var field in new Control[] { isolationMaster, isolationDialogs, isolationBanners, isolationLock, isolationFeatures,
+                     isolationModule, isolationVersion, isolationProvider, isolationCompatibility, refreshIsolation }) PageRow(isolation, field);
+        SyncIsolationToggles();
+        RefreshQuotaIsolationStatus();
+        var isolationTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+        isolationTimer.Tick += (_, _) => { if (!view.IsDisposed) RefreshQuotaIsolationStatus(); };
+        view.Disposed += (_, _) => { isolationTimer.Stop(); isolationTimer.Dispose(); };
+        isolationTimer.Start();
         var quota = Group(T("OpenCode Go accounts", "OpenCode Go 账户"));
         PageRow(quota, NativeUi.Label(T("Keys are encrypted for this Windows user. Only OpenCode receives them.", "密钥由当前 Windows 用户加密保存，仅发送给 OpenCode 查询额度。")));
         var accounts = new ComboBox { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };

@@ -11,6 +11,11 @@ public sealed record ClientSettings
     public bool AutoThemeSwitch { get; init; }
     public string? LightThemeID { get; init; }
     public string? DarkThemeID { get; init; }
+    public bool QuotaIsolationEnabled { get; init; } = true;
+    public bool QuotaIsolationHideDialogs { get; init; } = true;
+    public bool QuotaIsolationHideBanners { get; init; } = true;
+    public bool QuotaIsolationRepairLock { get; init; } = true;
+    public bool QuotaIsolationPreserveNonReasoning { get; init; } = true;
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
     public static ClientSettings Read(string root)
     {

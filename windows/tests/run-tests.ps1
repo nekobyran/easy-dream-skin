@@ -1180,7 +1180,7 @@ try {
   foreach ($releaseAsset in @(
     'dream-skin.css', 'renderer-inject.js', 'safe-css-policy.json', 'safe-css-validator.mjs', 'selectors.json',
     'codex-dream-skin.ico', 'nahida-dream-skin.png', 'control-center.js', 'cdp-json.mjs', 'renderer-readiness.mjs',
-    'theme-package-validator.mjs', 'theme-preferences.mjs', 'appearance-presets.json'
+    'theme-package-validator.mjs', 'theme-preferences.mjs', 'appearance-presets.json', 'quota-isolation.mjs'
   )) {
     Copy-Item -LiteralPath (Join-Path $Root "assets\$releaseAsset") `
       -Destination $releaseFixtureAssets -Force
@@ -1703,6 +1703,12 @@ try {
   $imageMetadataTest = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
     (Join-Path $PSScriptRoot 'image-metadata.test.mjs'))
   if ($imageMetadataTest.ExitCode -ne 0) { throw 'Image metadata regression test failed.' }
+  $quotaIsolationTest = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList @(
+    (Join-Path $PSScriptRoot 'quota-isolation.test.mjs'))
+  if ($quotaIsolationTest.ExitCode -ne 0) {
+    $quotaIsolationDetail = ($quotaIsolationTest.Output -join "`n").Trim()
+    throw "Quota isolation regression test failed.`n$quotaIsolationDetail"
+  }
 
   Write-Host 'PASS: config transactions, restore scoping, state safety, argument quoting, and loopback CDP validation.'
 } finally {
