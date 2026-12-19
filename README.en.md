@@ -108,6 +108,7 @@ to use and save it for one-click switching.
 - **Swappable art** — Drop in a UI-free image you like and it becomes your theme.
 - **Saved themes** — Switch local themes from the library or Windows system tray.
 - **Theme ZIP import** — Pick an ordinary `.zip` and add a validated pack to the local library.
+- **Configurable quick cards** — New chats can show built-in or custom tasks. One-click send is enabled by default, and existing drafts or attachments are never sent or overwritten.
 - **Restorable** — One-click restore to the stock look.
 - **Safer path** — Local-loopback CDP inject only. No official binary or signature changes.
 

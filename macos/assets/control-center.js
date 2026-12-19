@@ -15,12 +15,49 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const MEDIA_ID = "dream-skin-media-layer";
   const CHROME_GLASS_ID = "dream-skin-chrome-glass-layer";
   const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
-  const CAPABILITIES = [
-    ["极致优化 UI 和动效", "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。"],
-    ["极致减小软件体积", "请系统分析当前项目的依赖、资源、构建产物与重复实现，在不损失功能的前提下极致减小软件体积。"],
-    ["极致提升性能", "请定位当前项目的启动、渲染、计算、IO 与内存瓶颈，并以可验证指标为依据进行极致性能优化。"],
-    ["极致提高安全性", "请全面审查当前项目的输入、权限、凭据、依赖、通信与数据边界，并进行极致安全加固与验证。"],
+  const CAPABILITY_DEFAULTS = [
+    {
+      id: "ui-polish",
+      label: "极致优化 UI 和动效",
+      prompt: "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。",
+    },
+    {
+      id: "smaller-bundle",
+      label: "极致减小软件体积",
+      prompt: "请系统分析当前项目的依赖、资源、构建产物与重复实现，在不损失功能的前提下极致减小软件体积。",
+    },
+    {
+      id: "faster-runtime",
+      label: "极致提升性能",
+      prompt: "请定位当前项目的启动、渲染、计算、IO 与内存瓶颈，并以可验证指标为依据进行极致性能优化。",
+    },
+    {
+      id: "safer-boundaries",
+      label: "极致提高安全性",
+      prompt: "请全面审查当前项目的输入、权限、凭据、依赖、通信与数据边界，并进行极致安全加固与验证。",
+    },
+    {
+      id: "clean-common-drives",
+      label: "清理我的常用盘",
+      prompt: "请先检查我的常用磁盘使用情况，只清理已确认闲置的缓存、旧构建产物、升级残留和本任务临时文件。保护工作区、在用目录、用户资料和凭据，遵守当前项目的容量阈值与清理规则，完成后报告释放空间和保留项。",
+    },
+    {
+      id: "clean-background-memory",
+      label: "清理后台内存",
+      prompt: "请检查后台进程和内存占用，在不关闭桌面聊天、MCP、正在进行的构建或其他用户任务的前提下，识别可安全回收的闲置后台进程与缓存并释放内存。不要结束重要进程、降低系统安全设置或影响正在运行的任务，完成后报告释放量与保留项。",
+    },
+    {
+      id: "publish-latest-release",
+      label: "发布项目最新版本",
+      prompt: "请按当前项目的发布规范检查、构建并发布最新正式版本，验证版本一致、适用测试与 CI、安装包和校验文件。创建 GitHub Release 后核对公开状态、资产和下载结果，只处理当前任务允许的改动，遇到真实阻碍须如实报告。",
+    },
+    {
+      id: "publish-latest-source",
+      label: "发布项目最新源码",
+      prompt: "请按当前项目的源码同步规范核对分支、远端和同步状态，只提交并推送本任务的最新源码，再核对远端提交与仓库内容。不要上传密钥、用户数据、临时文件或无关改动，并按提交、推送和同步状态分别报告结果。",
+    },
   ];
+  const CAPABILITY_LIMITS = { custom: 12, active: 24, label: 24, prompt: 4000 };
   const FONT_RANGES = ["global", "sidebar", "content", "composer", "overlays", "terminal"];
   const EFFECT_RANGES = ["global", "sidebar", "topbar", "composer", "cards", "right", "terminal", "overlays"];
   const WALLPAPER_RANGES = ["sidebar", "topbar", "main", "right", "terminal"];
@@ -48,6 +85,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     leaves: false,
     glassMotion: true,
     usageVisible: true,
+    capabilityAutoSend: true,
+    capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
+    customCapabilities: [],
     performance: {
       animationFps: "system",
       effectResolution: 1,
@@ -118,7 +158,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible",
+      "glassMotion", "usageVisible", "capabilityAutoSend",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -126,6 +166,28 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (stored[key] && typeof stored[key] === "object" && !Array.isArray(stored[key])) {
         Object.assign(next[key], stored[key]);
       }
+    }
+    if (Array.isArray(stored.customCapabilities)) {
+      const seen = new Set();
+      next.customCapabilities = stored.customCapabilities.flatMap((item) => {
+        const id = typeof item?.id === "string" && /^custom-[a-z0-9-]{1,56}$/i.test(item.id)
+          ? item.id : "";
+        const label = typeof item?.label === "string" ? item.label.trim().slice(0, CAPABILITY_LIMITS.label) : "";
+        const prompt = typeof item?.prompt === "string" ? item.prompt.trim().slice(0, CAPABILITY_LIMITS.prompt) : "";
+        if (!id || !label || !prompt || seen.has(id)) return [];
+        seen.add(id);
+        return [{ id, label, prompt }];
+      }).slice(0, CAPABILITY_LIMITS.custom);
+    }
+    const knownCapabilityIds = new Set([
+      ...CAPABILITY_DEFAULTS.map((card) => card.id),
+      ...next.customCapabilities.map((card) => card.id),
+    ]);
+    if (Array.isArray(stored.capabilityIds)) {
+      next.capabilityIds = [...new Set(stored.capabilityIds.filter((id) =>
+        typeof id === "string" && knownCapabilityIds.has(id)))].slice(0, CAPABILITY_LIMITS.active);
+    } else {
+      next.capabilityIds = next.capabilityIds.filter((id) => knownCapabilityIds.has(id));
     }
     if (next.wallpaper.source !== "default" &&
         !Number.isFinite(stored.wallpaper?.fitModeVersion)) {
@@ -3325,11 +3387,51 @@ const loadDotHistory = async () => {
     if (target) target.textContent = settings.wallpaper.name || "当前主题壁纸";
   };
 
-  const writeComposerPrompt = (prompt) => {
-    const editor = document.querySelector(
+  let capabilityBusy = false;
+  let capabilitySignature = "";
+  const capabilityEditor = () => document.querySelector(
       '[data-ds-part="composer"] textarea, [data-ds-part="composer"] [contenteditable="true"], ' +
       '.composer-surface-chrome textarea, .composer-surface-chrome [contenteditable="true"]',
     );
+  const capabilityEditorText = (editor) => String(
+    "value" in editor ? editor.value : editor.textContent || "",
+  );
+  const capabilityComposerRoot = (editor) => editor.closest?.('[data-ds-part="composer"]') ||
+    editor.closest?.('.composer-surface-chrome') ||
+    document.querySelector('[data-ds-part="composer"]')?.closest?.('[class*="composer"]') ||
+    document.querySelector('.composer-surface-chrome') || editor.parentElement || document;
+  const capabilityDraftPresent = (editor, root) => Boolean(
+    capabilityEditorText(editor).trim() ||
+    editor.querySelector?.('img,[contenteditable=false]') ||
+    root?.querySelector?.('[data-attachment-id],[data-composer-attachment],[data-file-attachment]'),
+  );
+  const capabilitySendButton = (root) => {
+    const scopes = [
+      root,
+      document.querySelector('[data-app-shell-active-page="true"]'),
+      document.querySelector('[data-ds-part="home"]'),
+      document,
+    ];
+    for (const scope of new Set(scopes.filter(Boolean))) {
+      const button = [...(scope.querySelectorAll?.("button") || [])].find((candidate) => {
+        const label = String(candidate.getAttribute?.("aria-label") || candidate.textContent || "").trim();
+        return /^(发送|发送消息|Send|Send message)$/i.test(label) &&
+          !candidate.disabled && candidate.getAttribute?.("aria-disabled") !== "true" &&
+          (Number(candidate.offsetWidth) > 0 || candidate.getClientRects?.().length > 0);
+      });
+      if (button) return button;
+    }
+  };
+  const allCapabilityCards = () => [
+    ...CAPABILITY_DEFAULTS.map((card) => ({ ...card, custom: false })),
+    ...settings.customCapabilities.map((card) => ({ ...card, custom: true })),
+  ];
+  const enabledCapabilityCards = () => {
+    const enabled = new Set(settings.capabilityIds);
+    return allCapabilityCards().filter((card) => enabled.has(card.id));
+  };
+  const writeComposerPrompt = (prompt, existingEditor = null) => {
+    const editor = existingEditor || capabilityEditor();
     if (!editor) return false;
     editor.focus?.();
     if (!("value" in editor)) {
@@ -3339,7 +3441,7 @@ const loadDotHistory = async () => {
         range.selectNodeContents(editor);
         selection.removeAllRanges();
         selection.addRange(range);
-        if (document.execCommand?.("insertText", false, prompt)) return true;
+        if (document.execCommand?.("insertText", false, prompt)) return editor;
       }
       editor.textContent = prompt;
     } else {
@@ -3353,10 +3455,53 @@ const loadDotHistory = async () => {
         bubbles: true, inputType: "insertText", data: prompt,
       }));
     }
-    return true;
+    return editor;
   };
 
-  const reconcileCapabilityCards = () => {
+  const activateCapabilityCard = async (card, button) => {
+    if (capabilityBusy) return;
+    const editor = capabilityEditor();
+    if (!editor) {
+      branchStatus("未找到输入框，请先打开新聊天页面");
+      return;
+    }
+    const root = capabilityComposerRoot(editor);
+    if (settings.capabilityAutoSend && capabilityDraftPresent(editor, root)) {
+      branchStatus("输入框已有草稿或附件，未发送，请先清空或关闭一键发送");
+      return;
+    }
+    capabilityBusy = true;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    try {
+      writeComposerPrompt(card.prompt, editor);
+      if (!settings.capabilityAutoSend) return;
+      const send = await waitFor(() => {
+        if (destroyed || editor.isConnected === false) return null;
+        return capabilitySendButton(root);
+      }, 3000);
+      if (!send || destroyed || editor.isConnected === false) {
+        branchStatus(`已填入「${card.label}」，但未找到可用的发送按钮`);
+        return;
+      }
+      const beforeThread = threadId();
+      send.click();
+      const accepted = await waitFor(() => destroyed || editor.isConnected === false ||
+        !capabilityEditorText(editor).trim() || threadId() !== beforeThread, 4000);
+      branchStatus(accepted ? `已发送「${card.label}」` : `已点击发送「${card.label}」，请检查新对话`);
+    } catch (error) {
+      console.warn("[dream-skin] capability card failed", error);
+      branchStatus(`「${card.label}」未发送，请检查输入框状态`);
+    } finally {
+      capabilityBusy = false;
+      if (button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    }
+  };
+
+  const reconcileCapabilityCards = (force = false) => {
     const home = document.querySelector?.('[data-ds-part="home"]');
     const source = home?.querySelector?.('[data-feature="game-source"]');
     const hostNode = source?.parentElement || home;
@@ -3375,8 +3520,11 @@ const loadDotHistory = async () => {
     }
     if (!hostNode) {
       document.getElementById(CAPABILITY_GRID_ID)?.remove();
+      capabilitySignature = "";
       return;
     }
+    const cards = enabledCapabilityCards();
+    const signature = JSON.stringify([settings.capabilityAutoSend, cards]);
     let grid = document.getElementById(CAPABILITY_GRID_ID);
     if (!grid || grid.parentElement !== hostNode) {
       grid?.remove();
@@ -3384,20 +3532,53 @@ const loadDotHistory = async () => {
       grid.id = CAPABILITY_GRID_ID;
       grid.setAttribute("role", "list");
       hostNode.appendChild(grid);
+      capabilitySignature = "";
     }
-    if (grid.children.length === CAPABILITIES.length) return;
+    if (!force && grid.children.length && signature === capabilitySignature) return;
+    capabilitySignature = signature;
     grid.replaceChildren();
-    for (const [label, prompt] of CAPABILITIES) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.setAttribute("data-dream-capability-card", "");
-      card.setAttribute("role", "listitem");
-      card.setAttribute("aria-label", `${label}：写入优化目标`);
-      card.innerHTML = `<strong>${escapeHtml(label)}</strong><small>点击写入优化目标 →</small>`;
-      card.addEventListener("click", () => writeComposerPrompt(prompt));
-      grid.appendChild(card);
+    if (!cards.length) {
+      const empty = document.createElement("p");
+      empty.setAttribute("data-dream-capability-empty", "");
+      empty.style.cssText = "grid-column:1/-1;margin:0;padding:22px;text-align:center;color:var(--ds-muted);";
+      empty.textContent = "尚未启用快捷卡片，请在 DreamSkin 的「卡片」设置中添加。";
+      grid.appendChild(empty);
+      return;
+    }
+    for (const definition of cards) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-dream-capability-card", definition.id);
+      button.setAttribute("data-capability-id", definition.id);
+      button.setAttribute("role", "listitem");
+      button.setAttribute("aria-label",
+        `${definition.label}：${settings.capabilityAutoSend ? "一键发送" : "写入输入框"}`);
+      const action = settings.capabilityAutoSend ? "点击一键发送 →" : "点击写入输入框 →";
+      button.innerHTML = `<strong>${escapeHtml(definition.label)}</strong><small>${action}</small>`;
+      button.addEventListener("click", () => void activateCapabilityCard(definition, button));
+      grid.appendChild(button);
     }
   };
+
+  const renderCapabilitySettings = () => {
+    if (!shadow) return;
+    const list = shadow.querySelector("[data-capability-settings]");
+    if (!list) return;
+    const enabled = new Set(settings.capabilityIds);
+    list.innerHTML = allCapabilityCards().map((card) => `
+      <div class="capability-setting-row" data-capability-setting="${escapeHtml(card.id)}">
+        <input type="checkbox" data-capability-enabled="${escapeHtml(card.id)}" ${enabled.has(card.id) ? "checked" : ""}>
+        <span><b>${escapeHtml(card.label)}</b><small>${card.custom ? "自定义" : "内置"}</small></span>
+        ${card.custom
+          ? `<button type="button" data-action="capability-delete" data-capability-delete="${escapeHtml(card.id)}" aria-label="删除卡片 ${escapeHtml(card.label)}">删除</button>`
+          : ""}
+      </div>`).join("");
+    const count = shadow.querySelector("[data-capability-count]");
+    if (count) count.textContent = `${enabled.size} 张已启用 · ${settings.customCapabilities.length}/${CAPABILITY_LIMITS.custom} 张自定义`;
+    const autoSend = shadow.querySelector('[data-setting="capabilityAutoSend"]');
+    if (autoSend) autoSend.checked = settings.capabilityAutoSend;
+  };
+
 
   const panelMarkup = () => {
     const catalog = Array.isArray(runtime.wallpaperEngine?.catalog)
@@ -3454,6 +3635,7 @@ const loadDotHistory = async () => {
           <button type="button" data-tab="glass">玻璃</button>
           <button type="button" data-tab="type">字体</button>
           <button type="button" data-tab="performance">性能</button>
+          <button type="button" data-tab="capabilities">卡片</button>
           <button type="button" data-tab="usage">额度</button>
         </nav>
         <main>
@@ -3519,6 +3701,19 @@ const loadDotHistory = async () => {
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
             </div>
             ${[["antialias", "Canvas 抗锯齿"], ["pauseHidden", "后台暂停可选动画"], ["domOptimization", "限制 DOM 扫描与合并更新"], ["gpuHints", "启用 GPU 合成提示"]].map(([key, label]) => `<label class="check"><input type="checkbox" data-performance="${key}" ${settings.performance[key] ? "checked" : ""}><span>${label}</span></label>`).join("")}
+          </article>
+          <article data-page="capabilities" hidden>
+            <label class="check"><input type="checkbox" data-setting="capabilityAutoSend" ${settings.capabilityAutoSend ? "checked" : ""}><span>点击卡片后一键发送（默认开启）</span></label>
+            <div class="capability-note">关闭后只把内容写入输入框。输入框已有草稿或附件时不会自动发送或覆盖。</div>
+            <div class="section-title"><span>新聊天快捷卡片</span><b data-capability-count></b></div>
+            <div class="capability-settings" data-capability-settings></div>
+            <section class="capability-editor">
+              <strong>添加自定义卡片</strong>
+              <label><span>卡片名称</span><input type="text" data-capability-label maxlength="${CAPABILITY_LIMITS.label}" placeholder="例如：整理本周待办"></label>
+              <label><span>点击后发送的内容</span><textarea data-capability-prompt maxlength="${CAPABILITY_LIMITS.prompt}" rows="4" placeholder="输入希望 Codex 执行的任务"></textarea></label>
+              <button type="button" data-action="capability-add">添加卡片</button>
+              <small data-capability-edit-status role="status"></small>
+            </section>
           </article>
           <article data-page="usage" hidden>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
@@ -3984,7 +4179,7 @@ const historyCss = `
       font-family: "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
     }
     *,*::before,*::after { box-sizing: border-box; }
-    button,input,select { font: inherit; color: inherit; }
+    button,input,select,textarea { font: inherit; color: inherit; }
     .launcher,.usage-meter,.panel,.panel * {
       -webkit-app-region: no-drag !important;
       app-region: no-drag !important;
@@ -4209,6 +4404,22 @@ const historyCss = `
     .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
     .settings-grid label { min-width:0; }
     .settings-grid label>span { font-weight:650; color:#111; }
+    input[type="text"],textarea { width:100%; min-width:0; max-width:100%; border:1px solid rgba(17,17,17,.12); border-radius:10px; background:rgba(255,255,255,.26); padding:8px 10px; outline:none; }
+    input[type="text"] { height:34px; }
+    textarea { min-height:76px; resize:vertical; line-height:1.5; }
+    input[type="text"]:focus,textarea:focus { border-color:rgba(61,151,78,.52); box-shadow:0 0 0 3px rgba(83,180,102,.12); }
+    .capability-note { color:rgba(17,17,17,.64); font-size:11px; line-height:1.55; }
+    .capability-settings { display:grid; gap:7px; }
+    .capability-setting-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:9px; padding:8px 9px; border-radius:11px; background:rgba(255,255,255,.16); }
+    .capability-setting-row input { accent-color:#56b865; }
+    .capability-setting-row span { display:grid; min-width:0; gap:2px; }
+    .capability-setting-row b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+    .capability-setting-row small { color:rgba(17,17,17,.55); font-size:10px; }
+    .capability-setting-row button,.capability-editor>button { min-height:28px; border:1px solid rgba(17,17,17,.1); border-radius:9px; background:rgba(255,255,255,.3); padding:0 9px; cursor:pointer; font-size:11px; }
+    .capability-setting-row button:hover,.capability-editor>button:hover { background:rgba(255,255,255,.5); }
+    .capability-editor { display:grid; gap:9px; padding:12px; border-radius:14px; background:rgba(255,255,255,.14); }
+    .capability-editor strong { font-size:12px; }
+    .capability-editor small { min-height:15px; color:rgba(17,17,17,.62); font-size:10px; }
     .type-grid { display:block; }
     .type-row { display:grid; grid-template-columns:58px 1fr 54px 44px; align-items:center; gap:7px; min-height:48px; border-bottom:1px solid rgba(17,17,17,.08); }
     .type-row b { font-size:11px; }
@@ -4293,6 +4504,49 @@ const historyCss = `
     if (button.dataset.tab) return showTab(button.dataset.tab);
     const action = button.dataset.action;
     if (action === "close") return setPanelOpen(false);
+    if (action === "capability-add") {
+      const labelInput = panel.querySelector("[data-capability-label]");
+      const promptInput = panel.querySelector("[data-capability-prompt]");
+      const editStatus = panel.querySelector("[data-capability-edit-status]");
+      const label = String(labelInput?.value || "").trim();
+      const prompt = String(promptInput?.value || "").trim();
+      const say = (message) => { if (editStatus) editStatus.textContent = message; };
+      if (!label || !prompt) return say("请填写卡片名称和发送内容");
+      if (label.length > CAPABILITY_LIMITS.label || prompt.length > CAPABILITY_LIMITS.prompt) {
+        return say("卡片名称或发送内容超过长度限制");
+      }
+      if (settings.customCapabilities.length >= CAPABILITY_LIMITS.custom) {
+        return say(`最多添加 ${CAPABILITY_LIMITS.custom} 张自定义卡片`);
+      }
+      if (enabledCapabilityCards().length >= CAPABILITY_LIMITS.active) {
+        return say(`最多启用 ${CAPABILITY_LIMITS.active} 张卡片`);
+      }
+      let id;
+      do {
+        id = "custom-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+      } while (allCapabilityCards().some((card) => card.id === id));
+      settings.customCapabilities.push({ id, label, prompt });
+      settings.capabilityIds.push(id);
+      persist();
+      if (labelInput) labelInput.value = "";
+      if (promptInput) promptInput.value = "";
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
+      say(`已添加「${label}」`);
+      return;
+    }
+    if (action === "capability-delete") {
+      const id = button.dataset.capabilityDelete;
+      if (!settings.customCapabilities.some((card) => card.id === id)) return;
+      settings.customCapabilities = settings.customCapabilities.filter((card) => card.id !== id);
+      settings.capabilityIds = settings.capabilityIds.filter((candidate) => candidate !== id);
+      persist();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
+      const editStatus = panel.querySelector("[data-capability-edit-status]");
+      if (editStatus) editStatus.textContent = "已删除自定义卡片";
+      return;
+    }
     if (action === "pause-skin") {
       const status = shadow.querySelector("[data-control-status]");
       const bindingName = runtime.control?.pauseBinding;
@@ -4325,6 +4579,8 @@ const historyCss = `
       persist();
       applyRangeSettings();
       await configureMediaNode();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
       setPanelOpen(false);
     } else if (button.dataset.colorReset) {
       settings.customized = true;
@@ -4393,8 +4649,13 @@ const historyCss = `
     }
     if (input.dataset.setting) {
       const key = input.dataset.setting;
-      settings.customized = true;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
+      if (key === "capabilityAutoSend") {
+        persist();
+        reconcileCapabilityCards(true);
+        return;
+      }
+      settings.customized = true;
       if (key === "autoAccent") {
         const color = shadow.querySelector('[data-setting="customAccent"]');
         if (color) color.disabled = settings.autoAccent;
@@ -4402,6 +4663,24 @@ const historyCss = `
       }
       persist();
       applyRangeSettings();
+      return;
+    }
+    if (input.dataset.capabilityEnabled) {
+      const id = input.dataset.capabilityEnabled;
+      if (!allCapabilityCards().some((card) => card.id === id)) return;
+      if (input.checked && !settings.capabilityIds.includes(id) &&
+          settings.capabilityIds.length >= CAPABILITY_LIMITS.active) {
+        input.checked = false;
+        const editStatus = panel.querySelector("[data-capability-edit-status]");
+        if (editStatus) editStatus.textContent = `最多启用 ${CAPABILITY_LIMITS.active} 张卡片`;
+        return;
+      }
+      settings.capabilityIds = input.checked
+        ? [...new Set([...settings.capabilityIds, id])]
+        : settings.capabilityIds.filter((candidate) => candidate !== id);
+      persist();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
       return;
     }
     if (input.dataset.wallpaperRange) {
@@ -4672,6 +4951,7 @@ const historyCss = `
     shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
+    renderCapabilitySettings();
     installIsland();
     installNewChat();
     shadow.addEventListener("click", onShadowClick);
