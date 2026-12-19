@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import vm from "node:vm";
 import { attachEmergencyPauseBinding } from "../scripts/injector.mjs";
 
@@ -28,9 +30,10 @@ const candidate = () => ({
   fingerprint: revision, sourceStamp: "same", theme: { id: "fixture" }, preferences,
 });
 const context = {
-  Map, Set, Math, JSON, Promise, setInterval, clearInterval,
+  Map, Set, Math, JSON, Promise, setInterval, clearInterval, os, path,
   Date: { now: () => tick },
   process: {
+    env: { LOCALAPPDATA: "/fixture/local-app-data" },
     on: (name, callback) => handlers.set(name, callback),
     off(name, callback) {
       assert.equal(handlers.get(name), callback);
@@ -39,7 +42,25 @@ const context = {
   },
   createLocalRuntimeBridge: async () => bridge,
   attachEmergencyPauseBinding,
-  console: { log() {}, error(message) { failures.push(message); } },
+  console: { log() {}, warn() {}, error(message) { failures.push(message); } },
+  QUOTA_ISOLATION_DEFAULTS: { enabled: false },
+  resolveQuotaIsolationState: async () => ({
+    schemaVersion: 1,
+    enabled: false,
+    settings: { enabled: false },
+    codexVersion: null,
+    defaultModel: null,
+    provider: {
+      providerId: null, baseUrlHost: null, gateway: false, model: null,
+      modelKind: "unknown", detail: "fixture", models: {},
+    },
+    compatibility: { status: "disabled", detail: "fixture" },
+  }),
+  writeQuotaIsolationStatus: async () => {},
+  updateQuotaIsolationInSession: async () => null,
+  quotaIsolationFallbackStatus: () => ({ enabled: false, active: false, status: "disabled" }),
+  optimizerRuntimeConfig: () => ({ defaultModel: null, models: [] }),
+  updateOptimizerInSession: async () => false,
   STRONG_THEME_AUDIT_MS: 30000,
   CdpIdentityMismatchError: class extends Error {},
   connectBrowserIdentityAnchor: async () => anchor,
