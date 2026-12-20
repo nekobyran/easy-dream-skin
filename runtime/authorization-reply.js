@@ -24,11 +24,18 @@ const authSelector = "[data-composer-request-card]";
 const handledQuestions = new Set();
 let authObserver, authTimer, authEnabled = false;
 const readAuthorization = card => {
-  if (!authEnabled || destroyed || !card.isConnected || !card.getClientRects().length ||
-      !card.closest('[data-app-shell-active-page="true"]') || card.closest('[inert],[aria-busy="true"]')) return;
+  if (!authEnabled || destroyed || !card.isConnected || card.closest('[aria-busy="true"]')) return;
+  const page = card.closest("[data-app-shell-active-page]");
+  const id = page?.querySelector("[data-above-composer-conversation-id]")?.dataset.aboveComposerConversationId;
+  if (!id) return;
+  if (page.dataset.appShellActivePage !== "true") {
+    if (!settings.authTextMatch || (waiting.get(id) !== "input" &&
+        islandRow(id)?.dataset.sidebarIndicator !== "input")) return;
+    if (branchProps(card,p => p.conversationId)?.conversationId !== id) return;
+  } else if (!card.getClientRects().length || card.closest("[inert]")) return;
   const owner = branchProps(card, p => p.activeQuestion?.id && p.activeQuestion.title && p.pagination);
   const question = owner?.activeQuestion;
-  if (!question || owner.pagination.count !== 1 || owner.isSubmitting || owner.hasSubmitted ||
+  if (!question || owner.pagination.count !== 1 || owner.isSubmitting || owner.hasSubmitted || owner.submissionDisabled ||
       typeof question.title !== "string" || !Array.isArray(question.options) ||
       !question.options.every(v => typeof v === "string")) return;
   const keywords = settings.authTextMatch ? settings.authKeywords.trim() : "";
@@ -43,27 +50,30 @@ const readAuthorization = card => {
   const button = buttons[index];
   const submit = card.querySelector("button[data-request-input-submit]");
   if (!submit || button.disabled || button.getAttribute("aria-disabled") === "true") return;
-  return { id:question.id, button, submit, buttons, draft:owner.draft, label:question.options[index] };
+  return { id:JSON.stringify([id,question.id,text,question.options]), button, submit, buttons,
+    draft:owner.draft, label:question.options[index] };
 };
-const checkAuthorization = () => {
-  const cards = [...document.querySelectorAll(authSelector)].filter(c => c.getClientRects().length);
-  if (cards.length !== 1) return;
-  const card = cards[0], target = readAuthorization(card);
+const answerAuthorization = card => {
+  const target = readAuthorization(card);
   if (!target || target.draft || handledQuestions.has(target.id) || target.buttons.some(b => b.ariaChecked === "true")) return;
   handledQuestions.add(target.id);
   if (handledQuestions.size > 128) handledQuestions.delete(handledQuestions.values().next().value);
   target.button.click();
-  requestAnimationFrame(() => {
+  setTimeout(() => {
     const next = readAuthorization(card);
     if (!next || next.id !== target.id || next.label !== target.label || (next.draft && next.draft !== next.label) ||
         next.button.ariaChecked !== "true" || next.submit.disabled || next.submit.ariaDisabled === "true") return;
     next.submit.click();
     branchStatus("已自动回复 · " + next.button.getAttribute("aria-label"));
-  });
+  }, 100);
+};
+const checkAuthorization = () => {
+  for (const card of document.querySelectorAll(authSelector)) answerAuthorization(card);
 };
 const removeAuthorizationReply = () => {
   authEnabled = false;
   clearTimeout(authTimer);
+  authTimer = 0;
   authObserver?.disconnect();
 };
 const installAuthorizationReply = () => {
@@ -79,16 +89,19 @@ const installAuthorizationReply = () => {
     if (typeof questionReplySettingsChanged === "function") questionReplySettingsChanged();
     if (!enabled) return;
     const schedule = () => {
-      clearTimeout(authTimer);
-      authTimer = setTimeout(checkAuthorization, 350);
+      if (authTimer) return;
+      authTimer = setTimeout(() => {
+        authTimer = 0;
+        checkAuthorization();
+      },350);
     };
     authObserver = new MutationObserver(records => {
-      if (records.some(r => r.target.closest?.(authSelector) ||
+      if (records.some(r => r.attributeName === "data-sidebar-indicator" || r.target.closest?.(authSelector) ||
         [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(authSelector) || n.querySelector(authSelector))) ||
         (r.type === "attributes" && r.target.matches('[data-app-shell-active-page="true"]')))) schedule();
     });
     authObserver.observe(document.body, {subtree:true, childList:true, attributes:true,
-      attributeFilter:["data-app-shell-active-page","aria-busy","inert"]});
+      attributeFilter:["data-app-shell-active-page","data-sidebar-indicator","aria-busy","inert"]});
     schedule();
   };
   toggle.addEventListener("click", () => {
