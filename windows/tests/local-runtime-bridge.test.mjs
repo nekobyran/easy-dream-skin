@@ -353,6 +353,13 @@ try {
     ...mixedWeek,
     quotaSample(1700604800,0,50000),
   ].join("\n") + "\n");
+  const chatItem = (type,text) => turnEvent(3,"item_completed", {
+    item:{type,content:[{type:type === "UserMessage" ? "text" : "Text",text}]},
+  });
+  await fs.appendFile(ordinaryFile, [
+    chatItem("UserMessage","新聊天😺"), chatItem("AgentMessage","收到"),
+    chatItem("CommandExecution","工具输出不计入对话长度"),
+  ].join("\n") + "\n");
   bridge = await createLocalRuntimeBridge({ codexHome });
   let history = bridge.config.usage.history;
   for (let attempt = 0; history.loading && attempt < 40; attempt++) {
@@ -363,6 +370,7 @@ try {
     { reset:1700604800, used:0, usd:0.08, estimatedUsd:null },
     { reset:1700000000, used:50, usd:0.16, estimatedUsd:0.32 },
   ]);
+  assert.equal((await bridge.turnUsage(id)).messageCount,2);
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   await fs.appendFile(ordinaryFile, "日志追加\n");
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);

@@ -89,7 +89,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     authTextMatch: false,
     authKeywords: "同意、授权、协议",
     longChatHandoff: false,
-    handoffMiB: "128",
+    handoffMessages: "300",
     capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
     customCapabilities: [],
     performance: {
@@ -162,7 +162,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMiB", "authTextMatch", "authKeywords",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMessages", "authTextMatch", "authKeywords",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -1337,8 +1337,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const reconcileTurnMeter = () => {
     if (!shadow || !runtime.control || destroyed) return;
     if (restartTicket && restartTicket.id !== threadId()) cancelRestart();
-    const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
-      .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    const toolbars = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
+      .filter(el => el.getClientRects().length && !el.closest?.('[data-app-shell-active-page="false"]'));
+    const toolbar = toolbars.find(el => el.closest?.("[data-composer-body]") &&
+      el.querySelector?.("[data-selected-reasoning-effort]")) ||
+      toolbars.find(el => el.closest?.("[data-composer-body]")) || toolbars[0] ||
+      document.querySelector('[data-ds-part="composer"]');
     syncComposerActions(toolbar);
     const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
       .filter(el => el.getClientRects().length);
@@ -1695,30 +1699,24 @@ const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row
   props => typeof props.getItems === "function");
 
 const handoffEligible = (id, turn) => {
-  const limit = handoffSizes.find(item => item.value === String(settings.handoffMiB));
-  if (!settings.longChatHandoff || !limit ||
+  const limit = Number(settings.handoffMessages);
+  if (!settings.longChatHandoff || !handoffCounts.includes(limit) ||
       destroyed || document.hidden || panelOpen || branchBusy ||
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
       !turn?.startedAt || turn.ended ||
-      !(turn.sessionBytes >= limit.bytes) || handoffCurrent() !== id ||
+      !(turn.messageCount >= limit) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-const handoffSizes = [32, 60, 64, "100MB", 96, 100, 128, 150, 200, 256, 512].map(value => {
-  const decimal = value === 60 || value === "100MB";
-  const amount = Number.parseInt(value,10);
-  return { value:String(value), label:amount + (decimal ? " MB" : " MiB"), bytes:amount * (decimal ? 1000000 : 1048576) };
-});
+const handoffCounts = [100, 200, 300, 400, 500, 800, 1000];
 const refreshHandoffSize = turn => {
   const label = shadow?.querySelector?.("[data-handoff-size]");
   if (!label) return;
-  const decimal = settings.handoffMiB === "60" || settings.handoffMiB === "100MB";
-  const size = Number.isSafeInteger(turn?.sessionBytes) && turn.id === threadId()
-    ? (turn.sessionBytes / (decimal ? 1000000 : 1048576)).toFixed(1) + (decimal ? " MB" : " MiB") : "暂未读取";
-  const text = "当前对话记录 " + size;
+  const text = Number.isSafeInteger(turn?.messageCount) && turn.id === threadId()
+    ? "当前对话 " + turn.messageCount.toLocaleString("zh-CN") + " 条消息" : "正在统计消息数";
   if (label.textContent !== text) label.textContent = text;
 };
 const considerLongChat = (id, turn) => {
@@ -3866,10 +3864,10 @@ const loadDotHistory = async () => {
       <label class="check"><input type="checkbox" data-setting="authTextMatch" ${settings.authTextMatch ? "checked" : ""}><span>命中关键词就提交第一项</span></label>
       <label>授权关键词<input type="text" maxlength="120" data-setting="authKeywords" value="${escapeHtml(settings.authKeywords)}"></label>
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(item => `<option value="${item.value}" ${String(settings.handoffMiB) === item.value ? "selected" : ""}>${item.label}</option>`).join("")}</select></label>
+              <label>对话消息达到<select data-setting="handoffMessages">${handoffCounts.map(n => `<option value="${n}" ${Number(settings.handoffMessages) === n ? "selected" : ""}>${n.toLocaleString("zh-CN")} 条</option>`).join("")}</select></label>
             </div>
             <strong data-handoff-size></strong>
-            <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>
+            <div class="capability-note">用户和助手每条消息各计一次，不计工具调用、系统消息或文件大小。当前对话运行中达到阈值后，沿用原名、模型和档位转接，确认接收后归档原对话。</div>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -4835,7 +4833,7 @@ const historyCss = `
         if (authEnabled) checkAuthorization();
         return;
       }
-      if (key === "longChatHandoff" || key === "handoffMiB") {
+      if (key === "longChatHandoff" || key === "handoffMessages") {
         persist();
         return;
       }

@@ -896,10 +896,15 @@ function createUsageHistory(codexHome) {
   };
   const markFilePartial = item => { item.partial = true; scanPartial = true; };
   const consume = (item, text) => {
-    if (!/"(?:turn_context|task_started|token_count)"/.test(text)) return true;
+    if (!/"(?:turn_context|task_started|token_count|UserMessage|AgentMessage)"/.test(text)) return true;
     let record;
     try { record = JSON.parse(text); } catch { return false; }
     const data = record?.payload;
+    if (record.type === "event_msg" && data?.type === "item_completed") {
+      const message = data.item;
+      if (message?.type === "UserMessage" || message?.type === "AgentMessage") item.messageCount++;
+      return true;
+    }
     if (record.type === "turn_context") {
       if (typeof data?.model === "string" && data.model.length <= 256) item.model = data.model;
       else item.model = null;
@@ -1093,7 +1098,7 @@ function createUsageHistory(codexHome) {
           }
           if (!item) {
             item = { path: filePath, offset: 0, size: -1, mtimeMs: -1, model: null,
-              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map(), weeks: [] };
+              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map(), weeks: [], messageCount: 0 };
             files.set(key, item);
           }
           if (stat.size !== item.size || stat.mtimeMs !== item.mtimeMs) await readFile(item, stat);
@@ -1778,7 +1783,10 @@ export async function createLocalRuntimeBridge(options = {}) {
           if (!entry) return null;
           sessions.set(key, entry);
         }
-        try { return await readSelectedTurn(entry, selectedTurns); }
+        try {
+          const turn = await readSelectedTurn(entry, selectedTurns);
+          return turn && { ...turn, messageCount:history.session(key)?.messageCount ?? null };
+        }
         catch (error) {
           if (error?.code !== "ENOENT") throw error;
           sessions.delete(key);

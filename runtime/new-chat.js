@@ -148,30 +148,24 @@ const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row
   props => typeof props.getItems === "function");
 
 const handoffEligible = (id, turn) => {
-  const limit = handoffSizes.find(item => item.value === String(settings.handoffMiB));
-  if (!settings.longChatHandoff || !limit ||
+  const limit = Number(settings.handoffMessages);
+  if (!settings.longChatHandoff || !handoffCounts.includes(limit) ||
       destroyed || document.hidden || panelOpen || branchBusy ||
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
       !turn?.startedAt || turn.ended ||
-      !(turn.sessionBytes >= limit.bytes) || handoffCurrent() !== id ||
+      !(turn.messageCount >= limit) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-const handoffSizes = [32, 60, 64, "100MB", 96, 100, 128, 150, 200, 256, 512].map(value => {
-  const decimal = value === 60 || value === "100MB";
-  const amount = Number.parseInt(value,10);
-  return { value:String(value), label:amount + (decimal ? " MB" : " MiB"), bytes:amount * (decimal ? 1000000 : 1048576) };
-});
+const handoffCounts = [100, 200, 300, 400, 500, 800, 1000];
 const refreshHandoffSize = turn => {
   const label = shadow?.querySelector?.("[data-handoff-size]");
   if (!label) return;
-  const decimal = settings.handoffMiB === "60" || settings.handoffMiB === "100MB";
-  const size = Number.isSafeInteger(turn?.sessionBytes) && turn.id === threadId()
-    ? (turn.sessionBytes / (decimal ? 1000000 : 1048576)).toFixed(1) + (decimal ? " MB" : " MiB") : "暂未读取";
-  const text = "当前对话记录 " + size;
+  const text = Number.isSafeInteger(turn?.messageCount) && turn.id === threadId()
+    ? "当前对话 " + turn.messageCount.toLocaleString("zh-CN") + " 条消息" : "正在统计消息数";
   if (label.textContent !== text) label.textContent = text;
 };
 const considerLongChat = (id, turn) => {
