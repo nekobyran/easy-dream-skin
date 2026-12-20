@@ -3437,7 +3437,7 @@ const loadDotHistory = async () => {
   const quotaTrendHtml = () => {
     const history = usageSnapshot?.history;
     const rows = history?.weeks;
-    const heading = "<strong>Codex · 周额度趋势</strong>";
+    const heading = "<strong>Codex · 周额度趋势（仅 GPT）</strong>";
     if (!rows?.length) return heading + '<div class="basis">' +
       (history?.loading ? "正在读取历史对话…" : "暂无带周额度记录的对话") + "</div>";
     const peak = Math.max(...rows.map(row => row.estimatedUsd || 0));
@@ -3507,7 +3507,7 @@ const loadDotHistory = async () => {
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
       + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
         ${checkMessage ? '<div class="basis">' + checkMessage + (Number.isFinite(check.remaining) ? ' · 剩余 ' + check.remaining + '%' : '') + '</div>' : ''}
-        <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
+        <div class="basis">${basis}。只统计 GPT 模型，API 为美元等效估值，不是账单。</div>`
       + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>
         <div>已记录　${numeric(m.total)} Token　${dollars(m.usd)}</div>
         <div>整周约　${numeric(m.estimatedTokens)} Token　${dollars(m.estimatedUsd)}</div></section>`).join("");

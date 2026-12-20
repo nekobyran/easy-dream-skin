@@ -713,6 +713,9 @@ async function analyticsRecords(entry, longTail = false) {
   return value;
 }
 
+const weeklyGptModel = model => /^(?:codex\/)?gpt-.+$/i.test(model)
+  ? model.toLowerCase().replace(/^codex\//, "") : null;
+
 export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesCapped = false) {
   const duration = weeklyWindow?.windowMinutes * 60000;
   const reset = weeklyWindow?.resetsAt * 1000;
@@ -752,22 +755,23 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
       } else if (data.type === "token_count") {
         const current = data.info?.total_token_usage?.total_tokens;
         const usage = data.info?.last_token_usage;
-        const window = [data.rate_limits?.primary, data.rate_limits?.secondary]
+        const gpt = weeklyGptModel(model);
+        const window = gpt && [data.rate_limits?.primary, data.rate_limits?.secondary]
           .map(item => normalizeWindow(item, ""))
           .find(item => item && weeklyWindow && item.windowMinutes === weeklyWindow.windowMinutes && item.resetsAt === weeklyWindow.resetsAt && data.rate_limits?.limit_id === weeklyWindow.limitId);
         if (window && event.time >= now - 6 * 3600000 && event.time <= now) quota.push({ time: event.time, used: window.usedPercent });
         if (!usage || (Number.isFinite(current) && current === previous)) continue;
         if (Number.isFinite(current)) previous = current;
         const totals = tokenTotals(usage);
-        const cost = requestCost(model, usage);
-        if (model) samples.push({ time: event.time, model, total: totals.total, usd: cost });
+        const cost = requestCost(gpt || model, usage);
+        if (gpt) samples.push({ time: event.time, model: gpt, total: totals.total, usd: cost });
         if (active) {
           active.model = model;
           addTokenTotals(active, totals);
           active.usd = active.usd === null || cost === null ? null : active.usd + cost;
         }
-        if (start !== null && event.time >= start && event.time < reset) {
-          const key = model || "unknown";
+        if (gpt && start !== null && event.time >= start && event.time < reset) {
+          const key = gpt;
           const item = byModel.get(key) || { model: key, total: 0, usd: 0 };
           item.total += totals.total;
           item.usd = item.usd === null || cost === null ? null : item.usd + cost;
@@ -908,7 +912,8 @@ function createUsageHistory(codexHome) {
     }
     if (data.type !== "token_count") return true;
     const limits = data.rate_limits;
-    const week = limits?.limit_id === "codex" && [limits.primary, limits.secondary].find(w =>
+    const gpt = weeklyGptModel(item.model);
+    const week = gpt && limits?.limit_id === "codex" && [limits.primary, limits.secondary].find(w =>
       w?.window_minutes === 10080 && Number.isSafeInteger(w.resets_at) &&
       Number.isFinite(w.used_percent) && w.used_percent >= 0 && w.used_percent <= 100);
     let period;
@@ -973,12 +978,12 @@ function createUsageHistory(codexHome) {
       }
       aggregate.references++;
     }
-    const cost = requestCostParts(model, {
+    const cost = requestCostParts(gpt || model, {
       input_tokens: input, cached_input_tokens: cachedInput, cache_write_input_tokens: cacheWrite,
       output_tokens: output,
     });
     const values = { input, cachedInput, cacheWrite, output, reasoning, total: sum, ...cost };
-    if (period && !model.startsWith("opencode-go/")) {
+    if (period) {
       if (cost) period.usd += cost.usd;
       else period.unknown = true;
     }

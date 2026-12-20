@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn,
-  weeklyMonitor, weeklyReading, weeklyRise } from "../scripts/local-runtime-bridge.mjs";
+  summarizeAnalytics, weeklyMonitor, weeklyReading, weeklyRise } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
@@ -328,13 +328,30 @@ try {
 
   const quotaSample = (reset, used, total) => turnEvent(reset - 500, "token_count", {
     rate_limits: { limit_id:"codex", primary:{ window_minutes:10080, resets_at:reset, used_percent:used } },
-    info: { last_token_usage:{ input_tokens:10000, total_tokens:10000 }, total_token_usage:{ total_tokens:total } },
+    info: { last_token_usage:{ input_tokens:10000, output_tokens:0, total_tokens:10000 }, total_token_usage:{ total_tokens:total } },
   });
-  await fs.writeFile(path.join(oldSessionRoot,"weekly.jsonl"), [
+  const mixedWeek = [
     turnEvent(1699998000,"turn_context",{model:"gpt-6.3-astra"}),
     quotaSample(1700000000,25,10000),
     quotaSample(1700000120,50,10000),
-    quotaSample(1700604800,0,20000),
+    turnEvent(1699999621,"turn_context",{model:"opencode-go/deepseek-v4.1-flash"}),
+    quotaSample(1700000122,95,20000),
+    turnEvent(1699999623,"turn_context",{model:"codex-auto-review"}),
+    quotaSample(1700000124,99,30000),
+    turnEvent(1699999625,"turn_context",{model:"codex/gpt-6.3-astra"}),
+    quotaSample(1700000126,50,40000),
+  ];
+  const events = mixedWeek.map(line => JSON.parse(line)).map(record => ({
+    type:record.type, time:Date.parse(record.timestamp), data:record.payload,
+  }));
+  const summary = summarizeAnalytics([{events}], {
+    windowMinutes:10080, resetsAt:1700000000, usedPercent:50, limitId:"codex",
+  },1699999800000);
+  assert.deepEqual(summary.models, [{model:"gpt-6.3-astra", total:20000, usd:0.16,
+    estimatedTokens:40000, estimatedUsd:0.32}]);
+  await fs.writeFile(path.join(oldSessionRoot,"weekly.jsonl"), [
+    ...mixedWeek,
+    quotaSample(1700604800,0,50000),
   ].join("\n") + "\n");
   bridge = await createLocalRuntimeBridge({ codexHome });
   let history = bridge.config.usage.history;
@@ -344,7 +361,7 @@ try {
   }
   assert.deepEqual(history.weeks.filter(row => row.reset < 1701000000), [
     { reset:1700604800, used:0, usd:0.08, estimatedUsd:null },
-    { reset:1700000000, used:50, usd:0.08, estimatedUsd:0.16 },
+    { reset:1700000000, used:50, usd:0.16, estimatedUsd:0.32 },
   ]);
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   await fs.appendFile(ordinaryFile, "日志追加\n");
