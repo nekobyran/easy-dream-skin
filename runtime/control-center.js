@@ -2264,7 +2264,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <article data-page="performance" hidden>
             <div class="settings-grid">
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} MiB</option>`).join("")}</select></label>
+              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} ${n === 60 ? "MB" : "MiB"}</option>`).join("")}</select></label>
             </div>
             <strong data-handoff-size></strong>
             <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>

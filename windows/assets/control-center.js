@@ -1653,13 +1653,13 @@ const handoffEligible = (id, turn) => {
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
       !turn?.startedAt || turn.ended ||
-      !(turn.sessionBytes >= limit * 1048576) || handoffCurrent() !== id ||
+      !(turn.sessionBytes >= (limit === 60 ? 60000000 : limit * 1048576)) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-const handoffSizes = [32, 64, 96, 100, 128, 150, 200, 256, 512];
+const handoffSizes = [32, 60, 64, 96, 100, 128, 150, 200, 256, 512];
 const refreshHandoffSize = turn => {
   const label = shadow?.querySelector?.("[data-handoff-size]");
   if (!label) return;
@@ -3754,7 +3754,7 @@ const loadDotHistory = async () => {
           <article data-page="performance" hidden>
             <div class="settings-grid">
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} MiB</option>`).join("")}</select></label>
+              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} ${n === 60 ? "MB" : "MiB"}</option>`).join("")}</select></label>
             </div>
             <strong data-handoff-size></strong>
             <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>

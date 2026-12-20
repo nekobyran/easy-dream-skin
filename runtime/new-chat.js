@@ -117,13 +117,13 @@ const handoffEligible = (id, turn) => {
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
       !turn?.startedAt || turn.ended ||
-      !(turn.sessionBytes >= limit * 1048576) || handoffCurrent() !== id ||
+      !(turn.sessionBytes >= (limit === 60 ? 60000000 : limit * 1048576)) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-const handoffSizes = [32, 64, 96, 100, 128, 150, 200, 256, 512];
+const handoffSizes = [32, 60, 64, 96, 100, 128, 150, 200, 256, 512];
 const refreshHandoffSize = turn => {
   const label = shadow?.querySelector?.("[data-handoff-size]");
   if (!label) return;
