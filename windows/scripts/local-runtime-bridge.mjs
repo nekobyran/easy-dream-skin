@@ -615,7 +615,7 @@ async function readSelectedTurn(entry, cache) {
   cache.delete(entry.path);
   cache.set(entry.path, item);
   if (cache.size > 64) cache.delete(cache.keys().next().value);
-  return turnResult(item.state, true);
+  return { ...turnResult(item.state, true), sessionBytes: stat.size };
 }
 
 const readUsageRecords = async (entry) => {

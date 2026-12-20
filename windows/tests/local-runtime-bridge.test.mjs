@@ -327,6 +327,9 @@ try {
     "Dynamic usage data must still reach the renderer payload.");
 
   bridge = await createLocalRuntimeBridge({ codexHome });
+  assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
+  await fs.appendFile(ordinaryFile, "日志追加\n");
+  assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   assert.match(
     bridge.config.dreamSkinIconUrl,
     /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/assets\/nahida-dream-skin\.png$/,

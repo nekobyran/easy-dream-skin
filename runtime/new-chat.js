@@ -111,21 +111,28 @@ const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row
   props => typeof props.getItems === "function");
 
 const handoffEligible = (id, turn) => {
-  const limit = Number(settings.handoffThreshold);
-  if (!settings.longChatHandoff || ![70,80,85,90,95].includes(limit) ||
+  const limit = Number(settings.handoffMiB);
+  if (!settings.longChatHandoff || !handoffSizes.includes(limit) ||
       destroyed || document.hidden || panelOpen || branchBusy ||
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
-      !turn?.startedAt || turn.ended || !(turn.contextWindow > 0) ||
-      !(turn.contextUsed * 100 >= turn.contextWindow * limit) || handoffCurrent() !== id ||
+      !turn?.startedAt || turn.ended ||
+      !(turn.sessionBytes >= limit * 1048576) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-let nativeContext;
+const handoffSizes = [32, 64, 96, 100, 128, 150, 200, 256, 512];
+const refreshHandoffSize = turn => {
+  const label = shadow?.querySelector?.("[data-handoff-size]");
+  if (!label) return;
+  const size = Number.isSafeInteger(turn?.sessionBytes) && turn.id === threadId()
+    ? (turn.sessionBytes / 1048576).toFixed(1) + " MiB" : "暂未读取";
+  const text = "当前对话记录 " + size;
+  if (label.textContent !== text) label.textContent = text;
+};
 const considerLongChat = (id, turn) => {
-  if (turn?.native) nativeContext = { ...turn, id };
   if (handoffTimer && (turn?.ended || !settings.longChatHandoff)) {
     clearTimeout(handoffTimer);
     handoffTimer = null;
@@ -136,7 +143,7 @@ const considerLongChat = (id, turn) => {
   if (sessionStorage.getItem(key) === ticket) return;
   handoffTimer = setTimeout(() => {
     handoffTimer = null;
-    const latest = turn.native ? nativeContext : usageSnapshot?.turn;
+    const latest = usageSnapshot?.turn;
     if (latest?.id !== id || latest.startedAt !== turn.startedAt || !handoffEligible(id, latest)) return;
     const menu = handoffMenu(islandRow(id));
     if (!menu) return branchStatus("无法读取对话菜单，已保留原对话");

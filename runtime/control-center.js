@@ -87,7 +87,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     usageVisible: true,
     capabilityAutoSend: true,
     longChatHandoff: false,
-    handoffThreshold: "85",
+    handoffMiB: "128",
     capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
     customCapabilities: [],
     performance: {
@@ -160,7 +160,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffThreshold",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMiB",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -1533,13 +1533,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const onTaskEvent = event => {
     if (event.origin !== window.location.origin || event.source !== window) return;
     const { type, method, params } = event.data || {};
-    if (event.isTrusted && settings.longChatHandoff && type === "mcp-notification" &&
-        method === "thread/tokenUsage/updated" && params?.threadId === threadId() && params.turnId) {
-      considerLongChat(params.threadId, {
-        startedAt: params.turnId, contextUsed: params.tokenUsage?.last?.totalTokens,
-        contextWindow: params.tokenUsage?.modelContextWindow, native: true,
-      });
-    }
     if (type === "mcp-notification" && method === "account/rateLimits/updated") {
       const limits = params?.rateLimits;
       const week = [limits?.primary, limits?.secondary].find(w => w?.windowDurationMins === 10080);
@@ -1548,7 +1541,6 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
-    if (nativeContext?.id === id && ["turn/completed","turn/started"].includes(method)) nativeContext = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||
@@ -2272,8 +2264,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <article data-page="performance" hidden>
             <div class="settings-grid">
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>上下文占用达到<select data-setting="handoffThreshold">${["70","80","85","90","95"].map(n => `<option value="${n}" ${settings.handoffThreshold === n ? "selected" : ""}>${n}%</option>`).join("")}</select></label>
+              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} MiB</option>`).join("")}</select></label>
             </div>
+            <strong data-handoff-size></strong>
             <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
@@ -2622,6 +2615,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const setPanelOpen = (open) => {
     panelOpen = Boolean(open);
     if (panel) panel.hidden = !panelOpen;
+    if (panelOpen) refreshHandoffSize(usageSnapshot?.turn);
+    else if (usageSnapshot?.turn?.id === threadId()) considerLongChat(threadId(), usageSnapshot?.turn);
     host?.setAttribute("data-open", panelOpen ? "true" : "false");
   };
 
@@ -2803,7 +2798,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (input.dataset.setting) {
       const key = input.dataset.setting;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
-      if (key === "longChatHandoff" || key === "handoffThreshold") {
+      if (key === "longChatHandoff" || key === "handoffMiB") {
         persist();
         return;
       }
@@ -3174,6 +3169,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const updateTurn = (id, turn) => {
     if (destroyed || id !== threadId()) return;
     usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    if (panelOpen) refreshHandoffSize(usageSnapshot.turn);
     considerLongChat(id, turn);
     if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
     else reconcileTurnMeter();
@@ -3184,6 +3180,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (Array.isArray(next.analytics?.completed)) recentCompletions = next.analytics.completed;
       usageSnapshot = next;
       runtime.usage = next;
+      if (panelOpen) refreshHandoffSize(next.turn);
+      if (next.turn?.id && next.turn.id === threadId()) considerLongChat(next.turn.id, next.turn);
     }
     if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
     else if (!document.hidden) renderIslandBoard();

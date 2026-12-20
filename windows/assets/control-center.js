@@ -87,7 +87,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     usageVisible: true,
     capabilityAutoSend: true,
     longChatHandoff: false,
-    handoffThreshold: "85",
+    handoffMiB: "128",
     capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
     customCapabilities: [],
     performance: {
@@ -160,7 +160,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffThreshold",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMiB",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -1647,21 +1647,28 @@ const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row
   props => typeof props.getItems === "function");
 
 const handoffEligible = (id, turn) => {
-  const limit = Number(settings.handoffThreshold);
-  if (!settings.longChatHandoff || ![70,80,85,90,95].includes(limit) ||
+  const limit = Number(settings.handoffMiB);
+  if (!settings.longChatHandoff || !handoffSizes.includes(limit) ||
       destroyed || document.hidden || panelOpen || branchBusy ||
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
-      !turn?.startedAt || turn.ended || !(turn.contextWindow > 0) ||
-      !(turn.contextUsed * 100 >= turn.contextWindow * limit) || handoffCurrent() !== id ||
+      !turn?.startedAt || turn.ended ||
+      !(turn.sessionBytes >= limit * 1048576) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-let nativeContext;
+const handoffSizes = [32, 64, 96, 100, 128, 150, 200, 256, 512];
+const refreshHandoffSize = turn => {
+  const label = shadow?.querySelector?.("[data-handoff-size]");
+  if (!label) return;
+  const size = Number.isSafeInteger(turn?.sessionBytes) && turn.id === threadId()
+    ? (turn.sessionBytes / 1048576).toFixed(1) + " MiB" : "暂未读取";
+  const text = "当前对话记录 " + size;
+  if (label.textContent !== text) label.textContent = text;
+};
 const considerLongChat = (id, turn) => {
-  if (turn?.native) nativeContext = { ...turn, id };
   if (handoffTimer && (turn?.ended || !settings.longChatHandoff)) {
     clearTimeout(handoffTimer);
     handoffTimer = null;
@@ -1672,7 +1679,7 @@ const considerLongChat = (id, turn) => {
   if (sessionStorage.getItem(key) === ticket) return;
   handoffTimer = setTimeout(() => {
     handoffTimer = null;
-    const latest = turn.native ? nativeContext : usageSnapshot?.turn;
+    const latest = usageSnapshot?.turn;
     if (latest?.id !== id || latest.startedAt !== turn.startedAt || !handoffEligible(id, latest)) return;
     const menu = handoffMenu(islandRow(id));
     if (!menu) return branchStatus("无法读取对话菜单，已保留原对话");
@@ -2914,13 +2921,6 @@ globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ = quotaIsolationUpdate;
   const onTaskEvent = event => {
     if (event.origin !== window.location.origin || event.source !== window) return;
     const { type, method, params } = event.data || {};
-    if (event.isTrusted && settings.longChatHandoff && type === "mcp-notification" &&
-        method === "thread/tokenUsage/updated" && params?.threadId === threadId() && params.turnId) {
-      considerLongChat(params.threadId, {
-        startedAt: params.turnId, contextUsed: params.tokenUsage?.last?.totalTokens,
-        contextWindow: params.tokenUsage?.modelContextWindow, native: true,
-      });
-    }
     if (type === "mcp-notification" && method === "account/rateLimits/updated") {
       const limits = params?.rateLimits;
       const week = [limits?.primary, limits?.secondary].find(w => w?.windowDurationMins === 10080);
@@ -2929,7 +2929,6 @@ globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ = quotaIsolationUpdate;
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
-    if (nativeContext?.id === id && ["turn/completed","turn/started"].includes(method)) nativeContext = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||
@@ -3755,8 +3754,9 @@ const loadDotHistory = async () => {
           <article data-page="performance" hidden>
             <div class="settings-grid">
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>上下文占用达到<select data-setting="handoffThreshold">${["70","80","85","90","95"].map(n => `<option value="${n}" ${settings.handoffThreshold === n ? "selected" : ""}>${n}%</option>`).join("")}</select></label>
+              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} MiB</option>`).join("")}</select></label>
             </div>
+            <strong data-handoff-size></strong>
             <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
@@ -4531,6 +4531,8 @@ const historyCss = `
   const setPanelOpen = (open) => {
     panelOpen = Boolean(open);
     if (panel) panel.hidden = !panelOpen;
+    if (panelOpen) refreshHandoffSize(usageSnapshot?.turn);
+    else if (usageSnapshot?.turn?.id === threadId()) considerLongChat(threadId(), usageSnapshot?.turn);
     host?.setAttribute("data-open", panelOpen ? "true" : "false");
   };
 
@@ -4712,7 +4714,7 @@ const historyCss = `
     if (input.dataset.setting) {
       const key = input.dataset.setting;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
-      if (key === "longChatHandoff" || key === "handoffThreshold") {
+      if (key === "longChatHandoff" || key === "handoffMiB") {
         persist();
         return;
       }
@@ -5083,6 +5085,7 @@ const historyCss = `
   const updateTurn = (id, turn) => {
     if (destroyed || id !== threadId()) return;
     usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    if (panelOpen) refreshHandoffSize(usageSnapshot.turn);
     considerLongChat(id, turn);
     if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
     else reconcileTurnMeter();
@@ -5093,6 +5096,8 @@ const historyCss = `
       if (Array.isArray(next.analytics?.completed)) recentCompletions = next.analytics.completed;
       usageSnapshot = next;
       runtime.usage = next;
+      if (panelOpen) refreshHandoffSize(next.turn);
+      if (next.turn?.id && next.turn.id === threadId()) considerLongChat(next.turn.id, next.turn);
     }
     if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
     else if (!document.hidden) renderIslandBoard();
