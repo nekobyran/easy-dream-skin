@@ -540,6 +540,8 @@ function applyTurnRecords(state, text) {
       }
       if (!usage || (Number.isFinite(total) && total === state.previous)) continue;
       state.previous = total;
+      state.turn.contextUsed = usage.total_tokens ?? (usage.input_tokens + usage.output_tokens);
+      state.turn.contextWindow = data.info.model_context_window;
       const cost = requestCost(state.model, usage);
       state.turn.usd = cost === null || state.turn.usd === null ? null : state.turn.usd + cost;
       state.turn.output += usage.output_tokens || 0;
@@ -564,6 +566,7 @@ function turnResult(state, live = false) {
   const result = { tps: turn.sample && seconds > 0 ? turn.output / seconds : null,
     tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
   return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end),
+    contextUsed: turn.contextUsed, contextWindow: turn.contextWindow,
     model: typeof state.requestedModel === "string" ? state.requestedModel : null,
     effort: typeof state.requestedEffort === "string" ? state.requestedEffort : null } : result;
 }
@@ -1398,9 +1401,10 @@ export function weeklyReading(result) {
 
 export function weeklyRise(previous, current) {
   return !!current && previous?.account === current.account &&
-    Number.isFinite(previous.remaining) && previous.remaining >= 0 && previous.remaining < current.remaining &&
-    Number.isSafeInteger(previous.reset) && current.reset >= previous.reset &&
-    (current.remaining === 100 || current.remaining - previous.remaining >= 1);
+    Number.isFinite(previous.remaining) && previous.remaining >= 0 &&
+    Number.isSafeInteger(previous.reset) && current.reset >= previous.reset - 5 &&
+    ((current.remaining === 100 && (previous.remaining < 100 || current.reset - previous.reset > 86400)) ||
+      current.remaining - previous.remaining >= 1);
 }
 
 export async function withQuotaClient(executable, root, run) {
@@ -1408,7 +1412,7 @@ export async function withQuotaClient(executable, root, run) {
     cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
   const pending = new Map();
-  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false;
+  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false, failureKind;
   const fail = () => {
     for (const p of pending.values()) p.reject(new Error("Quota client unavailable"));
     pending.clear();
@@ -1439,7 +1443,11 @@ export async function withQuotaClient(executable, root, run) {
           msg.params.item?.type === "agentMessage") {
         replied = /^OK[.!]?$/i.test(msg.params.item.text?.trim());
       } else if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
-        finished?.(msg.params.turn?.status === "completed" ? "completed" : "turn_failed");
+        const turn = msg.params.turn;
+        const code = turn?.error?.codexErrorInfo;
+        failureKind = typeof code === "string" && /^[a-zA-Z]{1,48}$/.test(code) ? code : "unknown";
+        finished?.(turn?.status === "completed" ? "completed" :
+          turn?.status === "failed" && !replied ? "turn_failed" : "unconfirmed");
       } else if (msg?.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: "Unsupported request" } });
       } else if (pending.has(msg?.id)) {
@@ -1478,6 +1486,7 @@ export async function withQuotaClient(executable, root, run) {
         if (stage !== "completed") throw new Error("Quota turn not confirmed");
       } catch (error) {
         error.stage = stage;
+        if (stage === "turn_failed") error.failureKind = failureKind;
         error.timedOut = timedOut;
         throw error;
       } finally {
@@ -1534,14 +1543,19 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
           if (!optedIn) return;
           const same = saved?.account === current.account;
           const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
-          const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
+          const retry = same && saved.result === "failed" && Number.isSafeInteger(saved.sent) &&
+            ["turn_failed", "thread_start"].includes(saved.probeInfo?.stage) &&
+            !saved.probeInfo.timedOut && current.remaining > 0 &&
+            Math.abs(saved.reset - current.reset) < 60 && (saved.probeInfo.attempt || 1) < 3 &&
+            Date.now() - sent >= (saved.probeInfo.attempt === 2 ? 900000 : 120000);
+          const trigger = retry || (weeklyRise(saved, current) && Date.now() - sent >= 60000);
           status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent,
             probeInfo:same ? saved.probeInfo : undefined };
           if (trigger && await enabled()) {
             // Commit the observed rise before sending. Never retry a possibly billed turn.
             status.sent = Date.now();
             status.result = "sending";
-            status.probeInfo = { before:current.remaining };
+            status.probeInfo = { before:current.remaining, attempt:retry ? (saved.probeInfo.attempt || 1) + 1 : 1 };
             await save({ ...current, ...status });
             let after;
             try {
@@ -1557,8 +1571,13 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
             } catch (error) {
               status.result = "failed";
               status.probeInfo.stage = error.stage || "unknown";
+              if (error.failureKind) status.probeInfo.failureKind = error.failureKind;
               if (Number.isInteger(error.rpcCode)) status.probeInfo.rpcCode = error.rpcCode;
               if (error.timedOut) status.probeInfo.timedOut = true;
+              if (!error.timedOut && ["turn_failed","thread_start"].includes(error.stage) &&
+                  status.probeInfo.attempt < 3) {
+                status.probeInfo.retryAt = status.sent + (status.probeInfo.attempt === 2 ? 900000 : 120000);
+              }
               console.warn("[dream-skin] weekly quota probe failed at", status.probeInfo.stage);
             }
             const final = after?.account === current.account ? after : current;

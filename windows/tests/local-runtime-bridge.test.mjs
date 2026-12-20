@@ -197,6 +197,8 @@ try {
   assert.equal(weeklyRise(week(20), week(0, "other")), false);
   assert.equal(weeklyRise(week(20), week(10)), true);
   assert.equal(weeklyRise(week(0.4), week(0)), true);
+  assert.equal(weeklyRise(week(0), { ...week(0), reset:2000000001 }), false);
+  assert.equal(weeklyRise(week(0), { ...week(0), reset:2000604800 }), true);
   let quota = week(20), probes = 0;
   const connect = async (_, dir, run) => run(async () => quota, async () => { probes++; return week(1); });
   const watch = () => weeklyMonitor(root, "fixture", () => true, connect);
@@ -237,6 +239,14 @@ try {
       assert.equal(raised.status.result,"failed");
       assert.equal(raised.status.probeInfo.stage,stage);
       assert.equal(raised.status.probeInfo.rpcCode,-32001);
+      const file = path.join(root, "weekly-probe.json");
+      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      saved.sent -= 180000;
+      await fs.writeFile(file, JSON.stringify(saved));
+      const retried = probeMonitor();
+      await retried.tick(100);
+      assert.equal(attempts, stage === "turn_failed" ? 2 : 1);
+      if (stage === "turn_failed") assert.equal(retried.status.probeInfo.replied, true);
     }
   }
   const checkpoint = path.join(root, "desktop-turns.json");

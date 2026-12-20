@@ -86,6 +86,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     glassMotion: true,
     usageVisible: true,
     capabilityAutoSend: true,
+    longChatHandoff: false,
+    handoffThreshold: "85",
     capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
     customCapabilities: [],
     performance: {
@@ -158,7 +160,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible", "capabilityAutoSend",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffThreshold",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -1531,6 +1533,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const onTaskEvent = event => {
     if (event.origin !== window.location.origin || event.source !== window) return;
     const { type, method, params } = event.data || {};
+    if (event.isTrusted && settings.longChatHandoff && type === "mcp-notification" &&
+        method === "thread/tokenUsage/updated" && params?.threadId === threadId() && params.turnId) {
+      considerLongChat(params.threadId, {
+        startedAt: params.turnId, contextUsed: params.tokenUsage?.last?.totalTokens,
+        contextWindow: params.tokenUsage?.modelContextWindow, native: true,
+      });
+    }
     if (type === "mcp-notification" && method === "account/rateLimits/updated") {
       const limits = params?.rateLimits;
       const week = [limits?.primary, limits?.secondary].find(w => w?.windowDurationMins === 10080);
@@ -1539,6 +1548,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
+    if (nativeContext?.id === id && ["turn/completed","turn/started"].includes(method)) nativeContext = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||
@@ -1898,7 +1908,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const check = usageSnapshot?.weeklyProbe;
     const checkMessage = {
       baseline:"已监测周额度", sending:"正在发送临时消息", decreased:"临时消息已完成，额度已下降",
-      completed:"临时消息已完成，暂未确认百分比下降", failed:"未确认临时消息完成，不重复发送",
+      completed:check?.probeInfo?.replied ? "临时对话已回复 OK，额度百分比未下降" : "临时消息已完成，暂未确认百分比下降",
+      failed:check?.probeInfo?.retryAt ? "临时消息失败，将自动重试" : "临时消息未确认成功，已停止重试",
       unavailable:"暂时无法核对周额度",
     }[check?.result];
     return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
@@ -2259,6 +2270,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
             </div>
           </article>
           <article data-page="performance" hidden>
+            <div class="settings-grid">
+              <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
+              <label>上下文占用达到<select data-setting="handoffThreshold">${["70","80","85","90","95"].map(n => `<option value="${n}" ${settings.handoffThreshold === n ? "selected" : ""}>${n}%</option>`).join("")}</select></label>
+            </div>
+            <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>
             <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -2787,6 +2803,10 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (input.dataset.setting) {
       const key = input.dataset.setting;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
+      if (key === "longChatHandoff" || key === "handoffThreshold") {
+        persist();
+        return;
+      }
       if (key === "capabilityAutoSend") {
         persist();
         reconcileCapabilityCards(true);
@@ -3154,6 +3174,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const updateTurn = (id, turn) => {
     if (destroyed || id !== threadId()) return;
     usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    considerLongChat(id, turn);
     if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
     else reconcileTurnMeter();
   };

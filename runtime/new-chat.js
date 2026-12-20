@@ -93,7 +93,7 @@ const sendLinkedTask = async (id,home,matches,archiveSource) => {
     if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
     if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
     const source = islandRow(id);
-    const context = branchProps(source?.querySelector("[data-interactive-row-button]"),p => typeof p.getItems === "function");
+    const context = handoffMenu(source);
     const archive = (await context?.getItems())?.find(item => item.id === "archive-thread");
     if (destroyed || !source || !archive?.onSelect || archive.enabled === false ||
         source !== islandRow(id) || ["working","input"].includes(source.dataset.sidebarIndicator)) {
@@ -107,7 +107,45 @@ const sendLinkedTask = async (id,home,matches,archiveSource) => {
   }
 };
 
-const startLinkedChat = async (id, menuProps, archiveSource) => {
+const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row-button]") || row,
+  props => typeof props.getItems === "function");
+
+const handoffEligible = (id, turn) => {
+  const limit = Number(settings.handoffThreshold);
+  if (!settings.longChatHandoff || ![70,80,85,90,95].includes(limit) ||
+      destroyed || document.hidden || panelOpen || branchBusy ||
+      (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
+      (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
+      !turn?.startedAt || turn.ended || !(turn.contextWindow > 0) ||
+      !(turn.contextUsed * 100 >= turn.contextWindow * limit) || handoffCurrent() !== id ||
+      waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
+  const root = branchSelection("thread")?.root;
+  return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
+};
+let handoffTimer;
+let nativeContext;
+const considerLongChat = (id, turn) => {
+  if (turn?.native) nativeContext = { ...turn, id };
+  if (handoffTimer && (turn?.ended || !settings.longChatHandoff)) {
+    clearTimeout(handoffTimer);
+    handoffTimer = null;
+  }
+  if (!handoffEligible(id, turn) || handoffTimer) return;
+  const key = "dream-skin.handoff." + id;
+  const ticket = String(turn.startedAt);
+  if (sessionStorage.getItem(key) === ticket) return;
+  handoffTimer = setTimeout(() => {
+    handoffTimer = null;
+    const latest = turn.native ? nativeContext : usageSnapshot?.turn;
+    if (latest?.id !== id || latest.startedAt !== turn.startedAt || !handoffEligible(id, latest)) return;
+    const menu = handoffMenu(islandRow(id));
+    if (!menu) return branchStatus("无法读取对话菜单，已保留原对话");
+    sessionStorage.setItem(key, ticket);
+    void startLinkedChat(id, menu, true, true);
+  }, 800);
+};
+
+const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) => {
   if (branchBusy) return;
   branchBusy = true;
   try {
@@ -128,15 +166,21 @@ const startLinkedChat = async (id, menuProps, archiveSource) => {
       const archive = items.find(item => item.id === "archive-thread");
       if (!archive?.onSelect || archive.enabled === false) return branchStatus("原对话不支持归档，未开始交接");
     }
-    if (!copy?.onSelect || copy.enabled === false || destroyed) return branchStatus("无法复制该对话的深度链接");
-    menuProps.onOpenChange(false);
-    await copy.onSelect();
+    if (automatic) {
+      if (destroyed || !settings.longChatHandoff || handoffCurrent() !== id) return;
+    } else {
+      if (!copy?.onSelect || copy.enabled === false || destroyed) return branchStatus("无法复制该对话的深度链接");
+      menuProps.onOpenChange(false);
+      await copy.onSelect();
+    }
     if (handoffCurrent() !== id) source.querySelector("[data-interactive-row-button]")?.click();
     const original = await waitFor(() => handoffCurrent() === id && branchSelection("thread"),4000);
     if (destroyed || !original || handoffCurrent() !== id) return branchStatus("未能读取原对话的模型和推理档位");
     if (restartTicket?.id === id) cancelRestart();
     cancelRetry(id);
     const running = () => ["working","input"].includes(islandRow(id)?.dataset.sidebarIndicator);
+    if (automatic && (!handoffStop(original.root) || waiting.has(id) ||
+        !emptyHandoffDraft(original.root, original.root.querySelector('.ProseMirror[contenteditable="true"]')))) return;
     if (running() || handoffStop(original.root)) {
       const stop = await waitFor(() => handoffStop(original.root),2000);
       if (destroyed || handoffCurrent() !== id || !handoffReady(stop) || !stop.isConnected) {
@@ -147,6 +191,7 @@ const startLinkedChat = async (id, menuProps, archiveSource) => {
       if (!stopped || destroyed || handoffCurrent() !== id) return branchStatus("未确认原对话已停止，交接已取消");
     }
     const newChat = findLauncher();
+    if (automatic && (!settings.longChatHandoff || handoffCurrent() !== id || destroyed)) return;
     if (!newChat?.isConnected || newChat.disabled) return branchStatus("项目入口已变化，请重新选择");
     newChat.click();
     const home = await waitFor(() => branchSelection("home"),4000);
@@ -233,6 +278,7 @@ const installNewChat = () => {
   branchObserver.observe(document.body,{childList:true});
 };
 const removeNewChat = () => {
+  clearTimeout(handoffTimer);
   branchObserver?.disconnect();
   clearTimeout(branchTimer);
   for (const item of document.querySelectorAll("[data-linked-chat]")) item.remove();
