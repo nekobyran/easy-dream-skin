@@ -326,7 +326,26 @@ try {
   assert.notEqual(payloadWithUsage.payload, payloadWithoutUsage.payload,
     "Dynamic usage data must still reach the renderer payload.");
 
+  const quotaSample = (reset, used, total) => turnEvent(reset - 500, "token_count", {
+    rate_limits: { limit_id:"codex", primary:{ window_minutes:10080, resets_at:reset, used_percent:used } },
+    info: { last_token_usage:{ input_tokens:10000, total_tokens:10000 }, total_token_usage:{ total_tokens:total } },
+  });
+  await fs.writeFile(path.join(oldSessionRoot,"weekly.jsonl"), [
+    turnEvent(1699998000,"turn_context",{model:"gpt-6.3-astra"}),
+    quotaSample(1700000000,25,10000),
+    quotaSample(1700000120,50,10000),
+    quotaSample(1700604800,0,20000),
+  ].join("\n") + "\n");
   bridge = await createLocalRuntimeBridge({ codexHome });
+  let history = bridge.config.usage.history;
+  for (let attempt = 0; history.loading && attempt < 40; attempt++) {
+    await new Promise(resolve => setTimeout(resolve,25));
+    history = (await bridge.refreshUsage()).history;
+  }
+  assert.deepEqual(history.weeks.filter(row => row.reset < 1701000000), [
+    { reset:1700604800, used:0, usd:0.08, estimatedUsd:null },
+    { reset:1700000000, used:50, usd:0.08, estimatedUsd:0.16 },
+  ]);
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   await fs.appendFile(ordinaryFile, "日志追加\n");
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);

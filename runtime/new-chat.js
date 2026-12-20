@@ -45,7 +45,41 @@ const emptyHandoffDraft = (root,editor) => editor && !editor.textContent.trim() 
   !editor.querySelector('img,[contenteditable=false]') &&
   !root.querySelector('[data-attachment-id],[data-composer-attachment],[data-file-attachment]');
 
-const sendLinkedTask = async (id,home,matches,archiveSource) => {
+const inheritChatTitle = async (id,title) => {
+  const row = await waitFor(() => !destroyed && handoffCurrent() === id && islandRow(id),3000);
+  if (!row) return false;
+  const saved = () => islandRow(id)?.dataset.appActionSidebarThreadTitle === title;
+  if (saved()) return true;
+  const menu = handoffMenu(row);
+  const rename = (await menu?.getItems())?.find(item => item.id === "rename-thread");
+  if (!rename?.onSelect || rename.enabled === false || destroyed || handoffCurrent() !== id ||
+      islandRow(id) !== row || document.querySelector("[data-inline-rename-input]")) return false;
+  await rename.onSelect();
+  const input = await waitFor(() => islandRow(id)?.querySelector("input[data-inline-rename-input]"),1200);
+  if (!input || destroyed || document.activeElement !== input || handoffCurrent() !== id) return false;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,title);
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+  await delay(16);
+  if (destroyed || document.activeElement !== input || input.value !== title || handoffCurrent() !== id) return false;
+  input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+  return Boolean(await waitFor(() => !input.isConnected && saved(),4000));
+};
+const sendNamedChat = async (title,prompt,send) => {
+  const previous = new Set([...document.querySelectorAll("[data-app-action-sidebar-thread-id]")].map(sidebarThreadId));
+  const result = await send();
+  if (!result.ok) return result;
+  const id = await waitFor(() => {
+    const next = handoffCurrent();
+    if (destroyed || !next || previous.has(next)) return false;
+    const bubble = branchPage()?.querySelector("[data-user-message-bubble]");
+    return bubble && handoffText(bubble.innerText) === handoffText(prompt) && next;
+  },6000);
+  if (!id || !await inheritChatTitle(id,title)) {
+    return { ...result, titleWarning:"消息已发送，未确认新聊天名称" };
+  }
+  return result;
+};
+const sendLinkedTask = async (id,home,matches,archiveSource,title) => {
   const editor = home.root.querySelector('.ProseMirror[contenteditable="true"]');
   if (!emptyHandoffDraft(home.root,editor)) return branchStatus("新聊天有草稿或附件，未发送，原对话已保留");
   const link = "codex://threads/" + id;
@@ -91,6 +125,9 @@ const sendLinkedTask = async (id,home,matches,archiveSource) => {
         handoffStop(page)) && next;
     },15000);
     if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
+    if (!await inheritChatTitle(confirmed,title)) {
+      return branchStatus("消息已发送，未确认新聊天沿用原名，原对话已保留");
+    }
     if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
     const source = islandRow(id);
     const context = handoffMenu(source);
@@ -111,24 +148,29 @@ const handoffMenu = row => branchProps(row?.querySelector("[data-interactive-row
   props => typeof props.getItems === "function");
 
 const handoffEligible = (id, turn) => {
-  const limit = Number(settings.handoffMiB);
-  if (!settings.longChatHandoff || !handoffSizes.includes(limit) ||
+  const limit = handoffSizes.find(item => item.value === String(settings.handoffMiB));
+  if (!settings.longChatHandoff || !limit ||
       destroyed || document.hidden || panelOpen || branchBusy ||
       (typeof clusterModeIsBusy === "function" && clusterModeIsBusy()) ||
       (typeof taskPlanIsBusy === "function" && taskPlanIsBusy()) ||
       !turn?.startedAt || turn.ended ||
-      !(turn.sessionBytes >= (limit === 60 ? 60000000 : limit * 1048576)) || handoffCurrent() !== id ||
+      !(turn.sessionBytes >= limit.bytes) || handoffCurrent() !== id ||
       waiting.has(id) || document.querySelector('[aria-modal=true],[data-app-shell-active-page=true] [data-composer-request-card]')) return false;
   const root = branchSelection("thread")?.root;
   return root && handoffStop(root) && emptyHandoffDraft(root, root.querySelector('.ProseMirror[contenteditable="true"]'));
 };
 let handoffTimer;
-const handoffSizes = [32, 60, 64, 96, 100, 128, 150, 200, 256, 512];
+const handoffSizes = [32, 60, 64, "100MB", 96, 100, 128, 150, 200, 256, 512].map(value => {
+  const decimal = value === 60 || value === "100MB";
+  const amount = Number.parseInt(value,10);
+  return { value:String(value), label:amount + (decimal ? " MB" : " MiB"), bytes:amount * (decimal ? 1000000 : 1048576) };
+});
 const refreshHandoffSize = turn => {
   const label = shadow?.querySelector?.("[data-handoff-size]");
   if (!label) return;
+  const decimal = settings.handoffMiB === "60" || settings.handoffMiB === "100MB";
   const size = Number.isSafeInteger(turn?.sessionBytes) && turn.id === threadId()
-    ? (turn.sessionBytes / 1048576).toFixed(1) + " MiB" : "暂未读取";
+    ? (turn.sessionBytes / (decimal ? 1000000 : 1048576)).toFixed(1) + (decimal ? " MB" : " MiB") : "暂未读取";
   const text = "当前对话记录 " + size;
   if (label.textContent !== text) label.textContent = text;
 };
@@ -167,6 +209,8 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     if (!source || !handoffReady(findLauncher()) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) {
       return branchStatus("没有找到对应项目的新聊天入口");
     }
+    const title = source.dataset.appActionSidebarThreadTitle;
+    if (!title?.trim()) return branchStatus("未读取到原对话名称，未开始交接");
     const items = await menuProps.getItems();
     const copy = items.find(item => item.id === "copy-actions")?.submenu?.find(item => item.id === "copy-deeplink");
     if (archiveSource) {
@@ -215,7 +259,7 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     };
     if (!matches()) home.picker.onSelectModel(option.model,original.effort);
     if (!await waitFor(matches,2200)) return branchStatus("链接已复制，模型或档位未生效，请检查原生选择器");
-    await sendLinkedTask(id,home,matches,archiveSource);
+    await sendLinkedTask(id,home,matches,archiveSource,title);
   } catch (error) {
     console.warn("[dream-skin] new chat action failed",error);
     branchStatus(archiveSource ? "交接未完成，请检查新对话发送状态和原对话归档状态" : "原对话已保留，请检查新聊天发送状态");

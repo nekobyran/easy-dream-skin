@@ -841,12 +841,40 @@ const historyFields = ["input", "cachedInput", "cacheWrite", "output", "reasonin
   "usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
 const historyPriceFields = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
 
+// Separate rolling seven-day windows by the reported reset, not calendar weeks.
+// Concurrent sessions can report the same deadline several minutes apart.
+const RESET_SKEW = 3600;
+function quotaPeriod(periods, reset) {
+  let row = periods.find(item => Math.abs(item.reset - reset) <= RESET_SKEW);
+  if (!row) {
+    row = { reset, used: 0, usd: 0, unknown: false };
+    periods.push(row);
+  }
+  return row;
+}
+
+function weeklyTrend(files) {
+  const periods = [];
+  const entries = Array.from(files.values()).flatMap(item => item.weeks).sort((a,b) => b.reset - a.reset);
+  for (const entry of entries) {
+    if (periods.length >= 12 && entry.reset < periods.at(-1).reset - RESET_SKEW) break;
+    const row = quotaPeriod(periods, entry.reset);
+    row.used = Math.max(row.used, entry.used);
+    row.usd += entry.usd;
+    row.unknown ||= entry.unknown;
+  }
+  return periods.map(({ reset, used, usd, unknown }) => ({
+    reset, used, usd: unknown || !usd ? null : usd,
+    estimatedUsd: !unknown && usd > 0 && used > 0 ? usd * 100 / used : null,
+  }));
+}
+
 // Scan all session dates outside the refresh path. Keep only counters and the
 // read position for each file, so a growing rollout is never counted twice.
 function createUsageHistory(codexHome) {
   const files = new Map();
   const totals = new Map();
-  let buckets = 0, revision = 0, snapshotRevision = -1, days = [];
+  let buckets = 0, revision = 0, snapshotRevision = -1, days = [], weeks = [];
   let loading = false, partial = false, scanPartial = false, scanDirectoryError = false;
   let nextScan = 0, stopped = false;
   const empty = (day, model) => Object.fromEntries([
@@ -879,6 +907,25 @@ function createUsageHistory(codexHome) {
       return true;
     }
     if (data.type !== "token_count") return true;
+    const limits = data.rate_limits;
+    const week = limits?.limit_id === "codex" && [limits.primary, limits.secondary].find(w =>
+      w?.window_minutes === 10080 && Number.isSafeInteger(w.resets_at) &&
+      Number.isFinite(w.used_percent) && w.used_percent >= 0 && w.used_percent <= 100);
+    let period;
+    if (week) {
+      const remaining = week.resets_at - Date.parse(record.timestamp) / 1000;
+      if (remaining >= -5 && remaining <= 604805) {
+        if (item.weeks.length >= 64 && !item.weeks.some(row => Math.abs(row.reset - week.resets_at) <= RESET_SKEW)) {
+          markFilePartial(item);
+        } else {
+          period = quotaPeriod(item.weeks, week.resets_at);
+          if (week.used_percent > period.used) {
+            period.used = week.used_percent;
+            revision++;
+          }
+        }
+      }
+    }
     const usage = data.info?.last_token_usage;
     if (!usage || typeof usage !== "object") return true;
     const number = key => usage[key] == null ? 0 : usage[key];
@@ -931,6 +978,10 @@ function createUsageHistory(codexHome) {
       output_tokens: output,
     });
     const values = { input, cachedInput, cacheWrite, output, reasoning, total: sum, ...cost };
+    if (period && !model.startsWith("opencode-go/")) {
+      if (cost) period.usd += cost.usd;
+      else period.unknown = true;
+    }
     for (const target of [row, aggregate]) {
       for (const field of historyFields) target[field] += values[field] ?? 0;
       if (!cost) target.unknownPrice++;
@@ -1037,7 +1088,7 @@ function createUsageHistory(codexHome) {
           }
           if (!item) {
             item = { path: filePath, offset: 0, size: -1, mtimeMs: -1, model: null,
-              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map() };
+              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map(), weeks: [] };
             files.set(key, item);
           }
           if (stat.size !== item.size || stat.mtimeMs !== item.mtimeMs) await readFile(item, stat);
@@ -1056,6 +1107,7 @@ function createUsageHistory(codexHome) {
     partial = scanPartial || [...files.values()].some(item => item.partial);
   };
   return {
+    session(id) { return files.get(id); },
     snapshot() {
       if (!stopped && !loading && Date.now() >= nextScan) {
         loading = true;
@@ -1077,9 +1129,10 @@ function createUsageHistory(codexHome) {
         days = [...byDay].sort(([a], [b]) => b.localeCompare(a)).map(([day, models]) => ({
           day, models: models.sort((a, b) => b.total - a.total || a.model.localeCompare(b.model)),
         }));
+        weeks = weeklyTrend(files);
         snapshotRevision = revision;
       }
-      return { days, loading, partial: partial || scanPartial };
+      return { days, weeks, loading, partial: partial || scanPartial };
     },
     stop() { stopped = true; },
   };
@@ -1713,7 +1766,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       const key = id.toLowerCase();
       if (selectedReads.has(key)) return selectedReads.get(key);
       const pending = (async () => {
-        let entry = sessions.get(key);
+        let entry = sessions.get(key) || history.session(key);
         if (!entry) {
           const home = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
           entry = (await usageFiles(home)).find(file => file.path.toLowerCase().endsWith(`${key}.jsonl`));

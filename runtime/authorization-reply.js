@@ -1,6 +1,10 @@
 // Only answer a single native multiple-choice question. Chat text, approval
 // dialogs and the model's default option are not sources of consent.
-const authorizationChoice = (title, options) => {
+const authorizationChoice = (title, options, keywords = "") => {
+  if (keywords) {
+    const words = keywords.split(/[、,，\s]+/u).filter(Boolean);
+    return options.length && words.some(word => title.includes(word)) ? 0 : -1;
+  }
   const clean = value => value.normalize("NFKC").trim().replace(/\s+/g, " ");
   const question = clean(title);
   if (!/(?:是否|能否|可否|可以|请|需要|请求|愿意|要不要|要)(?:你|您)?(?:同意|给予)?(?:授权|允许)|(?:^|[,。?!\s])(?:允许|授权).{0,100}(?:吗|么|\?)$|(?:能否|是否|可以|请)批准|\b(?:do you (?:allow|authorize|approve)|may i|please (?:allow|authorize|approve))\b/i.test(question)) return -1;
@@ -27,7 +31,11 @@ const readAuthorization = card => {
   if (!question || owner.pagination.count !== 1 || owner.isSubmitting || owner.hasSubmitted ||
       typeof question.title !== "string" || !Array.isArray(question.options) ||
       !question.options.every(v => typeof v === "string")) return;
-  const index = authorizationChoice(question.title, question.options);
+  const keywords = settings.authTextMatch ? settings.authKeywords.trim() : "";
+  if (settings.authTextMatch && !keywords) return;
+  const text = [question.title, question.description, question.details?.description, question.details?.text]
+    .filter(value => typeof value === "string").join("\n");
+  const index = authorizationChoice(keywords ? text : question.title, question.options, keywords);
   if (index < 0) return;
   const buttons = [...card.querySelectorAll('button[role="radio"]')];
   if (buttons.length !== question.options.length ||
@@ -60,12 +68,15 @@ const removeAuthorizationReply = () => {
 };
 const installAuthorizationReply = () => {
   const toggle = islandBoard.querySelector("[data-auto-authorize]");
-  toggle.title = "对当前可见的单选授权问题自动选择并发送，优先仅允许一次，不选长期授权";
+  toggle.title = "按设置中的授权规则自动回答当前可见的单选问题";
   const apply = enabled => {
     removeAuthorizationReply();
     authEnabled = enabled;
     toggle.setAttribute("aria-pressed", String(enabled));
     toggle.textContent = enabled ? "自动授权开" : "自动授权关";
+    const box = shadow.querySelector("[data-auth-enabled]");
+    if (box) box.checked = enabled;
+    if (typeof questionReplySettingsChanged === "function") questionReplySettingsChanged();
     if (!enabled) return;
     const schedule = () => {
       clearTimeout(authTimer);

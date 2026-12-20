@@ -86,6 +86,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     glassMotion: true,
     usageVisible: true,
     capabilityAutoSend: true,
+    authTextMatch: false,
+    authKeywords: "同意、授权、协议",
     longChatHandoff: false,
     handoffMiB: "128",
     capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
@@ -160,7 +162,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMiB",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMiB", "authTextMatch", "authKeywords",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -976,7 +978,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     return null;
   };
-  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer;
+  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer, modelObserver;
   let effortCapsule, effortThumb, effortLabels = [], effortLevels = [], effortSignature = "";
   let effortActive = 0, effortDrag = null, effortSwitching = false;
   const effortName = value => String(value || "");
@@ -1123,10 +1125,16 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
     const requested = current?.model;
-    const model = modelShort(requested);
-    const effort = current?.effort;
+    const model = modelShort(selectedModelId() || requested);
+    const effort = selectedEffort() || current?.effort;
     const effortText = effort ? effortName(effort) : "";
-    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "本轮 " + amount, "API ≈" + cost]
+    const threads = usageSnapshot?.analytics?.threads;
+    const activeId = current?.id || threadId();
+    const agents = activeId && threads ? threads.find(row => row.id === activeId)?.agentCount ?? 0 : "—";
+    const bytes = current?.sessionBytes;
+    const size = Number.isSafeInteger(bytes) ? (bytes / 1000000).toFixed(1) + " MB" : "—";
+    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "子代理运行中 " + agents,
+      "对话 " + size, "本轮 " + amount, "API ≈" + cost]
       .filter(Boolean).join("  ·  ");
     turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
     if (turnMeter.hidden) {
@@ -1136,10 +1144,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     positionEffortCapsule(left, right, width);
     const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
     const meterWidth = Math.max(width, (turnToolbar?.getBoundingClientRect?.().width || 0) - 160);
-    const label = meterWidth >= (model ? 390 : 254) ? full : meterWidth >= 200
-      ? speed + " TPS" + (model ? " · " + model : "") + (effortText ? " · " + effortText : "") +
-        " · " + shortQuota + " · " + cost
-      : speed + "t/s " + effortText + " " + model;
+    const compact = [model, effortText, "子代理 " + agents, size, speed + " TPS", shortQuota, cost];
+    const label = meterWidth >= (model ? 610 : 430) ? full
+      : compact.slice(0, meterWidth >= 420 ? 7 : meterWidth >= 300 ? 5 : 4).filter(Boolean).join(" · ");
     if (turnMeter.textContent !== label) turnMeter.textContent = label;
     const toolbarRect = turnToolbar?.getBoundingClientRect?.();
     const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
@@ -1153,11 +1160,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
-        effortText ? "本轮实际档位 " + effortText : "",
+        current.effort ? "本轮实际档位 " + effortName(current.effort) : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
         "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
-      : "等待当前会话的本轮用量快照";
+      : full + "\n等待当前会话的本轮用量快照";
     turnMeter.setAttribute("aria-label", turnMeter.title);
     turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
   };
@@ -1354,6 +1361,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       turnMeter.setAttribute("role", "status");
       shadow.appendChild(turnMeter);
       turnResize = new ResizeObserver(positionTurnMeter);
+      modelObserver = new MutationObserver(positionTurnMeter);
       window.addEventListener("scroll", positionTurnMeter, true);
       window.addEventListener("resize", positionTurnMeter);
     }
@@ -1362,6 +1370,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       modelButton = model;
       turnToolbar = toolbar;
       turnResize.disconnect();
+      modelObserver.disconnect();
+      modelObserver.observe(model, { subtree:true, childList:true, attributes:true,
+        attributeFilter:["data-model-selection-label", "data-selected-reasoning-effort"] });
       for (const el of [toolbar, access, model]) if (el) turnResize.observe(el);
     }
     positionTurnMeter();
@@ -1865,6 +1876,34 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。区间成本按所选日期的 Token 总量计算，分类单价按区间内的 API 估价占比分摊。`
         : `ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。`}</div></section>`;
   };
+  const quotaTrendHtml = () => {
+    const history = usageSnapshot?.history;
+    const rows = history?.weeks;
+    const heading = "<strong>Codex · 周额度趋势</strong>";
+    if (!rows?.length) return heading + '<div class="basis">' +
+      (history?.loading ? "正在读取历史对话…" : "暂无带周额度记录的对话") + "</div>";
+    const peak = Math.max(...rows.map(row => row.estimatedUsd || 0));
+    const liveReset = usageSnapshot.windows?.find(w => w.label === "7d")?.resetsAt;
+    const cards = rows.map((row,index) => {
+      const date = new Date(row.reset * 1000);
+      const active = Math.abs(liveReset - row.reset) <= 3600 && row.reset * 1000 > Date.now();
+      const label = date.toLocaleDateString("zh-CN",{month:"2-digit",day:"2-digit"});
+      const previous = rows[index + 1]?.estimatedUsd;
+      const delta = previous && row.estimatedUsd ? (row.estimatedUsd / previous - 1) * 100 : null;
+      const change = delta == null ? "" : " · 较上期 " + (delta > 0 ? "+" : "") + delta.toFixed(1) + "%";
+      const width = peak && row.estimatedUsd ? 100 * row.estimatedUsd / peak : 0;
+      return `<section class="usage-item" title="${escapeHtml(date.toLocaleString())} 重置">
+        <div class="thread-heading"><b>${active ? "本期 · " : ""}${label} 重置</b><b>整周估算 ${dollars(row.estimatedUsd)}</b></div>
+        <div class="usage-track"><i style="width:${width}%"></i></div>
+        <div>已用 ${+row.used.toFixed(2)}% · API ≈ ${dollars(row.usd)}${change}</div>
+      </section>`;
+    });
+    return heading + '<div class="basis">' + (history.loading ? "正在更新。 " : "") +
+      (history.partial ? "部分日志不完整，估算可能偏低。 " : "") +
+      '按本机记录的重置时间分组，整周估算为等效 API 费用除以已用比例。横条按最高估值缩放，多账号的周期可能重叠。</div>' +
+      cards.slice(0,3).join("") + (cards.length > 3
+        ? '<details><summary>更早的 ' + (cards.length - 3) + ' 期</summary>' + cards.slice(3).join("") + '</details>' : "");
+  };
   const usageBreakdown = rows => {
     const a = usageSnapshot?.analytics;
     const week = usageView === "week";
@@ -1904,7 +1943,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       failed:check?.probeInfo?.retryAt ? "临时消息失败，将自动重试" : "临时消息未确认成功，已停止重试",
       unavailable:"暂时无法核对周额度",
     }[check?.result];
-    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
+    return tabs + quotaTrendHtml() + `<strong>OpenCode Go · 剩余额度</strong>`
       + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
         ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
@@ -1940,11 +1979,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
+      const expanded = detail.querySelector("details[open]");
       detail.innerHTML = `${usageBreakdown(rows)}${usageWindowsHtml(false)}
         <div class="token-summary">
           <span>今日 Token</span><b>${tokens ? formatTokens(tokens.total) : "—"}</b>
           <small>${tokens ? `输入 ${formatTokens(tokens.input)} · 缓存 ${formatTokens(tokens.cachedInput)} · 输出 ${formatTokens(tokens.output)}` : "等待今日 Codex 用量快照"}</small>
         </div>`;
+      if (expanded) detail.querySelector("details")?.setAttribute("open","");
     }
   };
   const renderWallpaperStatus = () => {
@@ -2263,8 +2304,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           </article>
           <article data-page="performance" hidden>
             <div class="settings-grid">
+      <label class="check"><input type="checkbox" data-auth-enabled ${authEnabled ? "checked" : ""}><span>自动授权</span></label>
+      <label class="check"><input type="checkbox" data-setting="authTextMatch" ${settings.authTextMatch ? "checked" : ""}><span>命中关键词就提交第一项</span></label>
+      <label>授权关键词<input type="text" maxlength="120" data-setting="authKeywords" value="${escapeHtml(settings.authKeywords)}"></label>
               <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
-              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(n => `<option value="${n}" ${Number(settings.handoffMiB) === n ? "selected" : ""}>${n} ${n === 60 ? "MB" : "MiB"}</option>`).join("")}</select></label>
+              <label>对话记录大小达到<select data-setting="handoffMiB">${handoffSizes.map(item => `<option value="${item.value}" ${String(settings.handoffMiB) === item.value ? "selected" : ""}>${item.label}</option>`).join("")}</select></label>
             </div>
             <strong data-handoff-size></strong>
             <div class="capability-note">当前对话运行中达到阈值时，停止本轮，沿用模型和档位新建聊天。确认新聊天收到原对话链接和继续任务的消息后，归档原对话。</div>
@@ -2795,9 +2839,18 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       await configureMediaNode();
       return;
     }
+    if (input.hasAttribute("data-auth-enabled")) {
+      if (input.checked !== authEnabled) islandBoard.querySelector("[data-auto-authorize]").click();
+      return;
+    }
     if (input.dataset.setting) {
       const key = input.dataset.setting;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
+      if (key === "authTextMatch" || key === "authKeywords") {
+        persist();
+        if (authEnabled) checkAuthorization();
+        return;
+      }
       if (key === "longChatHandoff" || key === "handoffMiB") {
         persist();
         return;
@@ -3229,6 +3282,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     splitObserver?.disconnect();
     clearInk();
     turnResize?.disconnect();
+    modelObserver?.disconnect();
     clearTimeout(turnSyncTimer);
     cancelRestart();
     clearTimeout(noticeTimer);
