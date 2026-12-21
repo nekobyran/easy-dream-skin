@@ -1692,6 +1692,91 @@ function goalHandoffClient(executable, root) {
   };
 }
 
+export const PROMPT_OPTIMIZER_INSTRUCTIONS = [
+  "你是专业的提示词编辑。只输出最终提示词正文，不执行任务，不写前言、标题、总结，不得出现“主人”“猫猫酱”等称呼。",
+  "逐项编号，从 1. 开始连续递增，每项单独一行，即使只有一项也编号。每条只写一项独立要求，合并同义内容，不分栏目重复目标。",
+  "保留原意、强制性表述、禁止项、条件、数字、术语及示例。补全省略的对象和可观察的验收结果，直接写入对应条目。每项用简短祈使句，不堆砌实现细节。",
+  "区分两种模糊需求。意图清楚时具体化，如“切换快点”写成“切换后立即刷新内容，不残留上一项数据”。不得编造数值、技术栈、权限或新功能。",
+  "缺少会改变方案的关键信息、存在冲突或引用未提供的上文时，必须在末尾编号写“待确认”并给出具体问题，最多两条。禁止猜测或设默认值。例如“范围按之前说的”应写“待确认：范围是当前项目还是全部项目？”信息充分则不提问。",
+].join("\n");
+
+export function numberOptimizerItems(text) {
+  let index = 0, fence = "";
+  const lines = [];
+  for (const line of text.split("\n")) {
+    const marker = line.trimStart().match(/^`{3,}|^~{3,}/)?.[0];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (marker?.startsWith(fence)) fence = "";
+      lines.push(line);
+      continue;
+    }
+    if (!line.trim()) continue;
+    if (index && /^(?:\s{2,}|\t|[>|])/.test(line)) {
+      lines.push(line);
+      continue;
+    }
+    const item = line.trim().replace(/^(?:[-*•]\s+|[（(]\d+[）)]\s*|\d+(?:[、）)]|[.．](?![\dA-Za-z]))\s*)/u,"");
+    if (item) lines.push(++index + ". " + item);
+  }
+  return lines.join("\n");
+}
+
+const OPTIMIZER_SALUTATION_PREFIX = /^(?:(?:好的|收到|明白|当然|可以|没问题)[\s,，。.!！:：~～]*(?:主人|猫猫酱)[\s,，。.!！:：~～♥❤💚✨\uFE0F]*|(?:主人|猫猫酱)[\s,，。.!！:：~～♥❤💚✨\uFE0F]*)/u;
+const OPTIMIZER_META_PREFIX_FINAL = /^(?:(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*)?(?:(?:以下是|下面是|这是|这里(?:是|为))(?:(?:为你|给你|帮您|帮你|为您))?(?:整理|优化|改写|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)?(?:正文)?(?:如下)?|(?:优化|改写|整理|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)(?:正文)?(?:如下)?)\s*(?:[:：\n]|$)/u;
+const OPTIMIZER_META_PREFIX_PARTIAL = /^(?:(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*)?(?:(?:以下是|下面是|这是|这里(?:是|为))(?:(?:为你|给你|帮您|帮你|为您))?(?:整理|优化|改写|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)?(?:正文)?(?:如下)?|(?:优化|改写|整理|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)(?:正文)?(?:如下)?)\s*[:：\n]/u;
+const OPTIMIZER_ACK_ONLY = /^(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*$/u;
+const OPTIMIZER_HOLD_PREFIXES = [
+  "主人", "猫猫酱", "好的", "收到", "明白", "当然", "可以", "没问题",
+  "以下是", "下面是", "这是", "这里", "优化", "改写", "整理", "润色",
+];
+
+export function cleanOptimizerOutput(value, options = {}) {
+  const partial = Boolean(options?.partial);
+  let text = String(value ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trimStart();
+  if (!text) return "";
+  if (!partial) text = text.trimEnd();
+
+  let lines = text.split("\n");
+  if (/^```[A-Za-z0-9_+.-]*\s*$/u.test(lines[0])) {
+    if (partial) {
+      lines.shift();
+    } else if (lines.length > 1 && /^```\s*$/u.test(lines[lines.length - 1].trim())) {
+      lines.shift();
+      lines.pop();
+    }
+  }
+  text = lines.join("\n").trimStart();
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    const salutation = text.match(OPTIMIZER_SALUTATION_PREFIX);
+    if (salutation) {
+      text = text.slice(salutation[0].length).trimStart();
+      continue;
+    }
+    const meta = text.match(partial ? OPTIMIZER_META_PREFIX_PARTIAL : OPTIMIZER_META_PREFIX_FINAL);
+    if (meta) {
+      text = text.slice(meta[0].length).trimStart();
+      continue;
+    }
+    if (partial && (OPTIMIZER_ACK_ONLY.test(text) || OPTIMIZER_HOLD_PREFIXES.some(prefix => prefix.startsWith(text)))) {
+      return "";
+    }
+    break;
+  }
+  lines = text.split("\n");
+  if (/^```[A-Za-z0-9_+.-]*\s*$/u.test(lines[0] || "")) {
+    if (partial) {
+      lines.shift();
+    } else if (lines.length > 1 && /^```\s*$/u.test(lines[lines.length - 1].trim())) {
+      lines.shift();
+      lines.pop();
+    }
+  }
+  text = lines.join("\n").trimStart();
+  return partial ? text : numberOptimizerItems(text.trim());
+}
+
 export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
   const optIn = path.join(root, "weekly-probe.enabled");
   const file = path.join(root, "weekly-probe.json");
