@@ -1125,7 +1125,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
     const requested = current?.model;
-    const model = modelShort(selectedModelId() || requested);
+    const selected = selectedModelId();
+    const response = current?.responseModel;
+    const model = response && !current.ended
+      ? (current.inferred ? "≈" : "") + modelShort(response)
+      : modelShort(selected || response || requested);
     const effort = selectedEffort() || current?.effort;
     const effortText = effort ? effortName(effort) : "";
     const threads = usageSnapshot?.analytics?.threads;
@@ -1160,6 +1164,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
+        response ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + response : "尚无响应模型记录",
+        current.fingerprint ? "后端指纹 " + current.fingerprint : "未提供后端指纹",
+        selected && selected !== response ? "输入框选择 " + selected : "",
         current.effort ? "本轮实际档位 " + effortName(current.effort) : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
@@ -1499,7 +1506,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const row = active.get(id);
       const label = retryLabel(id,kind) || islandLabels[kind] || "运行中";
       const name = islandRow(id)?.getAttribute("data-app-action-sidebar-thread-title") || title || "对话 " + id.slice(0, 8);
-      const detail = [row?.model?.split("/").at(-1), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
+      const detail = [(row?.inferred ? "≈" : "") + modelShort(row?.responseModel || row?.model), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
       return `<button type="button" data-thread="${escapeHtml(id)}" data-kind="${kind}">
         <strong>${escapeHtml(name)}</strong><span>${label}</span><small>${escapeHtml(detail)}</small></button>`;
     };
@@ -1918,7 +1925,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
       const cards = rows.map(row => {
         const rank = levels.indexOf(row.effort) + 1;
-        const modelName = row.model?.split("/").at(-1) || "等待模型记录";
+        const modelName = (row.inferred ? "≈" : "") + ((row.responseModel || row.model)?.split("/").at(-1) || "等待模型记录");
         const percent = total && Number.isFinite(row.total) ? row.total / total * 100 : null;
         return `<section class="usage-item thread-card" data-level="${rank}">
           <div class="thread-heading"><strong>${escapeHtml(row.title || "对话 " + row.id.slice(0, 8))}</strong>

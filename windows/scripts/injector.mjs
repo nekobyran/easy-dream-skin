@@ -2188,7 +2188,8 @@ async function runWatch(options) {
         if (!id || typeof id !== "string") continue;
         const turn = await localBridge.turnUsage(id);
         const label = JSON.stringify([id, turn?.startedAt, turn?.tps, turn?.tokens, turn?.usd, turn?.quota,
-          turn?.ended, turn?.model, turn?.effort, turn?.sessionBytes, turn?.messageCount]);
+          turn?.ended, turn?.model, turn?.responseModel, turn?.fingerprint, turn?.inferred,
+          turn?.effort, turn?.sessionBytes, turn?.messageCount]);
         if (lastTurns.get(session) === label || paused || stopping) continue;
         if (!(await probeSession(session))?.codex) continue;
         const applied = await session.evaluate(`(() => {

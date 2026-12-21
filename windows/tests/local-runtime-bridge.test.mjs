@@ -371,6 +371,23 @@ try {
     { reset:1700000000, used:50, usd:0.16, estimatedUsd:0.32 },
   ]);
   assert.equal((await bridge.turnUsage(id)).messageCount,2);
+  const responseRecord = (model, fingerprint, turnId = turn) => JSON.stringify({
+    timestamp: new Date().toISOString(), type:"token_usage_record",
+    payload:{ thread_id:id, turn_id:turnId, response_id:"resp_test", model, system_fingerprint:fingerprint },
+  });
+  await fs.appendFile(ordinaryFile, [started,turnEvent(2,"turn_context",{model:"selected"}),
+    responseRecord("served","fp_1"), responseRecord(null,"fp_1"), responseRecord("old","fp_other","other")
+  ].join("\n") + "\n");
+  const detected = await bridge.turnUsage(id);
+  assert.equal(detected.responseModel,"served");
+  assert.equal(detected.fingerprint,"fp_1");
+  assert.equal(detected.inferred,true);
+  await fs.appendFile(ordinaryFile,responseRecord("other","fp_1") + "\n");
+  assert.equal((await bridge.turnUsage(id)).responseModel,"other");
+  await fs.appendFile(ordinaryFile,responseRecord(null,"fp_1") + "\n");
+  assert.equal((await bridge.turnUsage(id)).responseModel,null);
+  await fs.appendFile(ordinaryFile,turnEvent(5,"task_started",{turn_id:"next"}) + "\n");
+  assert.equal((await bridge.turnUsage(id)).fingerprint,undefined);
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   await fs.appendFile(ordinaryFile, "日志追加\n");
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);

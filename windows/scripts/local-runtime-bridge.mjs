@@ -504,14 +504,35 @@ function requestCost(model, usage) {
   return requestCostParts(model, usage)?.usd ?? null;
 }
 
+// A backend fingerprint may serve several models. Only reuse an unambiguous
+// pairing observed in this thread, never a model selected in the composer.
+function responseIdentity(data, threadId, turnId, fingerprints) {
+  if (!threadId || !turnId || data.thread_id !== threadId || data.turn_id !== turnId ||
+      typeof data.response_id !== "string" || !data.response_id) return null;
+  const model = typeof data.model === "string" && /^[\w./:@-]{1,200}$/.test(data.model) ? data.model : null;
+  const value = data.model_fingerprint ?? data.system_fingerprint;
+  const fingerprint = typeof value === "string" && /^[\w.:/-]{1,128}$/.test(value) ? value : null;
+  if (fingerprint && model) {
+    const known = fingerprints.get(fingerprint);
+    fingerprints.set(fingerprint, known === undefined || known === model ? model : null);
+  }
+  return { responseModel:model || fingerprints.get(fingerprint) || null,
+    fingerprint, inferred:!model && !!fingerprints.get(fingerprint) };
+}
+
 function applyTurnRecords(state, text) {
   for (const line of text.split("\n")) {
-    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count|token_usage_record)"/.test(line)) continue;
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     const data = record.payload;
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
+    if (record.type === "token_usage_record") {
+      const identity = responseIdentity(data,state.threadId,state.turn?.id,state.fingerprints);
+      if (identity) Object.assign(state.turn,identity);
+      continue;
+    }
     if (record.type === "turn_context") {
       state.model = data.model;
       state.requestedModel = data.model;
@@ -520,7 +541,7 @@ function applyTurnRecords(state, text) {
     }
     if (record.type !== "event_msg") continue;
     if (data.type === "task_started") {
-      state.turn = { start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
+      state.turn = { id:data.turn_id, start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
       state.model = null;
       state.requestedModel = null;
       state.requestedEffort = null;
@@ -567,6 +588,7 @@ function turnResult(state, live = false) {
     tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
   return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end),
     contextUsed: turn.contextUsed, contextWindow: turn.contextWindow,
+    responseModel:turn.responseModel, fingerprint:turn.fingerprint, inferred:turn.inferred,
     model: typeof state.requestedModel === "string" ? state.requestedModel : null,
     effort: typeof state.requestedEffort === "string" ? state.requestedEffort : null } : result;
 }
@@ -579,7 +601,7 @@ export function summarizeTurn(text) {
 
 // Selected sessions are tailed independently of the account-wide scan. Cache only
 // counters and a bounded unfinished line. No conversation text leaves the bridge.
-async function readSelectedTurn(entry, cache) {
+async function readSelectedTurn(entry, cache, threadId) {
   const stat = await fs.stat(entry.path);
   if (!stat.isFile()) return null;
   let item = cache.get(entry.path);
@@ -595,7 +617,7 @@ async function readSelectedTurn(entry, cache) {
     const lastNewline = text.lastIndexOf("\n");
     const complete = lastNewline < 0 ? "" : text.slice(0, lastNewline + 1);
     const remainder = text.slice(lastNewline + 1);
-    const state = {};
+    const state = { threadId, fingerprints:new Map() };
     applyTurnRecords(state, complete);
     item = { state, size: stat.size, mtimeMs: stat.mtimeMs,
       remainder: remainder.length <= MAX_USAGE_TAIL_BYTES ? remainder : "" };
@@ -666,7 +688,7 @@ async function analyticsRecords(entry, longTail = false) {
   // Appended bytes overlap the previous tail so an unfinished JSON line can complete.
   // The prefix before the overlap is discarded and cached events are deduplicated below.
   for (const line of text.split(/\r?\n/)) {
-    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count|token_usage_record)"/.test(line)) continue;
     try {
       const record = JSON.parse(line);
       const time = Date.parse(record.timestamp);
@@ -736,9 +758,16 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
     let active = file.visibleActive && file.truncated ? { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0, partial: true } : null;
     let model = file.initialModel ?? null, previous = null, finishedAt = null;
     if (active) Object.assign(active, { model, effort: file.initialEffort });
+    let turnId;
+    const fingerprints = new Map();
     for (const event of file.events) {
       const data = event.data;
       if (!data) continue;
+      if (event.type === "token_usage_record") {
+        const identity = responseIdentity(data,file.id,turnId,fingerprints);
+        if (active && identity) Object.assign(active,identity);
+        continue;
+      }
       if (event.type === "turn_context") {
         model = typeof data.model === "string" ? data.model : null;
         if (active) Object.assign(active, { model, effort: data.effort });
@@ -746,6 +775,7 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
       }
       if (event.type !== "event_msg") continue;
       if (data.type === "task_started") {
+        turnId = data.turn_id;
         finishedAt = null;
         active = { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0 };
         model = null;
@@ -1784,7 +1814,7 @@ export async function createLocalRuntimeBridge(options = {}) {
           sessions.set(key, entry);
         }
         try {
-          const turn = await readSelectedTurn(entry, selectedTurns);
+          const turn = await readSelectedTurn(entry, selectedTurns, key);
           return turn && { ...turn, messageCount:history.session(key)?.messageCount ?? null };
         }
         catch (error) {
