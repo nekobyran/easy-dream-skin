@@ -1573,7 +1573,7 @@ const branchProps = (element, match) => {
   while (owner.return) owner = owner.return;
   if (owner.stateNode?.current !== owner) node = node.alternate;
   for (; node; node = node.return) {
-    if (node.memoizedProps && match(node.memoizedProps)) return node.memoizedProps;
+    if (node.memoizedProps && match(node.memoizedProps,node.key)) return node.memoizedProps;
   }
 };
 const branchStatus = message => {
@@ -1886,14 +1886,23 @@ const linkedChatItem = (first,owner,context,archiveSource) => {
 };
 const extendBranchMenu = menu => {
   const trigger = document.getElementById(menu.getAttribute("aria-labelledby"));
-  if (!trigger || !/^(创建聊天分支|Branch chat|Fork chat)$/i.test(trigger.textContent.trim()) ||
-      menu.querySelector("[data-linked-chat]")) return;
+  if (!trigger || menu.querySelector("[data-linked-chat]")) return;
+  const fork = branchProps(menu,(_props,key) => key === "fork");
+  if (!fork && !/^(分叉|创建聊天分支|Fork|Branch chat|Fork chat)$/i.test(trigger.textContent.trim())) return;
   const owner = branchProps(menu,p => p.conversationId && p.hostId && p.sidebarThreadKey);
   const context = branchProps(menu,p => typeof p.getItems === "function" && typeof p.onOpenChange === "function");
   const first = menu.querySelector('[role="menuitem"]');
   if (!context || !first || owner?.hostId !== "local" || !islandRow(owner.conversationId)) return;
+  const next = first.nextElementSibling;
   const item = linkedChatItem(first,owner,context,true);
-  first.after(item,linkedChatItem(first,owner,context,false));
+  const keep = linkedChatItem(first,owner,context,false);
+  first.after(item,keep);
+  next?.addEventListener("keydown",event => {
+    if (event.key !== "ArrowUp" || !keep.isConnected) return;
+    event.preventDefault();
+    event.stopPropagation();
+    keep.focus();
+  });
   first.addEventListener("keydown",event => {
     if (event.key !== "ArrowDown" || !item.isConnected) return;
     event.preventDefault();
@@ -1902,10 +1911,11 @@ const extendBranchMenu = menu => {
   });
 };
 const installNewChat = () => {
+  const selector = '[role="menu"][aria-labelledby]';
+  document.querySelectorAll(selector).forEach(extendBranchMenu);
   branchObserver = new MutationObserver(records => {
     for (const record of records) for (const node of record.addedNodes || []) {
       if (node.nodeType !== 1) continue;
-      const selector = '[role="menu"][aria-labelledby]';
       if (node.matches(selector)) extendBranchMenu(node);
       else node.querySelectorAll(selector).forEach(extendBranchMenu);
     }
