@@ -3,8 +3,34 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn,
-  summarizeAnalytics, weeklyMonitor, weeklyReading, weeklyRise } from "../scripts/local-runtime-bridge.mjs";
+  summarizeAnalytics, weeklyMonitor, weeklyReading, weeklyRise, copyHandoffGoal, matchMagpieRoute } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
+
+const routeLine = {agent:"codex",status:200,provider:"codex",native_session:"main",response_id:"resp_a",
+  served:"gpt-6.2-sol",effort:"low"};
+const route = matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","gpt-6.3-astra","high");
+assert.equal(route.changed,true);
+assert.equal(route.lower,true);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"child","resp_a","gpt-6.3-astra","high"),null);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_b","gpt-6.3-astra","high"),null);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","codex/gpt-6.2-sol","low").changed,false);
+
+const originalGoal = {threadId:"source",objective:"完成本轮验收",status:"active",tokenBudget:100,tokensUsed:25};
+let targetGoal = null;
+const goalRpc = async (method,params) => {
+  if (method === "thread/goal/set") {
+    assert.equal(params.threadId,"target");
+    assert.equal(targetGoal,null);
+    targetGoal = params;
+  }
+  return {goal:params.threadId === "source" ? {...originalGoal,status:"paused"} : targetGoal};
+};
+assert.equal(await copyHandoffGoal(goalRpc,"source","target",originalGoal),true);
+assert.equal(targetGoal.objective,originalGoal.objective);
+assert.equal(targetGoal.status,"active");
+assert.equal(targetGoal.tokenBudget,75);
+targetGoal = {...targetGoal,objective:"保留已有目标"};
+assert.equal(await copyHandoffGoal(goalRpc,"source","target",originalGoal),false);
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
   type: type === "turn_context" ? type : "event_msg", timestamp: new Date(second * 1000).toISOString(),

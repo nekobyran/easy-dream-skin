@@ -1,5 +1,55 @@
 // Keep the controls with the native composer as it moves and expands.
-let composerActions;
+let composerActions, pendingComposerGoal;
+const composerGoalData = anchor => branchProps(anchor,p => p.goal && typeof p.goal === "object" && "routeConversationId" in p.goal)?.goal;
+const startSavedGoal = async (ticket,root,goal) => {
+  const current = () => !destroyed && pendingComposerGoal === ticket && root.isConnected &&
+    handoffCurrent() === ticket.id && !handoffStop(root) && !waiting.has(ticket.id) &&
+    !["working","input"].includes(islandRow(ticket.id)?.dataset.sidebarIndicator) &&
+    !document.querySelector('[aria-modal=true][data-state=open]');
+  // Give the native goal action a chance to start its own turn first.
+  await delay(850);
+  if (!current()) return;
+  const editor = root.querySelector('.ProseMirror[contenteditable="true"]');
+  const saved = () => composerGoalData(root.querySelector("[data-selected-reasoning-effort]"))?.goal;
+  if (saved()?.objective !== goal.objective || saved()?.status !== "active" || !emptyHandoffDraft(root,editor)) return;
+  const message = "请开始执行当前目标。";
+  if (!writeComposerPrompt(message,editor)) return branchStatus("目标已保存，未能启动对话");
+  const send = await waitFor(() => {
+    const button = handoffAction(root,/^(发送|发送消息|Send|Send message)$/i);
+    return handoffReady(button) && button;
+  },2200);
+  if (!current() || !send || saved()?.objective !== goal.objective || saved()?.status !== "active" ||
+      editor.innerText.trim() !== message || !editor.isConnected) {
+    if (!destroyed && editor.isConnected && editor.innerText.trim() === message &&
+        handoffCurrent() === ticket.id) writeComposerPrompt("",editor);
+    return branchStatus("目标已保存，请检查对话是否启动");
+  }
+  pendingComposerGoal = null;
+  send.click();
+};
+const syncSavedGoal = (anchor,editing) => {
+  const ticket = pendingComposerGoal;
+  if (!ticket || ticket.sending) return;
+  const data = composerGoalData(anchor);
+  const id = data?.routeConversationId;
+  if (ticket.id && ticket.id !== id) { pendingComposerGoal = null; return; }
+  if (!ticket.id && id && (!ticket.editing || ticket.existing.has(id))) { pendingComposerGoal = null; return; }
+  if (editing) { ticket.editing = true; return; }
+  const goal = data?.goal;
+  if (!goal || goal.status !== "active" || !id || goal.threadId !== id ||
+      (ticket.before === goal.objective && ticket.updated === goal.updatedAt)) {
+    if (ticket.editing && !ticket.closedAt) ticket.closedAt = Date.now();
+    if (Date.now() - (ticket.closedAt || ticket.opened) > 5000) pendingComposerGoal = null;
+    return;
+  }
+  const root = anchor.closest("[data-codex-composer-root]");
+  if (!root || ticket.busy || handoffStop(root)) { pendingComposerGoal = null; return; }
+  ticket.id = id;
+  ticket.sending = true;
+  void startSavedGoal(ticket,root,goal).finally(() => {
+    if (pendingComposerGoal === ticket) pendingComposerGoal = null;
+  });
+};
 const removeComposerActions = () => {
   if (!composerActions) return;
   composerActions.editor.removeAttribute("data-dream-mode-space");
@@ -45,9 +95,18 @@ const createComposerActions = (body,editor) => {
     const state = composerActionState(composerActions.anchor);
     if (!state || state.view.isInteractionBlocked) return;
     if (goal.contains(event.target)) {
+      pendingComposerGoal = null;
       if (state.chip) state.chip.click();
       else if (state.view.viewProps.isGoalMode) state.view.onClearGoal(event);
-      else state.modes.onOpenGoalEditor();
+      else {
+        const data = composerGoalData(composerActions.anchor);
+        if (data && !data.isSideChat) pendingComposerGoal = {
+          id:data.routeConversationId, before:data.goal?.objective, updated:data.goal?.updatedAt,
+          existing:data.routeConversationId ? null : new Set([...document.querySelectorAll("[data-app-action-sidebar-thread-id]")].map(sidebarThreadId)),
+          opened:Date.now(), busy:!!handoffStop(editor.closest("[data-codex-composer-root]") || body),
+        };
+        state.modes.onOpenGoalEditor();
+      }
     } else if (plan.contains(event.target)) {
       state.plan.setSelectedMode(state.plan.isPlanMode ? "default" : "plan");
     }
@@ -74,6 +133,7 @@ const syncComposerActions = toolbar => {
   const top = Math.max(2,editor.parentElement.getBoundingClientRect().top - body.getBoundingClientRect().top);
   if (host.style.top !== top + "px") host.style.top = top + "px";
   const editing = !!state.chip || state.view.viewProps.isGoalMode;
+  syncSavedGoal(anchor,editing);
   const update = (button,active,disabled,title) => {
     if (button.ariaPressed !== String(active)) button.ariaPressed = String(active);
     if (button.disabled !== disabled) button.disabled = disabled;

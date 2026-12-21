@@ -79,7 +79,21 @@ const sendNamedChat = async (title,prompt,send) => {
   }
   return result;
 };
-const sendLinkedTask = async (id,home,matches,archiveSource,title) => {
+const requestHandoffGoal = (source,target = null) => new Promise(resolve => {
+  const key = crypto.randomUUID();
+  const finish = result => {
+    clearTimeout(timer);
+    if (globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__ === receive) delete globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__;
+    resolve(result);
+  };
+  const receive = (reply,result) => {
+    if (reply === key) finish(result);
+  };
+  const timer = setTimeout(() => finish("failed"),10000);
+  globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__ = receive;
+  globalThis[runtime.control.goalBinding](JSON.stringify({key,source,target}));
+});
+const sendLinkedTask = async (id,home,matches,archiveSource,title,hasGoal) => {
   const editor = home.root.querySelector('.ProseMirror[contenteditable="true"]');
   if (!emptyHandoffDraft(home.root,editor)) return branchStatus("新聊天有草稿或附件，未发送，原对话已保留");
   const link = "codex://threads/" + id;
@@ -125,7 +139,11 @@ const sendLinkedTask = async (id,home,matches,archiveSource,title) => {
         handoffStop(page)) && next;
     },15000);
     if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
-    if (!await inheritChatTitle(confirmed,title)) {
+    const goalCopied = !hasGoal || (handoffCurrent() === confirmed &&
+      await requestHandoffGoal(id,confirmed) === "copied");
+    const titleCopied = await inheritChatTitle(confirmed,title);
+    if (!goalCopied) return branchStatus("交接消息已发送，未确认目标复制成功，原对话已保留");
+    if (!titleCopied) {
       return branchStatus("消息已发送，未确认新聊天沿用原名，原对话已保留");
     }
     if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
@@ -221,6 +239,14 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     if (handoffCurrent() !== id) source.querySelector("[data-interactive-row-button]")?.click();
     const original = await waitFor(() => handoffCurrent() === id && branchSelection("thread"),4000);
     if (destroyed || !original || handoffCurrent() !== id) return branchStatus("未能读取原对话的模型和推理档位");
+    const anchor = original.root.querySelector("[data-selected-reasoning-effort]");
+    const nativeGoal = branchProps(anchor,p => p.goal?.routeConversationId === id)?.goal?.goal;
+    const goalState = typeof globalThis[runtime.control?.goalBinding] === "function"
+      ? await requestHandoffGoal(id) : nativeGoal ? "failed" : "none";
+    if (destroyed || handoffCurrent() !== id || !original.root.isConnected) return;
+    if (goalState === "failed" || (nativeGoal && goalState !== "ready")) {
+      return branchStatus("无法确认原对话目标，未停止或归档原对话");
+    }
     if (restartTicket?.id === id) cancelRestart();
     cancelRetry(id);
     const running = () => ["working","input"].includes(islandRow(id)?.dataset.sidebarIndicator);
@@ -253,7 +279,7 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     };
     if (!matches()) home.picker.onSelectModel(option.model,original.effort);
     if (!await waitFor(matches,2200)) return branchStatus("链接已复制，模型或档位未生效，请检查原生选择器");
-    await sendLinkedTask(id,home,matches,archiveSource,title);
+    await sendLinkedTask(id,home,matches,archiveSource,title,goalState === "ready");
   } catch (error) {
     console.warn("[dream-skin] new chat action failed",error);
     branchStatus(archiveSource ? "交接未完成，请检查新对话发送状态和原对话归档状态" : "原对话已保留，请检查新聊天发送状态");
@@ -267,7 +293,7 @@ const linkedChatItem = (first,owner,context,archiveSource) => {
   item.setAttribute("role","menuitem");
   item.setAttribute("data-linked-chat",archiveSource ? "archive" : "keep");
   item.tabIndex = 0;
-  item.title = "停止原对话，沿用原模型和档位发送深度链接与“继续任务”，" +
+  item.title = "停止原对话，保留原名、目标、模型和档位，发送深度链接与“继续任务”，" +
     (archiveSource ? "确认后归档原对话" : "保留原对话，不归档");
   item.style.cssText = "cursor:pointer;justify-content:flex-start;gap:6px";
   item.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 12.5v-9h10v6H6zM8 5v3M6.5 6.5h3"/></svg>';

@@ -1126,11 +1126,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const amount = quotas[0] || tokens;
     const requested = current?.model;
     const selected = selectedModelId();
-    const response = current?.responseModel;
+    const route = current?.route;
+    const response = route?.served || current?.responseModel;
+    const warning = [route?.changed && "模型变更",route?.lower && "档位降低"].filter(Boolean).join(" · ");
     const model = response && !current.ended
-      ? (current.inferred ? "≈" : "") + modelShort(response)
+      ? (!route && current.inferred ? "≈" : "") + modelShort(response)
       : modelShort(selected || response || requested);
-    const effort = selectedEffort() || current?.effort;
+    const effort = (!current?.ended && route?.effort) || selectedEffort() || current?.effort;
     const effortText = effort ? effortName(effort) : "";
     const threads = usageSnapshot?.analytics?.threads;
     const activeId = current?.id || threadId();
@@ -1151,7 +1153,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const compact = [model, effortText, "子代理 " + agents, size, speed + " TPS", shortQuota, cost];
     const label = meterWidth >= (model ? 610 : 430) ? full
       : compact.slice(0, meterWidth >= 420 ? 7 : meterWidth >= 300 ? 5 : 4).filter(Boolean).join(" · ");
-    if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    const display = warning ? "⚠ " + warning + " · " + label : label;
+    if (turnMeter.textContent !== display) turnMeter.textContent = display;
     const toolbarRect = turnToolbar?.getBoundingClientRect?.();
     const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
     const rightBottom = Number.isFinite(right.bottom) ? right.bottom : right.top + (right.height || 0);
@@ -1164,10 +1167,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
-        response ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + response : "尚无响应模型记录",
+        route ? "Magpie 上游记录 " + (route.provider || "未知供应商") + " · " + route.served +
+          " · " + (route.effort || "未记录档位") : "未匹配到 Magpie 上游记录",
+        warning,
+        current.responseModel ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + current.responseModel : "尚无响应模型记录",
         current.fingerprint ? "后端指纹 " + current.fingerprint : "未提供后端指纹",
         selected && selected !== response ? "输入框选择 " + selected : "",
-        current.effort ? "本轮实际档位 " + effortName(current.effort) : "",
+        current.effort ? "本轮请求档位 " + effortName(current.effort) : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
         "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
@@ -1637,7 +1643,21 @@ const sendNamedChat = async (title,prompt,send) => {
   }
   return result;
 };
-const sendLinkedTask = async (id,home,matches,archiveSource,title) => {
+const requestHandoffGoal = (source,target = null) => new Promise(resolve => {
+  const key = crypto.randomUUID();
+  const finish = result => {
+    clearTimeout(timer);
+    if (globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__ === receive) delete globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__;
+    resolve(result);
+  };
+  const receive = (reply,result) => {
+    if (reply === key) finish(result);
+  };
+  const timer = setTimeout(() => finish("failed"),10000);
+  globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__ = receive;
+  globalThis[runtime.control.goalBinding](JSON.stringify({key,source,target}));
+});
+const sendLinkedTask = async (id,home,matches,archiveSource,title,hasGoal) => {
   const editor = home.root.querySelector('.ProseMirror[contenteditable="true"]');
   if (!emptyHandoffDraft(home.root,editor)) return branchStatus("新聊天有草稿或附件，未发送，原对话已保留");
   const link = "codex://threads/" + id;
@@ -1683,7 +1703,11 @@ const sendLinkedTask = async (id,home,matches,archiveSource,title) => {
         handoffStop(page)) && next;
     },15000);
     if (!confirmed) return branchStatus("未确认新对话收到消息，原对话已保留，请勿重复发送");
-    if (!await inheritChatTitle(confirmed,title)) {
+    const goalCopied = !hasGoal || (handoffCurrent() === confirmed &&
+      await requestHandoffGoal(id,confirmed) === "copied");
+    const titleCopied = await inheritChatTitle(confirmed,title);
+    if (!goalCopied) return branchStatus("交接消息已发送，未确认目标复制成功，原对话已保留");
+    if (!titleCopied) {
       return branchStatus("消息已发送，未确认新聊天沿用原名，原对话已保留");
     }
     if (!archiveSource) return branchStatus("新聊天已接收任务，原对话已保留");
@@ -1779,6 +1803,14 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     if (handoffCurrent() !== id) source.querySelector("[data-interactive-row-button]")?.click();
     const original = await waitFor(() => handoffCurrent() === id && branchSelection("thread"),4000);
     if (destroyed || !original || handoffCurrent() !== id) return branchStatus("未能读取原对话的模型和推理档位");
+    const anchor = original.root.querySelector("[data-selected-reasoning-effort]");
+    const nativeGoal = branchProps(anchor,p => p.goal?.routeConversationId === id)?.goal?.goal;
+    const goalState = typeof globalThis[runtime.control?.goalBinding] === "function"
+      ? await requestHandoffGoal(id) : nativeGoal ? "failed" : "none";
+    if (destroyed || handoffCurrent() !== id || !original.root.isConnected) return;
+    if (goalState === "failed" || (nativeGoal && goalState !== "ready")) {
+      return branchStatus("无法确认原对话目标，未停止或归档原对话");
+    }
     if (restartTicket?.id === id) cancelRestart();
     cancelRetry(id);
     const running = () => ["working","input"].includes(islandRow(id)?.dataset.sidebarIndicator);
@@ -1811,7 +1843,7 @@ const startLinkedChat = async (id, menuProps, archiveSource, automatic = false) 
     };
     if (!matches()) home.picker.onSelectModel(option.model,original.effort);
     if (!await waitFor(matches,2200)) return branchStatus("链接已复制，模型或档位未生效，请检查原生选择器");
-    await sendLinkedTask(id,home,matches,archiveSource,title);
+    await sendLinkedTask(id,home,matches,archiveSource,title,goalState === "ready");
   } catch (error) {
     console.warn("[dream-skin] new chat action failed",error);
     branchStatus(archiveSource ? "交接未完成，请检查新对话发送状态和原对话归档状态" : "原对话已保留，请检查新聊天发送状态");
@@ -1825,7 +1857,7 @@ const linkedChatItem = (first,owner,context,archiveSource) => {
   item.setAttribute("role","menuitem");
   item.setAttribute("data-linked-chat",archiveSource ? "archive" : "keep");
   item.tabIndex = 0;
-  item.title = "停止原对话，沿用原模型和档位发送深度链接与“继续任务”，" +
+  item.title = "停止原对话，保留原名、目标、模型和档位，发送深度链接与“继续任务”，" +
     (archiveSource ? "确认后归档原对话" : "保留原对话，不归档");
   item.style.cssText = "cursor:pointer;justify-content:flex-start;gap:6px";
   item.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 12.5v-9h10v6H6zM8 5v3M6.5 6.5h3"/></svg>';
@@ -1888,7 +1920,57 @@ const removeNewChat = () => {
 };
 
   // Keep the controls with the native composer as it moves and expands.
-let composerActions;
+let composerActions, pendingComposerGoal;
+const composerGoalData = anchor => branchProps(anchor,p => p.goal && typeof p.goal === "object" && "routeConversationId" in p.goal)?.goal;
+const startSavedGoal = async (ticket,root,goal) => {
+  const current = () => !destroyed && pendingComposerGoal === ticket && root.isConnected &&
+    handoffCurrent() === ticket.id && !handoffStop(root) && !waiting.has(ticket.id) &&
+    !["working","input"].includes(islandRow(ticket.id)?.dataset.sidebarIndicator) &&
+    !document.querySelector('[aria-modal=true][data-state=open]');
+  // Give the native goal action a chance to start its own turn first.
+  await delay(850);
+  if (!current()) return;
+  const editor = root.querySelector('.ProseMirror[contenteditable="true"]');
+  const saved = () => composerGoalData(root.querySelector("[data-selected-reasoning-effort]"))?.goal;
+  if (saved()?.objective !== goal.objective || saved()?.status !== "active" || !emptyHandoffDraft(root,editor)) return;
+  const message = "请开始执行当前目标。";
+  if (!writeComposerPrompt(message,editor)) return branchStatus("目标已保存，未能启动对话");
+  const send = await waitFor(() => {
+    const button = handoffAction(root,/^(发送|发送消息|Send|Send message)$/i);
+    return handoffReady(button) && button;
+  },2200);
+  if (!current() || !send || saved()?.objective !== goal.objective || saved()?.status !== "active" ||
+      editor.innerText.trim() !== message || !editor.isConnected) {
+    if (!destroyed && editor.isConnected && editor.innerText.trim() === message &&
+        handoffCurrent() === ticket.id) writeComposerPrompt("",editor);
+    return branchStatus("目标已保存，请检查对话是否启动");
+  }
+  pendingComposerGoal = null;
+  send.click();
+};
+const syncSavedGoal = (anchor,editing) => {
+  const ticket = pendingComposerGoal;
+  if (!ticket || ticket.sending) return;
+  const data = composerGoalData(anchor);
+  const id = data?.routeConversationId;
+  if (ticket.id && ticket.id !== id) { pendingComposerGoal = null; return; }
+  if (!ticket.id && id && (!ticket.editing || ticket.existing.has(id))) { pendingComposerGoal = null; return; }
+  if (editing) { ticket.editing = true; return; }
+  const goal = data?.goal;
+  if (!goal || goal.status !== "active" || !id || goal.threadId !== id ||
+      (ticket.before === goal.objective && ticket.updated === goal.updatedAt)) {
+    if (ticket.editing && !ticket.closedAt) ticket.closedAt = Date.now();
+    if (Date.now() - (ticket.closedAt || ticket.opened) > 5000) pendingComposerGoal = null;
+    return;
+  }
+  const root = anchor.closest("[data-codex-composer-root]");
+  if (!root || ticket.busy || handoffStop(root)) { pendingComposerGoal = null; return; }
+  ticket.id = id;
+  ticket.sending = true;
+  void startSavedGoal(ticket,root,goal).finally(() => {
+    if (pendingComposerGoal === ticket) pendingComposerGoal = null;
+  });
+};
 const removeComposerActions = () => {
   if (!composerActions) return;
   composerActions.editor.removeAttribute("data-dream-mode-space");
@@ -1934,9 +2016,18 @@ const createComposerActions = (body,editor) => {
     const state = composerActionState(composerActions.anchor);
     if (!state || state.view.isInteractionBlocked) return;
     if (goal.contains(event.target)) {
+      pendingComposerGoal = null;
       if (state.chip) state.chip.click();
       else if (state.view.viewProps.isGoalMode) state.view.onClearGoal(event);
-      else state.modes.onOpenGoalEditor();
+      else {
+        const data = composerGoalData(composerActions.anchor);
+        if (data && !data.isSideChat) pendingComposerGoal = {
+          id:data.routeConversationId, before:data.goal?.objective, updated:data.goal?.updatedAt,
+          existing:data.routeConversationId ? null : new Set([...document.querySelectorAll("[data-app-action-sidebar-thread-id]")].map(sidebarThreadId)),
+          opened:Date.now(), busy:!!handoffStop(editor.closest("[data-codex-composer-root]") || body),
+        };
+        state.modes.onOpenGoalEditor();
+      }
     } else if (plan.contains(event.target)) {
       state.plan.setSelectedMode(state.plan.isPlanMode ? "default" : "plan");
     }
@@ -1963,6 +2054,7 @@ const syncComposerActions = toolbar => {
   const top = Math.max(2,editor.parentElement.getBoundingClientRect().top - body.getBoundingClientRect().top);
   if (host.style.top !== top + "px") host.style.top = top + "px";
   const editing = !!state.chip || state.view.viewProps.isGoalMode;
+  syncSavedGoal(anchor,editing);
   const update = (button,active,disabled,title) => {
     if (button.ariaPressed !== String(active)) button.ariaPressed = String(active);
     if (button.disabled !== disabled) button.disabled = disabled;
@@ -3013,6 +3105,8 @@ globalThis.__CODEX_DREAM_SKIN_UPDATE_QUOTA_ISOLATION__ = quotaIsolationUpdate;
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
+    if (method === "turn/started" && pendingComposerGoal &&
+        (id === pendingComposerGoal.id || (!pendingComposerGoal.id && id === handoffCurrent()))) pendingComposerGoal = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||

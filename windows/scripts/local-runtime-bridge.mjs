@@ -520,6 +520,51 @@ function responseIdentity(data, threadId, turnId, fingerprints) {
     fingerprint, inferred:!model && !!fingerprints.get(fingerprint) };
 }
 
+export function matchMagpieRoute(text, threadId, responseId, requested, effort) {
+  const name = value => typeof value === "string" && /^[\w./:@-]{1,200}$/.test(value) ? value : null;
+  const levels = ["none","minimal","low","medium","high","xhigh","max","ultra"];
+  let result;
+  for (const line of text.split("\n")) {
+    if (!line.includes(responseId)) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row?.agent !== "codex" || row.status !== 200 || row.response_id !== responseId ||
+        (row.native_session || row.session) !== threadId || !name(row.served)) continue;
+    const provider = name(row.provider);
+    const canonical = value => provider && value?.startsWith(provider + "/") ? value.slice(provider.length + 1) : value;
+    const expected = name(requested) || name(row.req);
+    const route = { provider, served:row.served, effort:name(row.effort),
+      changed:!!expected && canonical(expected) !== canonical(row.served),
+      lower:levels.includes(row.effort) && levels.indexOf(row.effort) < levels.indexOf(effort) };
+    if (result && (route.served !== result.served || route.effort !== result.effort ||
+        route.provider !== result.provider)) return null;
+    result = route;
+  }
+  return result || null;
+}
+
+function magpieRouteReader(file) {
+  let last;
+  return async (threadId, state) => {
+    const id = state?.turn?.responseId;
+    if (!id || id.length > 256) return null;
+    const key = [threadId,id,state.requestedModel,state.requestedEffort].join("\n");
+    if (last?.key === key && (last.route || Date.now() - last.at < 1500)) return last.route;
+    let route = null;
+    try {
+      const stat = await fs.lstat(file);
+      if (stat.isFile()) {
+        const text = await readTail({path:file,size:stat.size},256 * 1024);
+        route = matchMagpieRoute(text,threadId,id,state.requestedModel,state.requestedEffort);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("[dream-skin] Magpie usage unavailable");
+    }
+    last = { key, route, at:Date.now() };
+    return route;
+  };
+}
+
 function applyTurnRecords(state, text) {
   for (const line of text.split("\n")) {
     if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count|token_usage_record)"/.test(line)) continue;
@@ -530,7 +575,7 @@ function applyTurnRecords(state, text) {
     if (!data || !Number.isFinite(time)) continue;
     if (record.type === "token_usage_record") {
       const identity = responseIdentity(data,state.threadId,state.turn?.id,state.fingerprints);
-      if (identity) Object.assign(state.turn,identity);
+      if (identity) Object.assign(state.turn,identity,{responseId:data.response_id});
       continue;
     }
     if (record.type === "turn_context") {
@@ -1594,10 +1639,57 @@ export async function withQuotaClient(executable, root, run) {
       catch { console.warn("[dream-skin] quota refresh after completion unavailable"); }
       return { ...after, replied, model };
     };
-    return await run(read, probe);
+    return await run(read, probe, ask);
   } finally {
     child.stdin.end();
   }
+}
+
+export async function copyHandoffGoal(ask, sourceId, targetId, original) {
+  const get = async threadId => (await ask("thread/goal/get", { threadId })).goal;
+  const source = await get(sourceId);
+  if (!source || source.threadId !== sourceId || source.objective !== original.objective ||
+      source.tokenBudget !== original.tokenBudget || (source.status !== original.status &&
+      !(original.status === "active" && source.status === "paused"))) return false;
+  const tokenBudget = source.tokenBudget == null ? null : source.tokenBudget - source.tokensUsed;
+  if (tokenBudget !== null && (!Number.isSafeInteger(tokenBudget) || tokenBudget <= 0)) return false;
+  const matches = goal => goal?.threadId === targetId && goal.objective === original.objective &&
+    goal.status === original.status && (goal.tokenBudget ?? null) === tokenBudget;
+  // The desktop can acknowledge the first message before the new thread
+  // becomes readable by another app-server process. Retry reads only.
+  let existing;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try { existing = await get(targetId); break; }
+    catch (error) {
+      if (error.rpcCode !== -32600 || attempt === 5) throw error;
+      await new Promise(resolve => setTimeout(resolve,250));
+    }
+  }
+  if (existing !== null) return matches(existing);
+  await ask("thread/goal/set", { threadId:targetId, objective:original.objective,
+    status:original.status, tokenBudget, origin:"automatic" });
+  return matches(await get(targetId));
+}
+
+function goalHandoffClient(executable, root) {
+  let pending;
+  return async (sourceId, targetId) => {
+    if (!executable || !recoveryId.test(sourceId) ||
+        (targetId && (!recoveryId.test(targetId) || sourceId === targetId))) return "failed";
+    const saved = pending;
+    pending = null;
+    return withQuotaClient(executable,root,async (_read,_probe,ask) => {
+      if (!targetId) {
+        const { goal } = await ask("thread/goal/get",{threadId:sourceId});
+        if (goal === null) return "none";
+        if (goal?.threadId !== sourceId || !goal.objective?.trim()) return "failed";
+        pending = goal;
+        return "ready";
+      }
+      if (saved?.threadId !== sourceId) return "failed";
+      return await copyHandoffGoal(ask,sourceId,targetId,saved) ? "copied" : "failed";
+    });
+  };
 }
 
 export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
@@ -1720,6 +1812,7 @@ export async function createLocalRuntimeBridge(options = {}) {
   const selectedReads = new Map();
   const codexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   const history = createUsageHistory(codexHome);
+  const readRoute = magpieRouteReader(path.join(os.homedir(),".config","magpie","usage.jsonl"));
   let nextQuotaCheck = 0, openCode = null;
   const weekly = options.quotaClient && process.platform === "win32"
     ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
@@ -1754,6 +1847,7 @@ export async function createLocalRuntimeBridge(options = {}) {
   const token = randomBytes(24).toString("base64url");
   sessionsInitialized = true;
   const pauseBinding = `__CODEX_DREAM_SKIN_PAUSE_${randomBytes(16).toString("hex")}`;
+  const goalBinding = options.quotaClient ? `__CODEX_DREAM_SKIN_GOAL_${randomBytes(16).toString("hex")}` : null;
   const byId = new Map(catalog.map((item) => [item.id, item]));
   const server = http.createServer(async (request, response) => {
     try {
@@ -1789,6 +1883,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       ),
       control: {
         pauseBinding,
+        goalBinding,
       },
       wallpaperEngine: {
         detected: publicCatalog.length,
@@ -1797,6 +1892,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       usage,
     },
     refreshUsage,
+    goalHandoff:goalHandoffClient(options.quotaClient,codexHome),
     hasSession: id => sessions.has(id),
     async recoveryTurn(id) {
       return recoveryTurn(sessions.get(id), id);
@@ -1815,7 +1911,8 @@ export async function createLocalRuntimeBridge(options = {}) {
         }
         try {
           const turn = await readSelectedTurn(entry, selectedTurns, key);
-          return turn && { ...turn, messageCount:history.session(key)?.messageCount ?? null };
+          const route = await readRoute(key,selectedTurns.get(entry.path)?.state);
+          return turn && { ...turn, route, messageCount:history.session(key)?.messageCount ?? null };
         }
         catch (error) {
           if (error?.code !== "ENOENT") throw error;

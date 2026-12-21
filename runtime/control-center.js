@@ -1126,11 +1126,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const amount = quotas[0] || tokens;
     const requested = current?.model;
     const selected = selectedModelId();
-    const response = current?.responseModel;
+    const route = current?.route;
+    const response = route?.served || current?.responseModel;
+    const warning = [route?.changed && "模型变更",route?.lower && "档位降低"].filter(Boolean).join(" · ");
     const model = response && !current.ended
-      ? (current.inferred ? "≈" : "") + modelShort(response)
+      ? (!route && current.inferred ? "≈" : "") + modelShort(response)
       : modelShort(selected || response || requested);
-    const effort = selectedEffort() || current?.effort;
+    const effort = (!current?.ended && route?.effort) || selectedEffort() || current?.effort;
     const effortText = effort ? effortName(effort) : "";
     const threads = usageSnapshot?.analytics?.threads;
     const activeId = current?.id || threadId();
@@ -1151,7 +1153,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const compact = [model, effortText, "子代理 " + agents, size, speed + " TPS", shortQuota, cost];
     const label = meterWidth >= (model ? 610 : 430) ? full
       : compact.slice(0, meterWidth >= 420 ? 7 : meterWidth >= 300 ? 5 : 4).filter(Boolean).join(" · ");
-    if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    const display = warning ? "⚠ " + warning + " · " + label : label;
+    if (turnMeter.textContent !== display) turnMeter.textContent = display;
     const toolbarRect = turnToolbar?.getBoundingClientRect?.();
     const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
     const rightBottom = Number.isFinite(right.bottom) ? right.bottom : right.top + (right.height || 0);
@@ -1164,10 +1167,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.title = current
       ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
-        response ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + response : "尚无响应模型记录",
+        route ? "Magpie 上游记录 " + (route.provider || "未知供应商") + " · " + route.served +
+          " · " + (route.effort || "未记录档位") : "未匹配到 Magpie 上游记录",
+        warning,
+        current.responseModel ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + current.responseModel : "尚无响应模型记录",
         current.fingerprint ? "后端指纹 " + current.fingerprint : "未提供后端指纹",
         selected && selected !== response ? "输入框选择 " + selected : "",
-        current.effort ? "本轮实际档位 " + effortName(current.effort) : "",
+        current.effort ? "本轮请求档位 " + effortName(current.effort) : "",
         "TPS 为本轮平均输出速度，包含工具等待时间",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
         "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
@@ -1563,6 +1569,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
+    if (method === "turn/started" && pendingComposerGoal &&
+        (id === pendingComposerGoal.id || (!pendingComposerGoal.id && id === handoffCurrent()))) pendingComposerGoal = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||
