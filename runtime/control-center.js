@@ -1585,7 +1585,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       else if (flags.includes("waitingOnUserInput")) kind = "input";
       else if (waiting.has(id) && (params.status?.type !== "active" || !Array.isArray(params.status.activeFlags))) return;
     } else if (method === "turn/completed") {
-      if (params.turn?.status === "completed") kind = "done";
+      if (params.turn?.status === "completed") kind = sseTimeout(params.turn.error) ? "failed" : "done";
       if (params.turn?.status === "failed") kind = "failed";
     } else if (method === "error") {
       if (params.willRetry !== false) return;
