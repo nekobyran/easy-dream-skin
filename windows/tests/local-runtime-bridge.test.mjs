@@ -11,6 +11,7 @@ const routeLine = {agent:"codex",status:200,provider:"codex",native_session:"mai
 const route = matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","gpt-6.3-astra","high");
 assert.equal(route.changed,true);
 assert.equal(route.lower,true);
+assert.equal(matchMagpieRoute(JSON.stringify({...routeLine,out:240,ms:4000}),"main","resp_a").requestTps,60);
 assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"child","resp_a","gpt-6.3-astra","high"),null);
 assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_b","gpt-6.3-astra","high"),null);
 assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","codex/gpt-6.2-sol","low").changed,false);
@@ -417,6 +418,13 @@ try {
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
   await fs.appendFile(ordinaryFile, "日志追加\n");
   assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
+  const segment = path.join(sessionRoot,"rollout-" + id + "_" + turn + ".jsonl");
+  await fs.writeFile(segment,meta + "\n" + log + "\n");
+  await fs.utimes(segment,new Date(),new Date(Date.now()+1000));
+  await bridge.refreshUsage();
+  const resumed = await bridge.turnUsage(id);
+  assert.equal(resumed.tps,20);
+  assert.equal(resumed.sessionBytes,(await fs.stat(segment)).size);
   assert.match(
     bridge.config.dreamSkinIconUrl,
     /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/assets\/nahida-dream-skin\.png$/,

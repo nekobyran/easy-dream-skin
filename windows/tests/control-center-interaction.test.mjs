@@ -229,7 +229,10 @@ live.updateUsage({ analytics: { threads: [{ id: thread, agentCount: 3 }] },
   turn: { id: thread, sessionBytes: 60000000, tps: 25, tokens: 4000, usd: 0.125, quota: [{ label: "5h", percent: 2 }] } });
 const meter = meterHost.children.find(child => child.className === "turn-meter");
 assert.equal(meter.style.left, "320px");
-assert.equal(meter.textContent, "子代理 3 · 60.0 MB · 25.0 TPS");
+assert.equal(meter.textContent, "均 25.0 TPS · 子代理 3 · 60.0 MB");
+live.updateTurn(thread,{ tps:25, tokens:4000, route:{requestTps:48.75,served:"gpt-a"}, quota:[{label:"5h",percent:2}], usd:0.125 });
+assert.match(meter.textContent,/^48\.8 TPS/);
+assert.match(meter.title,/本轮平均 25\.0 TPS/);
 assert.match(meter.title, /本轮 5h ≈2%  ·  API ≈\$0.13/);
 window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
 live.reconcile();

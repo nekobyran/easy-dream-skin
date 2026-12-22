@@ -1118,10 +1118,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const width = right.left - left.right - 8;
     const turn = usageSnapshot?.turn;
     const current = turn && turn.id === threadId() ? turn : null;
-    const speed = Number.isFinite(current?.tps) ? current.tps.toFixed(1) : "—";
+    const requestTps = current?.route?.requestTps;
+    const speed = Number.isFinite(requestTps) ? requestTps.toFixed(1) + " TPS"
+      : Number.isFinite(current?.tps) ? "均 " + current.tps.toFixed(1) + " TPS" : "TPS 待采样";
     const cost = Number.isFinite(current?.usd)
       ? "$" + current.usd.toFixed(current.usd < 0.01 ? 4 : 2) : "—";
-    const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
+    const tokens = Number.isFinite(current?.tokens) ? formatTokens(current.tokens) + " tok" : "—";
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
     const requested = current?.model;
@@ -1139,7 +1141,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const agents = activeId && threads ? threads.find(row => row.id === activeId)?.agentCount ?? 0 : "—";
     const bytes = current?.sessionBytes;
     const size = Number.isSafeInteger(bytes) ? (bytes / 1000000).toFixed(1) + " MB" : "—";
-    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "子代理运行中 " + agents,
+    const full = [speed, model, effortText ? "档位 " + effortText : "", "子代理运行中 " + agents,
       "对话 " + size, "本轮 " + amount, "API ≈" + cost]
       .filter(Boolean).join("  ·  ");
     turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
@@ -1150,7 +1152,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     positionEffortCapsule(left, right, width);
     const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
     const meterWidth = Math.max(width, (turnToolbar?.getBoundingClientRect?.().width || 0) - 160);
-    const compact = [model, effortText, "子代理 " + agents, size, speed + " TPS", shortQuota, cost];
+    const compact = [speed, model, effortText, "子代理 " + agents, size, shortQuota, cost];
     const label = meterWidth >= (model ? 610 : 430) ? full
       : compact.slice(0, meterWidth >= 420 ? 7 : meterWidth >= 300 ? 5 : 4).filter(Boolean).join(" · ");
     const display = warning ? "⚠ " + warning + " · " + label : label;
@@ -1165,7 +1167,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.style.top = (viewport > 20 ? Math.min(rowBottom + 6, viewport - 12) : rowBottom + 6) + "px";
     turnMeter.style.maxWidth = meterWidth + "px";
     turnMeter.title = current
-      ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+      ? [full, Number.isFinite(current.tokens) ? "本轮共 " + current.tokens.toLocaleString() + " tokens" : "",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
         route ? "Magpie 上游记录 " + (route.provider || "未知供应商") + " · " + route.served +
           " · " + (route.effort || "未记录档位") : "未匹配到 Magpie 上游记录",
@@ -1174,7 +1176,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         current.fingerprint ? "后端指纹 " + current.fingerprint : "未提供后端指纹",
         selected && selected !== response ? "输入框选择 " + selected : "",
         current.effort ? "本轮请求档位 " + effortName(current.effort) : "",
-        "TPS 为本轮平均输出速度，包含工具等待时间",
+        Number.isFinite(requestTps) ? "TPS 按最近一次模型请求的输出量和耗时计算，含首字等待，不计请求之间的空闲" : "",
+        Number.isFinite(current.tps) ? "本轮平均 " + current.tps.toFixed(1) + " TPS，包含工具等待，结束后停止计时" : "",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
         "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
       : full + "\n等待当前会话的本轮用量快照";

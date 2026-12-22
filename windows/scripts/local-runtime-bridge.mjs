@@ -368,6 +368,9 @@ export async function discoverWallpaperEngineCatalog() {
   return catalog;
 }
 
+// A resumed conversation may have several rollout-<date>-<thread>_<segment> files.
+const rolloutThread = file => /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?:_[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?\.jsonl$/i.exec(file)?.[1].toLowerCase();
+
 const usageFiles = async (codexHome) => {
   const files = [];
   const collect = async (root, depth) => {
@@ -534,6 +537,8 @@ export function matchMagpieRoute(text, threadId, responseId, requested, effort) 
     const canonical = value => provider && value?.startsWith(provider + "/") ? value.slice(provider.length + 1) : value;
     const expected = name(requested) || name(row.req);
     const route = { provider, served:row.served, effort:name(row.effort),
+      requestTps:Number.isSafeInteger(row.out) && row.out > 0 && Number.isFinite(row.ms) && row.ms > 0
+        ? row.out * 1000 / row.ms : null,
       changed:!!expected && canonical(expected) !== canonical(row.served),
       lower:levels.includes(row.effort) && levels.indexOf(row.effort) < levels.indexOf(effort) };
     if (result && (route.served !== result.served || route.effort !== result.effort ||
@@ -546,7 +551,7 @@ export function matchMagpieRoute(text, threadId, responseId, requested, effort) 
 function magpieRouteReader(file) {
   let last;
   return async (threadId, state) => {
-    const id = state?.turn?.responseId;
+    const id = state?.turn?.responseId || (!state?.turn && state?.tailResponseId);
     if (!id || id.length > 256) return null;
     const key = [threadId,id,state.requestedModel,state.requestedEffort].join("\n");
     if (last?.key === key && (last.route || Date.now() - last.at < 1500)) return last.route;
@@ -574,6 +579,9 @@ function applyTurnRecords(state, text) {
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
     if (record.type === "token_usage_record") {
+      if (!state.turn && data.thread_id === state.threadId && typeof data.response_id === "string") {
+        state.tailResponseId = data.response_id;
+      }
       const identity = responseIdentity(data,state.threadId,state.turn?.id,state.fingerprints);
       if (identity) Object.assign(state.turn,identity,{responseId:data.response_id});
       continue;
@@ -620,7 +628,7 @@ function applyTurnRecords(state, text) {
 function turnResult(state, live = false) {
   const turn = state.turn;
   if (!turn || (!turn.sample && !live)) return null;
-  const seconds = ((turn.end ?? (live ? Date.now() : turn.sample)) - turn.start) / 1000;
+  const seconds = ((turn.end ?? turn.sample) - turn.start) / 1000;
   const quota = [];
   for (const key of ["primary", "secondary"]) {
     const first = normalizeWindow(turn.baseline?.[key], key);
@@ -952,6 +960,7 @@ function weeklyTrend(files) {
 // read position for each file, so a growing rollout is never counted twice.
 function createUsageHistory(codexHome) {
   const files = new Map();
+  let latestFiles = new Map();
   const totals = new Map();
   let buckets = 0, revision = 0, snapshotRevision = -1, days = [], weeks = [];
   let loading = false, partial = false, scanPartial = false, scanDirectoryError = false;
@@ -1189,10 +1198,16 @@ function createUsageHistory(codexHome) {
         files.delete(key);
       }
     }
+    const latest = new Map();
+    for (const item of files.values()) {
+      const id = rolloutThread(item.path);
+      if (id && (!latest.has(id) || latest.get(id).mtimeMs < item.mtimeMs)) latest.set(id,item);
+    }
+    latestFiles = latest;
     partial = scanPartial || [...files.values()].some(item => item.partial);
   };
   return {
-    session(id) { return files.get(id); },
+    session(id) { return latestFiles.get(id) || files.get(id); },
     snapshot() {
       if (!stopped && !loading && Date.now() >= nextScan) {
         loading = true;
@@ -1234,10 +1249,12 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   const entries = await usageFiles(codexHome);
   const analyticsFiles = [];
   for (const entry of entries) {
-    const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(entry.path)?.[1];
-    if (sessions && id) sessions.set(id.toLowerCase(), entry);
+    const id = rolloutThread(entry.path);
+    // usageFiles is newest first. Earlier segments still contribute history.
+    if (sessions && id && !sessions.has(id)) sessions.set(id, entry);
     const records = await readUsageRecords(entry);
-    analyticsFiles.push({ id: id?.toLowerCase() ?? null, mtimeMs: entry.mtimeMs, visibleActive: activeIds.has(id?.toLowerCase()), ...await analyticsRecords(entry, activeIds.has(id?.toLowerCase())) });
+    const visibleActive = activeIds.has(id) && (!sessions || sessions.get(id) === entry);
+    analyticsFiles.push({ id:id ?? null, mtimeMs:entry.mtimeMs, visibleActive, ...await analyticsRecords(entry,visibleActive) });
     if (!records.length) continue;
     const sorted = [...records].sort((a, b) => a.timestampMs - b.timestampMs);
     for (const item of sorted) {
@@ -1990,14 +2007,15 @@ export async function createLocalRuntimeBridge(options = {}) {
         let entry = sessions.get(key) || history.session(key);
         if (!entry) {
           const home = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-          entry = (await usageFiles(home)).find(file => file.path.toLowerCase().endsWith(`${key}.jsonl`));
+          entry = (await usageFiles(home)).find(file => rolloutThread(file.path) === key);
           if (!entry) return null;
           sessions.set(key, entry);
         }
         try {
           const turn = await readSelectedTurn(entry, selectedTurns, key);
           const route = await readRoute(key,selectedTurns.get(entry.path)?.state);
-          return turn && { ...turn, route, messageCount:history.session(key)?.messageCount ?? null };
+          const segment = history.session(key);
+          return turn && { ...turn, route, messageCount:segment?.path === entry.path ? segment.messageCount : null };
         }
         catch (error) {
           if (error?.code !== "ENOENT") throw error;
