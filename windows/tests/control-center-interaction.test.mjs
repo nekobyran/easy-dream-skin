@@ -178,7 +178,7 @@ assert.equal(react.getAttribute("data-dream-browser-host"), null);
 assert.equal(suggestion.getAttribute("data-dream-native-suggestions"), "hidden");
 assert.equal(suggestion.style.getPropertyValue("display"), "grid");
 const grid = document.getElementById("codex-dream-capability-grid");
-assert.equal(grid.children.length, 4);
+assert.equal(grid.children.length, 8);
 grid.children[0].events.get("click")();
 assert.match(editor.textContent, /UI/);
 guest.style.visibility = "hidden";
@@ -225,11 +225,16 @@ document.createElement = tag => {
 };
 const live = context.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__({ runtime, root });
 await new Promise(resolve => setImmediate(resolve));
-live.updateUsage({ turn: { id: thread, tps: 25, tokens: 4000, usd: 0.125, quota: [{ label: "5h", percent: 2 }] } });
+live.updateUsage({ analytics: { threads: [{ id: thread, agentCount: 3 }] },
+  turn: { id: thread, sessionBytes: 60000000, tps: 25, tokens: 4000, usd: 0.125, quota: [{ label: "5h", percent: 2 }] } });
 const meter = meterHost.children.find(child => child.className === "turn-meter");
 assert.equal(meter.style.left, "320px");
-assert.equal(meter.textContent, "25.0 TPS  ·  本轮 5h ≈2%  ·  API ≈$0.13");
+assert.equal(meter.textContent, "均 25.0 TPS · 子代理 3 · 60.0 MB");
+live.updateTurn(thread,{ tps:25, tokens:4000, route:{requestTps:48.75,served:"gpt-a"}, quota:[{label:"5h",percent:2}], usd:0.125 });
+assert.match(meter.textContent,/^48\.8 TPS/);
+assert.match(meter.title,/本轮平均 25\.0 TPS/);
+assert.match(meter.title, /本轮 5h ≈2%  ·  API ≈\$0.13/);
 window.location.hash = "#/thread/22345678-1234-1234-1234-123456789012";
 live.reconcile();
-assert.doesNotMatch(meter.textContent, /25\.0|0\.13/);
+assert.doesNotMatch(meter.textContent, /25\.0|0\.13|60\.0 MB|子代理 3/);
 live.cleanup();

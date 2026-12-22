@@ -368,6 +368,9 @@ export async function discoverWallpaperEngineCatalog() {
   return catalog;
 }
 
+// A resumed conversation may have several rollout-<date>-<thread>_<segment> files.
+const rolloutThread = file => /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?:_[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?\.jsonl$/i.exec(file)?.[1].toLowerCase();
+
 const usageFiles = async (codexHome) => {
   const files = [];
   const collect = async (root, depth) => {
@@ -504,14 +507,85 @@ function requestCost(model, usage) {
   return requestCostParts(model, usage)?.usd ?? null;
 }
 
+// A backend fingerprint may serve several models. Only reuse an unambiguous
+// pairing observed in this thread, never a model selected in the composer.
+function responseIdentity(data, threadId, turnId, fingerprints) {
+  if (!threadId || !turnId || data.thread_id !== threadId || data.turn_id !== turnId ||
+      typeof data.response_id !== "string" || !data.response_id) return null;
+  const model = typeof data.model === "string" && /^[\w./:@-]{1,200}$/.test(data.model) ? data.model : null;
+  const value = data.model_fingerprint ?? data.system_fingerprint;
+  const fingerprint = typeof value === "string" && /^[\w.:/-]{1,128}$/.test(value) ? value : null;
+  if (fingerprint && model) {
+    const known = fingerprints.get(fingerprint);
+    fingerprints.set(fingerprint, known === undefined || known === model ? model : null);
+  }
+  return { responseModel:model || fingerprints.get(fingerprint) || null,
+    fingerprint, inferred:!model && !!fingerprints.get(fingerprint) };
+}
+
+export function matchMagpieRoute(text, threadId, responseId, requested, effort) {
+  const name = value => typeof value === "string" && /^[\w./:@-]{1,200}$/.test(value) ? value : null;
+  const levels = ["none","minimal","low","medium","high","xhigh","max","ultra"];
+  let result;
+  for (const line of text.split("\n")) {
+    if (!line.includes(responseId)) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row?.agent !== "codex" || row.status !== 200 || row.response_id !== responseId ||
+        (row.native_session || row.session) !== threadId || !name(row.served)) continue;
+    const provider = name(row.provider);
+    const canonical = value => provider && value?.startsWith(provider + "/") ? value.slice(provider.length + 1) : value;
+    const expected = name(requested) || name(row.req);
+    const route = { provider, served:row.served, effort:name(row.effort),
+      requestTps:Number.isSafeInteger(row.out) && row.out > 0 && Number.isFinite(row.ms) && row.ms > 0
+        ? row.out * 1000 / row.ms : null,
+      changed:!!expected && canonical(expected) !== canonical(row.served),
+      lower:levels.includes(row.effort) && levels.indexOf(row.effort) < levels.indexOf(effort) };
+    if (result && (route.served !== result.served || route.effort !== result.effort ||
+        route.provider !== result.provider)) return null;
+    result = route;
+  }
+  return result || null;
+}
+
+function magpieRouteReader(file) {
+  let last;
+  return async (threadId, state) => {
+    const id = state?.turn?.responseId || (!state?.turn && state?.tailResponseId);
+    if (!id || id.length > 256) return null;
+    const key = [threadId,id,state.requestedModel,state.requestedEffort].join("\n");
+    if (last?.key === key && (last.route || Date.now() - last.at < 1500)) return last.route;
+    let route = null;
+    try {
+      const stat = await fs.lstat(file);
+      if (stat.isFile()) {
+        const text = await readTail({path:file,size:stat.size},256 * 1024);
+        route = matchMagpieRoute(text,threadId,id,state.requestedModel,state.requestedEffort);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("[dream-skin] Magpie usage unavailable");
+    }
+    last = { key, route, at:Date.now() };
+    return route;
+  };
+}
+
 function applyTurnRecords(state, text) {
   for (const line of text.split("\n")) {
-    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count|token_usage_record)"/.test(line)) continue;
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     const data = record.payload;
     const time = Date.parse(record.timestamp);
     if (!data || !Number.isFinite(time)) continue;
+    if (record.type === "token_usage_record") {
+      if (!state.turn && data.thread_id === state.threadId && typeof data.response_id === "string") {
+        state.tailResponseId = data.response_id;
+      }
+      const identity = responseIdentity(data,state.threadId,state.turn?.id,state.fingerprints);
+      if (identity) Object.assign(state.turn,identity,{responseId:data.response_id});
+      continue;
+    }
     if (record.type === "turn_context") {
       state.model = data.model;
       state.requestedModel = data.model;
@@ -520,7 +594,7 @@ function applyTurnRecords(state, text) {
     }
     if (record.type !== "event_msg") continue;
     if (data.type === "task_started") {
-      state.turn = { start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
+      state.turn = { id:data.turn_id, start: time, baseline: state.limits, output: 0, tokens: 0, usd: 0 };
       state.model = null;
       state.requestedModel = null;
       state.requestedEffort = null;
@@ -540,6 +614,8 @@ function applyTurnRecords(state, text) {
       }
       if (!usage || (Number.isFinite(total) && total === state.previous)) continue;
       state.previous = total;
+      state.turn.contextUsed = usage.total_tokens ?? (usage.input_tokens + usage.output_tokens);
+      state.turn.contextWindow = data.info.model_context_window;
       const cost = requestCost(state.model, usage);
       state.turn.usd = cost === null || state.turn.usd === null ? null : state.turn.usd + cost;
       state.turn.output += usage.output_tokens || 0;
@@ -552,7 +628,7 @@ function applyTurnRecords(state, text) {
 function turnResult(state, live = false) {
   const turn = state.turn;
   if (!turn || (!turn.sample && !live)) return null;
-  const seconds = ((turn.end ?? (live ? Date.now() : turn.sample)) - turn.start) / 1000;
+  const seconds = ((turn.end ?? turn.sample) - turn.start) / 1000;
   const quota = [];
   for (const key of ["primary", "secondary"]) {
     const first = normalizeWindow(turn.baseline?.[key], key);
@@ -564,6 +640,8 @@ function turnResult(state, live = false) {
   const result = { tps: turn.sample && seconds > 0 ? turn.output / seconds : null,
     tokens: turn.tokens, usd: turn.sample ? turn.usd : null, quota };
   return live ? { ...result, startedAt: turn.start, output: turn.output, ended: Boolean(turn.end),
+    contextUsed: turn.contextUsed, contextWindow: turn.contextWindow,
+    responseModel:turn.responseModel, fingerprint:turn.fingerprint, inferred:turn.inferred,
     model: typeof state.requestedModel === "string" ? state.requestedModel : null,
     effort: typeof state.requestedEffort === "string" ? state.requestedEffort : null } : result;
 }
@@ -576,7 +654,7 @@ export function summarizeTurn(text) {
 
 // Selected sessions are tailed independently of the account-wide scan. Cache only
 // counters and a bounded unfinished line. No conversation text leaves the bridge.
-async function readSelectedTurn(entry, cache) {
+async function readSelectedTurn(entry, cache, threadId) {
   const stat = await fs.stat(entry.path);
   if (!stat.isFile()) return null;
   let item = cache.get(entry.path);
@@ -592,7 +670,7 @@ async function readSelectedTurn(entry, cache) {
     const lastNewline = text.lastIndexOf("\n");
     const complete = lastNewline < 0 ? "" : text.slice(0, lastNewline + 1);
     const remainder = text.slice(lastNewline + 1);
-    const state = {};
+    const state = { threadId, fingerprints:new Map() };
     applyTurnRecords(state, complete);
     item = { state, size: stat.size, mtimeMs: stat.mtimeMs,
       remainder: remainder.length <= MAX_USAGE_TAIL_BYTES ? remainder : "" };
@@ -612,7 +690,7 @@ async function readSelectedTurn(entry, cache) {
   cache.delete(entry.path);
   cache.set(entry.path, item);
   if (cache.size > 64) cache.delete(cache.keys().next().value);
-  return turnResult(item.state, true);
+  return { ...turnResult(item.state, true), sessionBytes: stat.size };
 }
 
 const readUsageRecords = async (entry) => {
@@ -663,7 +741,7 @@ async function analyticsRecords(entry, longTail = false) {
   // Appended bytes overlap the previous tail so an unfinished JSON line can complete.
   // The prefix before the overlap is discarded and cached events are deduplicated below.
   for (const line of text.split(/\r?\n/)) {
-    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count)"/.test(line)) continue;
+    if (!/"(?:task_started|task_complete|turn_aborted|turn_context|token_count|token_usage_record)"/.test(line)) continue;
     try {
       const record = JSON.parse(line);
       const time = Date.parse(record.timestamp);
@@ -710,6 +788,9 @@ async function analyticsRecords(entry, longTail = false) {
   return value;
 }
 
+const weeklyGptModel = model => /^(?:codex\/)?gpt-.+$/i.test(model)
+  ? model.toLowerCase().replace(/^codex\//, "") : null;
+
 export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesCapped = false) {
   const duration = weeklyWindow?.windowMinutes * 60000;
   const reset = weeklyWindow?.resetsAt * 1000;
@@ -730,9 +811,16 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
     let active = file.visibleActive && file.truncated ? { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0, partial: true } : null;
     let model = file.initialModel ?? null, previous = null, finishedAt = null;
     if (active) Object.assign(active, { model, effort: file.initialEffort });
+    let turnId;
+    const fingerprints = new Map();
     for (const event of file.events) {
       const data = event.data;
       if (!data) continue;
+      if (event.type === "token_usage_record") {
+        const identity = responseIdentity(data,file.id,turnId,fingerprints);
+        if (active && identity) Object.assign(active,identity);
+        continue;
+      }
       if (event.type === "turn_context") {
         model = typeof data.model === "string" ? data.model : null;
         if (active) Object.assign(active, { model, effort: data.effort });
@@ -740,6 +828,7 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
       }
       if (event.type !== "event_msg") continue;
       if (data.type === "task_started") {
+        turnId = data.turn_id;
         finishedAt = null;
         active = { id: file.id, model: null, input: 0, cachedInput: 0, output: 0, reasoning: 0, total: 0, usd: 0 };
         model = null;
@@ -749,22 +838,23 @@ export function summarizeAnalytics(files, weeklyWindow, now = Date.now(), filesC
       } else if (data.type === "token_count") {
         const current = data.info?.total_token_usage?.total_tokens;
         const usage = data.info?.last_token_usage;
-        const window = [data.rate_limits?.primary, data.rate_limits?.secondary]
+        const gpt = weeklyGptModel(model);
+        const window = gpt && [data.rate_limits?.primary, data.rate_limits?.secondary]
           .map(item => normalizeWindow(item, ""))
           .find(item => item && weeklyWindow && item.windowMinutes === weeklyWindow.windowMinutes && item.resetsAt === weeklyWindow.resetsAt && data.rate_limits?.limit_id === weeklyWindow.limitId);
         if (window && event.time >= now - 6 * 3600000 && event.time <= now) quota.push({ time: event.time, used: window.usedPercent });
         if (!usage || (Number.isFinite(current) && current === previous)) continue;
         if (Number.isFinite(current)) previous = current;
         const totals = tokenTotals(usage);
-        const cost = requestCost(model, usage);
-        if (model) samples.push({ time: event.time, model, total: totals.total, usd: cost });
+        const cost = requestCost(gpt || model, usage);
+        if (gpt) samples.push({ time: event.time, model: gpt, total: totals.total, usd: cost });
         if (active) {
           active.model = model;
           addTokenTotals(active, totals);
           active.usd = active.usd === null || cost === null ? null : active.usd + cost;
         }
-        if (start !== null && event.time >= start && event.time < reset) {
-          const key = model || "unknown";
+        if (gpt && start !== null && event.time >= start && event.time < reset) {
+          const key = gpt;
           const item = byModel.get(key) || { model: key, total: 0, usd: 0 };
           item.total += totals.total;
           item.usd = item.usd === null || cost === null ? null : item.usd + cost;
@@ -838,12 +928,41 @@ const historyFields = ["input", "cachedInput", "cacheWrite", "output", "reasonin
   "usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
 const historyPriceFields = ["usd", "inputUsd", "cachedUsd", "writeUsd", "outputUsd"];
 
+// Separate rolling seven-day windows by the reported reset, not calendar weeks.
+// Concurrent sessions can report the same deadline several minutes apart.
+const RESET_SKEW = 3600;
+function quotaPeriod(periods, reset) {
+  let row = periods.find(item => Math.abs(item.reset - reset) <= RESET_SKEW);
+  if (!row) {
+    row = { reset, used: 0, usd: 0, unknown: false };
+    periods.push(row);
+  }
+  return row;
+}
+
+function weeklyTrend(files) {
+  const periods = [];
+  const entries = Array.from(files.values()).flatMap(item => item.weeks).sort((a,b) => b.reset - a.reset);
+  for (const entry of entries) {
+    if (periods.length >= 12 && entry.reset < periods.at(-1).reset - RESET_SKEW) break;
+    const row = quotaPeriod(periods, entry.reset);
+    row.used = Math.max(row.used, entry.used);
+    row.usd += entry.usd;
+    row.unknown ||= entry.unknown;
+  }
+  return periods.map(({ reset, used, usd, unknown }) => ({
+    reset, used, usd: unknown || !usd ? null : usd,
+    estimatedUsd: !unknown && usd > 0 && used > 0 ? usd * 100 / used : null,
+  }));
+}
+
 // Scan all session dates outside the refresh path. Keep only counters and the
 // read position for each file, so a growing rollout is never counted twice.
 function createUsageHistory(codexHome) {
   const files = new Map();
+  let latestFiles = new Map();
   const totals = new Map();
-  let buckets = 0, revision = 0, snapshotRevision = -1, days = [];
+  let buckets = 0, revision = 0, snapshotRevision = -1, days = [], weeks = [];
   let loading = false, partial = false, scanPartial = false, scanDirectoryError = false;
   let nextScan = 0, stopped = false;
   const empty = (day, model) => Object.fromEntries([
@@ -861,10 +980,15 @@ function createUsageHistory(codexHome) {
   };
   const markFilePartial = item => { item.partial = true; scanPartial = true; };
   const consume = (item, text) => {
-    if (!/"(?:turn_context|task_started|token_count)"/.test(text)) return true;
+    if (!/"(?:turn_context|task_started|token_count|UserMessage|AgentMessage)"/.test(text)) return true;
     let record;
     try { record = JSON.parse(text); } catch { return false; }
     const data = record?.payload;
+    if (record.type === "event_msg" && data?.type === "item_completed") {
+      const message = data.item;
+      if (message?.type === "UserMessage" || message?.type === "AgentMessage") item.messageCount++;
+      return true;
+    }
     if (record.type === "turn_context") {
       if (typeof data?.model === "string" && data.model.length <= 256) item.model = data.model;
       else item.model = null;
@@ -876,6 +1000,26 @@ function createUsageHistory(codexHome) {
       return true;
     }
     if (data.type !== "token_count") return true;
+    const limits = data.rate_limits;
+    const gpt = weeklyGptModel(item.model);
+    const week = gpt && limits?.limit_id === "codex" && [limits.primary, limits.secondary].find(w =>
+      w?.window_minutes === 10080 && Number.isSafeInteger(w.resets_at) &&
+      Number.isFinite(w.used_percent) && w.used_percent >= 0 && w.used_percent <= 100);
+    let period;
+    if (week) {
+      const remaining = week.resets_at - Date.parse(record.timestamp) / 1000;
+      if (remaining >= -5 && remaining <= 604805) {
+        if (item.weeks.length >= 64 && !item.weeks.some(row => Math.abs(row.reset - week.resets_at) <= RESET_SKEW)) {
+          markFilePartial(item);
+        } else {
+          period = quotaPeriod(item.weeks, week.resets_at);
+          if (week.used_percent > period.used) {
+            period.used = week.used_percent;
+            revision++;
+          }
+        }
+      }
+    }
     const usage = data.info?.last_token_usage;
     if (!usage || typeof usage !== "object") return true;
     const number = key => usage[key] == null ? 0 : usage[key];
@@ -923,11 +1067,15 @@ function createUsageHistory(codexHome) {
       }
       aggregate.references++;
     }
-    const cost = requestCostParts(model, {
+    const cost = requestCostParts(gpt || model, {
       input_tokens: input, cached_input_tokens: cachedInput, cache_write_input_tokens: cacheWrite,
       output_tokens: output,
     });
     const values = { input, cachedInput, cacheWrite, output, reasoning, total: sum, ...cost };
+    if (period) {
+      if (cost) period.usd += cost.usd;
+      else period.unknown = true;
+    }
     for (const target of [row, aggregate]) {
       for (const field of historyFields) target[field] += values[field] ?? 0;
       if (!cost) target.unknownPrice++;
@@ -1034,7 +1182,7 @@ function createUsageHistory(codexHome) {
           }
           if (!item) {
             item = { path: filePath, offset: 0, size: -1, mtimeMs: -1, model: null,
-              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map() };
+              previous: null, lastUsage: null, dropping: false, partial: false, buckets: new Map(), weeks: [], messageCount: 0 };
             files.set(key, item);
           }
           if (stat.size !== item.size || stat.mtimeMs !== item.mtimeMs) await readFile(item, stat);
@@ -1050,9 +1198,16 @@ function createUsageHistory(codexHome) {
         files.delete(key);
       }
     }
+    const latest = new Map();
+    for (const item of files.values()) {
+      const id = rolloutThread(item.path);
+      if (id && (!latest.has(id) || latest.get(id).mtimeMs < item.mtimeMs)) latest.set(id,item);
+    }
+    latestFiles = latest;
     partial = scanPartial || [...files.values()].some(item => item.partial);
   };
   return {
+    session(id) { return latestFiles.get(id) || files.get(id); },
     snapshot() {
       if (!stopped && !loading && Date.now() >= nextScan) {
         loading = true;
@@ -1074,9 +1229,10 @@ function createUsageHistory(codexHome) {
         days = [...byDay].sort(([a], [b]) => b.localeCompare(a)).map(([day, models]) => ({
           day, models: models.sort((a, b) => b.total - a.total || a.model.localeCompare(b.model)),
         }));
+        weeks = weeklyTrend(files);
         snapshotRevision = revision;
       }
-      return { days, loading, partial: partial || scanPartial };
+      return { days, weeks, loading, partial: partial || scanPartial };
     },
     stop() { stopped = true; },
   };
@@ -1093,10 +1249,12 @@ export async function readLatestCodexUsage(codexHome = process.env.CODEX_HOME ||
   const entries = await usageFiles(codexHome);
   const analyticsFiles = [];
   for (const entry of entries) {
-    const id = /([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(entry.path)?.[1];
-    if (sessions && id) sessions.set(id.toLowerCase(), entry);
+    const id = rolloutThread(entry.path);
+    // usageFiles is newest first. Earlier segments still contribute history.
+    if (sessions && id && !sessions.has(id)) sessions.set(id, entry);
     const records = await readUsageRecords(entry);
-    analyticsFiles.push({ id: id?.toLowerCase() ?? null, mtimeMs: entry.mtimeMs, visibleActive: activeIds.has(id?.toLowerCase()), ...await analyticsRecords(entry, activeIds.has(id?.toLowerCase())) });
+    const visibleActive = activeIds.has(id) && (!sessions || sessions.get(id) === entry);
+    analyticsFiles.push({ id:id ?? null, mtimeMs:entry.mtimeMs, visibleActive, ...await analyticsRecords(entry,visibleActive) });
     if (!records.length) continue;
     const sorted = [...records].sort((a, b) => a.timestampMs - b.timestampMs);
     for (const item of sorted) {
@@ -1398,9 +1556,10 @@ export function weeklyReading(result) {
 
 export function weeklyRise(previous, current) {
   return !!current && previous?.account === current.account &&
-    Number.isFinite(previous.remaining) && previous.remaining >= 0 && previous.remaining < current.remaining &&
-    Number.isSafeInteger(previous.reset) && current.reset >= previous.reset &&
-    (current.remaining === 100 || current.remaining - previous.remaining >= 1);
+    Number.isFinite(previous.remaining) && previous.remaining >= 0 &&
+    Number.isSafeInteger(previous.reset) && current.reset >= previous.reset - 5 &&
+    ((current.remaining === 100 && (previous.remaining < 100 || current.reset - previous.reset > 86400)) ||
+      current.remaining - previous.remaining >= 1);
 }
 
 export async function withQuotaClient(executable, root, run) {
@@ -1408,7 +1567,7 @@ export async function withQuotaClient(executable, root, run) {
     cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
   });
   const pending = new Map();
-  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false;
+  let seq = 0, buffer = "", finished, activeId, replied = false, timedOut = false, failureKind;
   const fail = () => {
     for (const p of pending.values()) p.reject(new Error("Quota client unavailable"));
     pending.clear();
@@ -1439,7 +1598,11 @@ export async function withQuotaClient(executable, root, run) {
           msg.params.item?.type === "agentMessage") {
         replied = /^OK[.!]?$/i.test(msg.params.item.text?.trim());
       } else if (msg?.method === "turn/completed" && msg.params?.threadId === activeId) {
-        finished?.(msg.params.turn?.status === "completed" ? "completed" : "turn_failed");
+        const turn = msg.params.turn;
+        const code = turn?.error?.codexErrorInfo;
+        failureKind = typeof code === "string" && /^[a-zA-Z]{1,48}$/.test(code) ? code : "unknown";
+        finished?.(turn?.status === "completed" ? "completed" :
+          turn?.status === "failed" && !replied ? "turn_failed" : "unconfirmed");
       } else if (msg?.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: "Unsupported request" } });
       } else if (pending.has(msg?.id)) {
@@ -1478,6 +1641,7 @@ export async function withQuotaClient(executable, root, run) {
         if (stage !== "completed") throw new Error("Quota turn not confirmed");
       } catch (error) {
         error.stage = stage;
+        if (stage === "turn_failed") error.failureKind = failureKind;
         error.timedOut = timedOut;
         throw error;
       } finally {
@@ -1492,10 +1656,142 @@ export async function withQuotaClient(executable, root, run) {
       catch { console.warn("[dream-skin] quota refresh after completion unavailable"); }
       return { ...after, replied, model };
     };
-    return await run(read, probe);
+    return await run(read, probe, ask);
   } finally {
     child.stdin.end();
   }
+}
+
+export async function copyHandoffGoal(ask, sourceId, targetId, original) {
+  const get = async threadId => (await ask("thread/goal/get", { threadId })).goal;
+  const source = await get(sourceId);
+  if (!source || source.threadId !== sourceId || source.objective !== original.objective ||
+      source.tokenBudget !== original.tokenBudget || (source.status !== original.status &&
+      !(original.status === "active" && source.status === "paused"))) return false;
+  const tokenBudget = source.tokenBudget == null ? null : source.tokenBudget - source.tokensUsed;
+  if (tokenBudget !== null && (!Number.isSafeInteger(tokenBudget) || tokenBudget <= 0)) return false;
+  const matches = goal => goal?.threadId === targetId && goal.objective === original.objective &&
+    goal.status === original.status && (goal.tokenBudget ?? null) === tokenBudget;
+  // The desktop can acknowledge the first message before the new thread
+  // becomes readable by another app-server process. Retry reads only.
+  let existing;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try { existing = await get(targetId); break; }
+    catch (error) {
+      if (error.rpcCode !== -32600 || attempt === 5) throw error;
+      await new Promise(resolve => setTimeout(resolve,250));
+    }
+  }
+  if (existing !== null) return matches(existing);
+  await ask("thread/goal/set", { threadId:targetId, objective:original.objective,
+    status:original.status, tokenBudget, origin:"automatic" });
+  return matches(await get(targetId));
+}
+
+function goalHandoffClient(executable, root) {
+  let pending;
+  return async (sourceId, targetId) => {
+    if (!executable || !recoveryId.test(sourceId) ||
+        (targetId && (!recoveryId.test(targetId) || sourceId === targetId))) return "failed";
+    const saved = pending;
+    pending = null;
+    return withQuotaClient(executable,root,async (_read,_probe,ask) => {
+      if (!targetId) {
+        const { goal } = await ask("thread/goal/get",{threadId:sourceId});
+        if (goal === null) return "none";
+        if (goal?.threadId !== sourceId || !goal.objective?.trim()) return "failed";
+        pending = goal;
+        return "ready";
+      }
+      if (saved?.threadId !== sourceId) return "failed";
+      return await copyHandoffGoal(ask,sourceId,targetId,saved) ? "copied" : "failed";
+    });
+  };
+}
+
+export const PROMPT_OPTIMIZER_INSTRUCTIONS = [
+  "你是专业的提示词编辑。只输出最终提示词正文，不执行任务，不写前言、标题、总结，不得出现“主人”“猫猫酱”等称呼。",
+  "逐项编号，从 1. 开始连续递增，每项单独一行，即使只有一项也编号。每条只写一项独立要求，合并同义内容，不分栏目重复目标。",
+  "保留原意、强制性表述、禁止项、条件、数字、术语及示例。补全省略的对象和可观察的验收结果，直接写入对应条目。每项用简短祈使句，不堆砌实现细节。",
+  "区分两种模糊需求。意图清楚时具体化，如“切换快点”写成“切换后立即刷新内容，不残留上一项数据”。不得编造数值、技术栈、权限或新功能。",
+  "缺少会改变方案的关键信息、存在冲突或引用未提供的上文时，必须在末尾编号写“待确认”并给出具体问题，最多两条。禁止猜测或设默认值。例如“范围按之前说的”应写“待确认：范围是当前项目还是全部项目？”信息充分则不提问。",
+].join("\n");
+
+export function numberOptimizerItems(text) {
+  let index = 0, fence = "";
+  const lines = [];
+  for (const line of text.split("\n")) {
+    const marker = line.trimStart().match(/^`{3,}|^~{3,}/)?.[0];
+    if (fence || marker) {
+      if (!fence) fence = marker;
+      else if (marker?.startsWith(fence)) fence = "";
+      lines.push(line);
+      continue;
+    }
+    if (!line.trim()) continue;
+    if (index && /^(?:\s{2,}|\t|[>|])/.test(line)) {
+      lines.push(line);
+      continue;
+    }
+    const item = line.trim().replace(/^(?:[-*•]\s+|[（(]\d+[）)]\s*|\d+(?:[、）)]|[.．](?![\dA-Za-z]))\s*)/u,"");
+    if (item) lines.push(++index + ". " + item);
+  }
+  return lines.join("\n");
+}
+
+const OPTIMIZER_SALUTATION_PREFIX = /^(?:(?:好的|收到|明白|当然|可以|没问题)[\s,，。.!！:：~～]*(?:主人|猫猫酱)[\s,，。.!！:：~～♥❤💚✨\uFE0F]*|(?:主人|猫猫酱)[\s,，。.!！:：~～♥❤💚✨\uFE0F]*)/u;
+const OPTIMIZER_META_PREFIX_FINAL = /^(?:(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*)?(?:(?:以下是|下面是|这是|这里(?:是|为))(?:(?:为你|给你|帮您|帮你|为您))?(?:整理|优化|改写|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)?(?:正文)?(?:如下)?|(?:优化|改写|整理|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)(?:正文)?(?:如下)?)\s*(?:[:：\n]|$)/u;
+const OPTIMIZER_META_PREFIX_PARTIAL = /^(?:(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*)?(?:(?:以下是|下面是|这是|这里(?:是|为))(?:(?:为你|给你|帮您|帮你|为您))?(?:整理|优化|改写|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)?(?:正文)?(?:如下)?|(?:优化|改写|整理|润色)(?:后|好)?的?(?:提示词|文本|内容|结果|版本)(?:正文)?(?:如下)?)\s*[:：\n]/u;
+const OPTIMIZER_ACK_ONLY = /^(?:好的|收到|明白|当然|没问题)[\s,，。.!！:：~～]*$/u;
+const OPTIMIZER_HOLD_PREFIXES = [
+  "主人", "猫猫酱", "好的", "收到", "明白", "当然", "可以", "没问题",
+  "以下是", "下面是", "这是", "这里", "优化", "改写", "整理", "润色",
+];
+
+export function cleanOptimizerOutput(value, options = {}) {
+  const partial = Boolean(options?.partial);
+  let text = String(value ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trimStart();
+  if (!text) return "";
+  if (!partial) text = text.trimEnd();
+
+  let lines = text.split("\n");
+  if (/^```[A-Za-z0-9_+.-]*\s*$/u.test(lines[0])) {
+    if (partial) {
+      lines.shift();
+    } else if (lines.length > 1 && /^```\s*$/u.test(lines[lines.length - 1].trim())) {
+      lines.shift();
+      lines.pop();
+    }
+  }
+  text = lines.join("\n").trimStart();
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    const salutation = text.match(OPTIMIZER_SALUTATION_PREFIX);
+    if (salutation) {
+      text = text.slice(salutation[0].length).trimStart();
+      continue;
+    }
+    const meta = text.match(partial ? OPTIMIZER_META_PREFIX_PARTIAL : OPTIMIZER_META_PREFIX_FINAL);
+    if (meta) {
+      text = text.slice(meta[0].length).trimStart();
+      continue;
+    }
+    if (partial && (OPTIMIZER_ACK_ONLY.test(text) || OPTIMIZER_HOLD_PREFIXES.some(prefix => prefix.startsWith(text)))) {
+      return "";
+    }
+    break;
+  }
+  lines = text.split("\n");
+  if (/^```[A-Za-z0-9_+.-]*\s*$/u.test(lines[0] || "")) {
+    if (partial) {
+      lines.shift();
+    } else if (lines.length > 1 && /^```\s*$/u.test(lines[lines.length - 1].trim())) {
+      lines.shift();
+      lines.pop();
+    }
+  }
+  text = lines.join("\n").trimStart();
+  return partial ? text : numberOptimizerItems(text.trim());
 }
 
 export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
@@ -1534,14 +1830,19 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
           if (!optedIn) return;
           const same = saved?.account === current.account;
           const sent = same && Number.isFinite(saved.sent) ? saved.sent : 0;
-          const trigger = weeklyRise(saved, current) && Date.now() - sent >= 60000;
+          const retry = same && saved.result === "failed" && Number.isSafeInteger(saved.sent) &&
+            ["turn_failed", "thread_start"].includes(saved.probeInfo?.stage) &&
+            !saved.probeInfo.timedOut && current.remaining > 0 &&
+            Math.abs(saved.reset - current.reset) < 60 && (saved.probeInfo.attempt || 1) < 3 &&
+            Date.now() - sent >= (saved.probeInfo.attempt === 2 ? 900000 : 120000);
+          const trigger = retry || (weeklyRise(saved, current) && Date.now() - sent >= 60000);
           status = { remaining:current.remaining, result:same ? saved.result : "baseline", sent,
             probeInfo:same ? saved.probeInfo : undefined };
           if (trigger && await enabled()) {
             // Commit the observed rise before sending. Never retry a possibly billed turn.
             status.sent = Date.now();
             status.result = "sending";
-            status.probeInfo = { before:current.remaining };
+            status.probeInfo = { before:current.remaining, attempt:retry ? (saved.probeInfo.attempt || 1) + 1 : 1 };
             await save({ ...current, ...status });
             let after;
             try {
@@ -1557,8 +1858,13 @@ export function weeklyMonitor(root, client, active, connect = withQuotaClient) {
             } catch (error) {
               status.result = "failed";
               status.probeInfo.stage = error.stage || "unknown";
+              if (error.failureKind) status.probeInfo.failureKind = error.failureKind;
               if (Number.isInteger(error.rpcCode)) status.probeInfo.rpcCode = error.rpcCode;
               if (error.timedOut) status.probeInfo.timedOut = true;
+              if (!error.timedOut && ["turn_failed","thread_start"].includes(error.stage) &&
+                  status.probeInfo.attempt < 3) {
+                status.probeInfo.retryAt = status.sent + (status.probeInfo.attempt === 2 ? 900000 : 120000);
+              }
               console.warn("[dream-skin] weekly quota probe failed at", status.probeInfo.stage);
             }
             const final = after?.account === current.account ? after : current;
@@ -1608,6 +1914,7 @@ export async function createLocalRuntimeBridge(options = {}) {
   const selectedReads = new Map();
   const codexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   const history = createUsageHistory(codexHome);
+  const readRoute = magpieRouteReader(path.join(os.homedir(),".config","magpie","usage.jsonl"));
   let nextQuotaCheck = 0, openCode = null;
   const weekly = options.quotaClient && process.platform === "win32"
     ? weeklyMonitor(path.join(process.env.LOCALAPPDATA, "CodexDreamSkin"), options.quotaClient, options.active) : null;
@@ -1642,6 +1949,7 @@ export async function createLocalRuntimeBridge(options = {}) {
   const token = randomBytes(24).toString("base64url");
   sessionsInitialized = true;
   const pauseBinding = `__CODEX_DREAM_SKIN_PAUSE_${randomBytes(16).toString("hex")}`;
+  const goalBinding = options.quotaClient ? `__CODEX_DREAM_SKIN_GOAL_${randomBytes(16).toString("hex")}` : null;
   const byId = new Map(catalog.map((item) => [item.id, item]));
   const server = http.createServer(async (request, response) => {
     try {
@@ -1677,6 +1985,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       ),
       control: {
         pauseBinding,
+        goalBinding,
       },
       wallpaperEngine: {
         detected: publicCatalog.length,
@@ -1685,6 +1994,7 @@ export async function createLocalRuntimeBridge(options = {}) {
       usage,
     },
     refreshUsage,
+    goalHandoff:goalHandoffClient(options.quotaClient,codexHome),
     hasSession: id => sessions.has(id),
     async recoveryTurn(id) {
       return recoveryTurn(sessions.get(id), id);
@@ -1694,14 +2004,19 @@ export async function createLocalRuntimeBridge(options = {}) {
       const key = id.toLowerCase();
       if (selectedReads.has(key)) return selectedReads.get(key);
       const pending = (async () => {
-        let entry = sessions.get(key);
+        let entry = sessions.get(key) || history.session(key);
         if (!entry) {
           const home = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-          entry = (await usageFiles(home)).find(file => file.path.toLowerCase().endsWith(`${key}.jsonl`));
+          entry = (await usageFiles(home)).find(file => rolloutThread(file.path) === key);
           if (!entry) return null;
           sessions.set(key, entry);
         }
-        try { return await readSelectedTurn(entry, selectedTurns); }
+        try {
+          const turn = await readSelectedTurn(entry, selectedTurns, key);
+          const route = await readRoute(key,selectedTurns.get(entry.path)?.state);
+          const segment = history.session(key);
+          return turn && { ...turn, route, messageCount:segment?.path === entry.path ? segment.messageCount : null };
+        }
         catch (error) {
           if (error?.code !== "ENOENT") throw error;
           sessions.delete(key);

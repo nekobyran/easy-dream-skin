@@ -1004,6 +1004,30 @@ function quotaIsolationFallbackStatus(quotaState, detail = null) {
   };
 }
 
+async function attachGoalHandoff(session, bridge) {
+  const binding = bridge.config.control.goalBinding;
+  if (!binding) return;
+  session.on("Runtime.bindingCalled", async ({ name,payload }) => {
+    if (name !== binding || typeof payload !== "string" || payload.length > 300) return;
+    let request, result = "failed";
+    try {
+      request = JSON.parse(payload);
+      if (!/^[a-f0-9-]{36}$/i.test(request?.key)) return;
+      const active = await session.evaluate(`location.protocol === "app:" &&
+        globalThis.__CODEX_DREAM_SKIN_STATE__?.controlCenter?.threadId?.()`);
+      if (active && active === (request.target || request.source)) {
+        result = await bridge.goalHandoff(request.source,request.target);
+      }
+    } catch {
+      console.warn("[dream-skin] goal handoff unavailable");
+    }
+    if (!request?.key) return;
+    await session.evaluate(`globalThis.__CODEX_DREAM_SKIN_GOAL_RESULT__?.(${JSON.stringify(request.key)},${JSON.stringify(result)})`)
+      .catch(() => console.warn("[dream-skin] goal handoff receipt unavailable"));
+  });
+  await session.send("Runtime.addBinding",{ name:binding });
+}
+
 export async function attachEmergencyPauseBinding(session, pauseBinding, requestPause) {
   if (!pauseBinding) return;
   session.on("Runtime.bindingCalled", ({ name }) => {
@@ -2188,7 +2212,8 @@ async function runWatch(options) {
         if (!id || typeof id !== "string") continue;
         const turn = await localBridge.turnUsage(id);
         const label = JSON.stringify([id, turn?.startedAt, turn?.tps, turn?.tokens, turn?.usd, turn?.quota,
-          turn?.ended, turn?.model, turn?.effort]);
+          turn?.ended, turn?.model, turn?.responseModel, turn?.fingerprint, turn?.inferred,
+          turn?.effort, turn?.route, turn?.sessionBytes, turn?.messageCount]);
         if (lastTurns.get(session) === label || paused || stopping) continue;
         if (!(await probeSession(session))?.codex) continue;
         const applied = await session.evaluate(`(() => {
@@ -2550,6 +2575,7 @@ async function runWatch(options) {
             session.close();
             continue;
           }
+          await attachGoalHandoff(session,localBridge);
           await attachEmergencyPauseBinding(session, localBridge.config.control?.pauseBinding, () => {
             probeSession(session).then((currentProbe) => {
               if (currentProbe?.codex && !identityAnchor.closed) requestEmergencyPause();

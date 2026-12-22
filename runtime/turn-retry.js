@@ -1,4 +1,4 @@
-// Embedded in the control center. Only the desktop owns and replays the turn.
+// Prefer native retry. Only a terminal SSE timeout may start a continuation.
 const failedTurns = new Map();
 const retryLabel = (id, kind) => kind === "failed" && failedTurns.get(id)?.label;
 const cancelRetry = id => {
@@ -47,16 +47,66 @@ const retryButton = (page,id,turn) => {
     /^(继续|Continue|Resume)$/i.test(b.ariaLabel));
 };
 
+const sseTimeout = error => transientError(error) &&
+  /idle timeout waiting for SSE\b/i.test(error?.message || "");
+
+const retryComposer = (page,id) => {
+  const roots = page.querySelectorAll('[data-codex-composer-root][data-composer-placement="thread"]');
+  if (roots.length !== 1 || page.querySelector('[data-composer-request-card],[data-request-input-other-row],[data-user-message-bubble] [contenteditable=true]')) return;
+  const root = roots[0];
+  const anchor = root.querySelector("[data-selected-reasoning-effort]");
+  const owner = branchProps(anchor,p => p.conversationId);
+  const props = branchProps(anchor,p => p.viewProps?.editor?.composerController && p.turn);
+  if (owner?.conversationId !== id || !props || props.isInteractionBlocked || props.isStopping ||
+      props.isThreadHistoryLoading || props.isResumePending || props.hasThreadResumeFailed ||
+      props.viewProps.isGoalMode || props.viewProps.inputInert || props.viewProps.hasVisibleAttachments ||
+      props.viewProps.interaction?.isSubmitting || props.turn?.serverInProgress ||
+      props.turn?.floatingSubmissionPending || props.turn?.transitionBlocksSubmit ||
+      root.querySelector('[data-attachment-id],[data-composer-attachment],[data-file-attachment],button[aria-label="停止"],button[aria-label="Stop"]')) return;
+  const controller = props.viewProps.editor.composerController;
+  if (!controller.submitReady || controller.pendingSubmit || !controller.view?.dom || controller.view.isDestroyed ||
+      controller.view?.dom !== root.querySelector('.ProseMirror[contenteditable="true"]') ||
+      typeof controller.setText !== "function" || typeof controller.getText !== "function" ||
+      typeof controller.requestSubmitWhenReady !== "function") return;
+  return controller;
+};
+
+const continueSseTurn = (page,id,job) => {
+  const controller = retryComposer(page,id);
+  if (!controller || controller.getText().trim() || controller.view.dom.querySelector('img,[contenteditable=false]')) return false;
+  const valid = () => !destroyed && failedTurns.get(id) === job && !waiting.has(id) &&
+    !["input","working"].includes(islandRow(id)?.dataset.sidebarIndicator) &&
+    page.isConnected && page.querySelector("[data-above-composer-conversation-id]")?.dataset.aboveComposerConversationId === id &&
+    retryComposer(page,id) === controller && controller.getText().trim() === "继续";
+  controller.setText("继续");
+  const undo = () => {
+    if (!controller.view.isDestroyed && controller.getText() === "继续") controller.setText("","clear-prompt");
+    if (failedTurns.get(id) === job) job.label = "需要手动继续";
+  };
+  if (!valid()) { undo(); return false; }
+  job.sent = true;
+  job.label = "已请求继续";
+  controller.requestSubmitWhenReady(valid,undo);
+  return true;
+};
+
 const tryFailedTurn = (id, job) => {
   if (destroyed || failedTurns.get(id) !== job) return;
   const row = islandRow(id);
   const indicator = row?.dataset.sidebarIndicator;
   if (waiting.has(id) || indicator === "input" ||
       usageSnapshot?.analytics?.childIds?.includes(id)) return cancelRetry(id);
-  const page = document.querySelector('[data-above-composer-conversation-id="' + id + '"]')
+  const page = (document.querySelector('[data-app-shell-active-page=true] [data-above-composer-conversation-id="' + id + '"]') ||
+    document.querySelector('[data-above-composer-conversation-id="' + id + '"]'))
     ?.closest("[data-app-shell-active-page]");
-  const button = indicator !== "working" && page && !document.querySelector('[aria-modal=true][data-state=open]') &&
-    retryButton(page,id,job.turn);
+  const ready = indicator !== "working" && page && !document.querySelector('[aria-modal=true][data-state=open]');
+  const button = ready && retryButton(page,id,job.turn);
+  if (!button && ready && job.sse && !job.sent && Date.now() < job.expires &&
+      continueSseTurn(page,id,job)) {
+    job.timer = null;
+    renderIslandBoard();
+    return;
+  }
   if (!button && Date.now() < job.expires) {
     job.label = "等待重试入口";
     job.timer = setTimeout(() => tryFailedTurn(id,job),2000);
@@ -83,7 +133,9 @@ const trackRetry = (id,method,params) => {
     if (params.status?.activeFlags?.some(flag => ["waitingOnApproval","waitingOnUserInput"].includes(flag))) cancelRetry(id);
     return;
   }
-  if (method === "turn/completed" && params.turn?.status !== "failed") return cancelRetry(id);
+  const error = params.turn?.error || params.error;
+  if (method === "turn/completed" && params.turn?.status !== "failed" &&
+      !(params.turn?.status === "completed" && sseTimeout(error))) return cancelRetry(id);
   if (method === "error" && params.willRetry !== false) {
     if (!job?.sent) cancelRetry(id);
     return;
@@ -91,13 +143,14 @@ const trackRetry = (id,method,params) => {
   if (!turn || !["turn/completed","error"].includes(method) || waiting.has(id)) return;
   if (params.turn?.error && !transientError(params.turn.error)) return cancelRetry(id);
   if (job?.turn === turn || job?.followup === turn) {
+    if (job.turn === turn && sseTimeout(error)) job.sse = true;
     if (job.followup === turn) job.label = "重试失败";
     return;
   }
-  if (!transientError(params.turn?.error || params.error)) return;
+  if (!transientError(error)) return;
   cancelRetry(id);
   if (failedTurns.size >= 128) cancelRetry(failedTurns.keys().next().value);
-  const pending = { turn, expires:Date.now()+60000, label:"5 秒后重试" };
+  const pending = { turn, sse:sseTimeout(error), expires:Date.now()+60000, label:"5 秒后重试" };
   failedTurns.set(id,pending);
   pending.timer = setTimeout(() => tryFailedTurn(id,pending),5000);
 };

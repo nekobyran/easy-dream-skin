@@ -15,12 +15,49 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const MEDIA_ID = "dream-skin-media-layer";
   const CHROME_GLASS_ID = "dream-skin-chrome-glass-layer";
   const CAPABILITY_GRID_ID = "codex-dream-capability-grid";
-  const CAPABILITIES = [
-    ["极致优化 UI 和动效", "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。"],
-    ["极致减小软件体积", "请系统分析当前项目的依赖、资源、构建产物与重复实现，在不损失功能的前提下极致减小软件体积。"],
-    ["极致提升性能", "请定位当前项目的启动、渲染、计算、IO 与内存瓶颈，并以可验证指标为依据进行极致性能优化。"],
-    ["极致提高安全性", "请全面审查当前项目的输入、权限、凭据、依赖、通信与数据边界，并进行极致安全加固与验证。"],
+  const CAPABILITY_DEFAULTS = [
+    {
+      id: "ui-polish",
+      label: "极致优化 UI 和动效",
+      prompt: "请从 UI 视觉层级、交互反馈、响应式布局、无障碍与动效细节出发，对当前项目进行极致优化。",
+    },
+    {
+      id: "smaller-bundle",
+      label: "极致减小软件体积",
+      prompt: "请系统分析当前项目的依赖、资源、构建产物与重复实现，在不损失功能的前提下极致减小软件体积。",
+    },
+    {
+      id: "faster-runtime",
+      label: "极致提升性能",
+      prompt: "请定位当前项目的启动、渲染、计算、IO 与内存瓶颈，并以可验证指标为依据进行极致性能优化。",
+    },
+    {
+      id: "safer-boundaries",
+      label: "极致提高安全性",
+      prompt: "请全面审查当前项目的输入、权限、凭据、依赖、通信与数据边界，并进行极致安全加固与验证。",
+    },
+    {
+      id: "clean-common-drives",
+      label: "清理我的常用盘",
+      prompt: "请先检查我的常用磁盘使用情况，只清理已确认闲置的缓存、旧构建产物、升级残留和本任务临时文件。保护工作区、在用目录、用户资料和凭据，遵守当前项目的容量阈值与清理规则，完成后报告释放空间和保留项。",
+    },
+    {
+      id: "clean-background-memory",
+      label: "清理后台内存",
+      prompt: "请检查后台进程和内存占用，在不关闭桌面聊天、MCP、正在进行的构建或其他用户任务的前提下，识别可安全回收的闲置后台进程与缓存并释放内存。不要结束重要进程、降低系统安全设置或影响正在运行的任务，完成后报告释放量与保留项。",
+    },
+    {
+      id: "publish-latest-release",
+      label: "发布项目最新版本",
+      prompt: "请按当前项目的发布规范检查、构建并发布最新正式版本，验证版本一致、适用测试与 CI、安装包和校验文件。创建 GitHub Release 后核对公开状态、资产和下载结果，只处理当前任务允许的改动，遇到真实阻碍须如实报告。",
+    },
+    {
+      id: "publish-latest-source",
+      label: "发布项目最新源码",
+      prompt: "请按当前项目的源码同步规范核对分支、远端和同步状态，只提交并推送本任务的最新源码，再核对远端提交与仓库内容。不要上传密钥、用户数据、临时文件或无关改动，并按提交、推送和同步状态分别报告结果。",
+    },
   ];
+  const CAPABILITY_LIMITS = { custom: 12, active: 24, label: 24, prompt: 4000 };
   const FONT_RANGES = ["global", "sidebar", "content", "composer", "overlays", "terminal"];
   const EFFECT_RANGES = ["global", "sidebar", "topbar", "composer", "cards", "right", "terminal", "overlays"];
   const WALLPAPER_RANGES = ["sidebar", "topbar", "main", "right", "terminal"];
@@ -48,6 +85,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     leaves: false,
     glassMotion: true,
     usageVisible: true,
+    capabilityAutoSend: true,
+    authTextMatch: false,
+    authKeywords: "同意、授权、协议",
+    longChatHandoff: false,
+    handoffMessages: "300",
+    capabilityIds: CAPABILITY_DEFAULTS.map((card) => card.id),
+    customCapabilities: [],
     performance: {
       animationFps: "system",
       effectResolution: 1,
@@ -118,7 +162,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (!stored || typeof stored !== "object") return next;
     for (const key of [
       "customized", "autoAccent", "customAccent", "ripples", "leaves",
-      "glassMotion", "usageVisible",
+      "glassMotion", "usageVisible", "capabilityAutoSend", "longChatHandoff", "handoffMessages", "authTextMatch", "authKeywords",
     ]) {
       if (typeof stored[key] === typeof next[key]) next[key] = stored[key];
     }
@@ -126,6 +170,28 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (stored[key] && typeof stored[key] === "object" && !Array.isArray(stored[key])) {
         Object.assign(next[key], stored[key]);
       }
+    }
+    if (Array.isArray(stored.customCapabilities)) {
+      const seen = new Set();
+      next.customCapabilities = stored.customCapabilities.flatMap((item) => {
+        const id = typeof item?.id === "string" && /^custom-[a-z0-9-]{1,56}$/i.test(item.id)
+          ? item.id : "";
+        const label = typeof item?.label === "string" ? item.label.trim().slice(0, CAPABILITY_LIMITS.label) : "";
+        const prompt = typeof item?.prompt === "string" ? item.prompt.trim().slice(0, CAPABILITY_LIMITS.prompt) : "";
+        if (!id || !label || !prompt || seen.has(id)) return [];
+        seen.add(id);
+        return [{ id, label, prompt }];
+      }).slice(0, CAPABILITY_LIMITS.custom);
+    }
+    const knownCapabilityIds = new Set([
+      ...CAPABILITY_DEFAULTS.map((card) => card.id),
+      ...next.customCapabilities.map((card) => card.id),
+    ]);
+    if (Array.isArray(stored.capabilityIds)) {
+      next.capabilityIds = [...new Set(stored.capabilityIds.filter((id) =>
+        typeof id === "string" && knownCapabilityIds.has(id)))].slice(0, CAPABILITY_LIMITS.active);
+    } else {
+      next.capabilityIds = next.capabilityIds.filter((id) => knownCapabilityIds.has(id));
     }
     if (next.wallpaper.source !== "default" &&
         !Number.isFinite(stored.wallpaper?.fitModeVersion)) {
@@ -912,7 +978,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     return null;
   };
-  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer;
+  let turnMeter, accessButton, modelButton, turnToolbar, turnResize, turnSyncTimer, modelObserver;
   let effortCapsule, effortThumb, effortLabels = [], effortLevels = [], effortSignature = "";
   let effortActive = 0, effortDrag = null, effortSwitching = false;
   const effortName = value => String(value || "");
@@ -1052,17 +1118,31 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const width = right.left - left.right - 8;
     const turn = usageSnapshot?.turn;
     const current = turn && turn.id === threadId() ? turn : null;
-    const speed = Number.isFinite(current?.tps) ? current.tps.toFixed(1) : "—";
+    const requestTps = current?.route?.requestTps;
+    const speed = Number.isFinite(requestTps) ? requestTps.toFixed(1) + " TPS"
+      : Number.isFinite(current?.tps) ? "均 " + current.tps.toFixed(1) + " TPS" : "TPS 待采样";
     const cost = Number.isFinite(current?.usd)
       ? "$" + current.usd.toFixed(current.usd < 0.01 ? 4 : 2) : "—";
-    const tokens = current ? formatTokens(current.tokens) + " tok" : "—";
+    const tokens = Number.isFinite(current?.tokens) ? formatTokens(current.tokens) + " tok" : "—";
     const quotas = current?.quota?.map(q => q.label + " ≈" + q.percent + "%") || [];
     const amount = quotas[0] || tokens;
     const requested = current?.model;
-    const model = modelShort(requested);
-    const effort = current?.effort;
+    const selected = selectedModelId();
+    const route = current?.route;
+    const response = route?.served || current?.responseModel;
+    const warning = [route?.changed && "模型变更",route?.lower && "档位降低"].filter(Boolean).join(" · ");
+    const model = response && !current.ended
+      ? (!route && current.inferred ? "≈" : "") + modelShort(response)
+      : modelShort(selected || response || requested);
+    const effort = (!current?.ended && route?.effort) || selectedEffort() || current?.effort;
     const effortText = effort ? effortName(effort) : "";
-    const full = [speed + " TPS", model, effortText ? "档位 " + effortText : "", "本轮 " + amount, "API ≈" + cost]
+    const threads = usageSnapshot?.analytics?.threads;
+    const activeId = current?.id || threadId();
+    const agents = activeId && threads ? threads.find(row => row.id === activeId)?.agentCount ?? 0 : "—";
+    const bytes = current?.sessionBytes;
+    const size = Number.isSafeInteger(bytes) ? (bytes / 1000000).toFixed(1) + " MB" : "—";
+    const full = [speed, model, effortText ? "档位 " + effortText : "", "子代理运行中 " + agents,
+      "对话 " + size, "本轮 " + amount, "API ≈" + cost]
       .filter(Boolean).join("  ·  ");
     turnMeter.hidden = width < 48 || !left.width || !right.width || Math.abs(left.top - right.top) > 22;
     if (turnMeter.hidden) {
@@ -1072,11 +1152,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     positionEffortCapsule(left, right, width);
     const shortQuota = quotas.length ? "≈" + current.quota[0].percent + "%" : tokens;
     const meterWidth = Math.max(width, (turnToolbar?.getBoundingClientRect?.().width || 0) - 160);
-    const label = meterWidth >= (model ? 390 : 254) ? full : meterWidth >= 200
-      ? speed + " TPS" + (model ? " · " + model : "") + (effortText ? " · " + effortText : "") +
-        " · " + shortQuota + " · " + cost
-      : speed + "t/s " + effortText + " " + model;
-    if (turnMeter.textContent !== label) turnMeter.textContent = label;
+    const compact = [speed, model, effortText, "子代理 " + agents, size, shortQuota, cost];
+    const label = meterWidth >= (model ? 610 : 430) ? full
+      : compact.slice(0, meterWidth >= 420 ? 7 : meterWidth >= 300 ? 5 : 4).filter(Boolean).join(" · ");
+    const display = warning ? "⚠ " + warning + " · " + label : label;
+    if (turnMeter.textContent !== display) turnMeter.textContent = display;
     const toolbarRect = turnToolbar?.getBoundingClientRect?.();
     const leftBottom = Number.isFinite(left.bottom) ? left.bottom : left.top + (left.height || 0);
     const rightBottom = Number.isFinite(right.bottom) ? right.bottom : right.top + (right.height || 0);
@@ -1087,13 +1167,20 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     turnMeter.style.top = (viewport > 20 ? Math.min(rowBottom + 6, viewport - 12) : rowBottom + 6) + "px";
     turnMeter.style.maxWidth = meterWidth + "px";
     turnMeter.title = current
-      ? [full, "本轮共 " + current.tokens.toLocaleString() + " tokens",
+      ? [full, Number.isFinite(current.tokens) ? "本轮共 " + current.tokens.toLocaleString() + " tokens" : "",
         requested ? "实际请求模型 " + requested : "请求模型等待记录",
-        effortText ? "本轮实际档位 " + effortText : "",
-        "TPS 为本轮平均输出速度，包含工具等待时间",
+        route ? "Magpie 上游记录 " + (route.provider || "未知供应商") + " · " + route.served +
+          " · " + (route.effort || "未记录档位") : "未匹配到 Magpie 上游记录",
+        warning,
+        current.responseModel ? (current.inferred ? "指纹推测模型 " : "响应记录模型 ") + current.responseModel : "尚无响应模型记录",
+        current.fingerprint ? "后端指纹 " + current.fingerprint : "未提供后端指纹",
+        selected && selected !== response ? "输入框选择 " + selected : "",
+        current.effort ? "本轮请求档位 " + effortName(current.effort) : "",
+        Number.isFinite(requestTps) ? "TPS 按最近一次模型请求的输出量和耗时计算，含首字等待，不计请求之间的空闲" : "",
+        Number.isFinite(current.tps) ? "本轮平均 " + current.tps.toFixed(1) + " TPS，包含工具等待，结束后停止计时" : "",
         quotas.length ? "账号窗口变化 " + quotas.join(" / ") + "，可能包含并发用量" : "暂无额度快照，显示本轮 Token 数",
         "按标准 API 价格估算，已区分缓存命中，不代表实际扣费"].filter(Boolean).join("\n")
-      : "等待当前会话的本轮用量快照";
+      : full + "\n等待当前会话的本轮用量快照";
     turnMeter.setAttribute("aria-label", turnMeter.title);
     turnMeter.style.fontSize = width < 154 ? "10px" : "11px";
   };
@@ -1266,8 +1353,12 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const reconcileTurnMeter = () => {
     if (!shadow || !runtime.control || destroyed) return;
     if (restartTicket && restartTicket.id !== threadId()) cancelRestart();
-    const toolbar = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
-      .find(el => el.getClientRects().length) || document.querySelector('[data-ds-part="composer"]');
+    const toolbars = [...document.querySelectorAll('[data-ds-part="composer-toolbar"], [data-composer-footer-responsive]')]
+      .filter(el => el.getClientRects().length && !el.closest?.('[data-app-shell-active-page="false"]'));
+    const toolbar = toolbars.find(el => el.closest?.("[data-composer-body]") &&
+      el.querySelector?.("[data-selected-reasoning-effort]")) ||
+      toolbars.find(el => el.closest?.("[data-composer-body]")) || toolbars[0] ||
+      document.querySelector('[data-ds-part="composer"]');
     syncComposerActions(toolbar);
     const buttons = [...(toolbar?.querySelectorAll('button, [role="button"]') || [])]
       .filter(el => el.getClientRects().length);
@@ -1290,6 +1381,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       turnMeter.setAttribute("role", "status");
       shadow.appendChild(turnMeter);
       turnResize = new ResizeObserver(positionTurnMeter);
+      modelObserver = new MutationObserver(positionTurnMeter);
       window.addEventListener("scroll", positionTurnMeter, true);
       window.addEventListener("resize", positionTurnMeter);
     }
@@ -1298,6 +1390,9 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       modelButton = model;
       turnToolbar = toolbar;
       turnResize.disconnect();
+      modelObserver.disconnect();
+      modelObserver.observe(model, { subtree:true, childList:true, attributes:true,
+        attributeFilter:["data-model-selection-label", "data-selected-reasoning-effort"] });
       for (const el of [toolbar, access, model]) if (el) turnResize.observe(el);
     }
     positionTurnMeter();
@@ -1420,7 +1515,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const row = active.get(id);
       const label = retryLabel(id,kind) || islandLabels[kind] || "运行中";
       const name = islandRow(id)?.getAttribute("data-app-action-sidebar-thread-title") || title || "对话 " + id.slice(0, 8);
-      const detail = [row?.model?.split("/").at(-1), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
+      const detail = [(row?.inferred ? "≈" : "") + modelShort(row?.responseModel || row?.model), row?.effort, row?.agentCount && row.agentCount + " 个子代理"].filter(Boolean).join(" · ");
       return `<button type="button" data-thread="${escapeHtml(id)}" data-kind="${kind}">
         <strong>${escapeHtml(name)}</strong><span>${label}</span><small>${escapeHtml(detail)}</small></button>`;
     };
@@ -1477,6 +1572,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (type !== "mcp-notification" || !["turn/completed", "thread/status/changed", "turn/started", "error", "item/completed"].includes(method)) return;
     const id = params?.threadId;
+    if (method === "turn/started" && pendingComposerGoal &&
+        (id === pendingComposerGoal.id || (!pendingComposerGoal.id && id === handoffCurrent()))) pendingComposerGoal = null;
     if (method === "item/completed" && (!waiting.has(id) || params.item?.type !== "userMessage")) return;
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || usageSnapshot?.analytics?.childIds?.includes(id)) return;
     if (restartTicket?.id === id && (method === "turn/started" ||
@@ -1491,7 +1588,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       else if (flags.includes("waitingOnUserInput")) kind = "input";
       else if (waiting.has(id) && (params.status?.type !== "active" || !Array.isArray(params.status.activeFlags))) return;
     } else if (method === "turn/completed") {
-      if (params.turn?.status === "completed") kind = "done";
+      if (params.turn?.status === "completed") kind = sseTimeout(params.turn.error) ? "failed" : "done";
       if (params.turn?.status === "failed") kind = "failed";
     } else if (method === "error") {
       if (params.willRetry !== false) return;
@@ -1801,6 +1898,34 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         ? `Astra 综合单价按 ${escapeHtml(reference.day)} 的 ¥${reference.cost} ÷ ${numeric(reference.tokens)} Token 折算。区间成本按所选日期的 Token 总量计算，分类单价按区间内的 API 估价占比分摊。`
         : `ChatGPT 暂按 ¥${plan.chat} 覆盖 ${plan.units} 份 ${escapeHtml(plan.day)} 的全部 GPT 用量估算。`}</div></section>`;
   };
+  const quotaTrendHtml = () => {
+    const history = usageSnapshot?.history;
+    const rows = history?.weeks;
+    const heading = "<strong>Codex · 周额度趋势（仅 GPT）</strong>";
+    if (!rows?.length) return heading + '<div class="basis">' +
+      (history?.loading ? "正在读取历史对话…" : "暂无带周额度记录的对话") + "</div>";
+    const peak = Math.max(...rows.map(row => row.estimatedUsd || 0));
+    const liveReset = usageSnapshot.windows?.find(w => w.label === "7d")?.resetsAt;
+    const cards = rows.map((row,index) => {
+      const date = new Date(row.reset * 1000);
+      const active = Math.abs(liveReset - row.reset) <= 3600 && row.reset * 1000 > Date.now();
+      const label = date.toLocaleDateString("zh-CN",{month:"2-digit",day:"2-digit"});
+      const previous = rows[index + 1]?.estimatedUsd;
+      const delta = previous && row.estimatedUsd ? (row.estimatedUsd / previous - 1) * 100 : null;
+      const change = delta == null ? "" : " · 较上期 " + (delta > 0 ? "+" : "") + delta.toFixed(1) + "%";
+      const width = peak && row.estimatedUsd ? 100 * row.estimatedUsd / peak : 0;
+      return `<section class="usage-item" title="${escapeHtml(date.toLocaleString())} 重置">
+        <div class="thread-heading"><b>${active ? "本期 · " : ""}${label} 重置</b><b>整周估算 ${dollars(row.estimatedUsd)}</b></div>
+        <div class="usage-track"><i style="width:${width}%"></i></div>
+        <div>已用 ${+row.used.toFixed(2)}% · API ≈ ${dollars(row.usd)}${change}</div>
+      </section>`;
+    });
+    return heading + '<div class="basis">' + (history.loading ? "正在更新。 " : "") +
+      (history.partial ? "部分日志不完整，估算可能偏低。 " : "") +
+      '按本机记录的重置时间分组，整周估算为等效 API 费用除以已用比例。横条按最高估值缩放，多账号的周期可能重叠。</div>' +
+      cards.slice(0,3).join("") + (cards.length > 3
+        ? '<details><summary>更早的 ' + (cards.length - 3) + ' 期</summary>' + cards.slice(3).join("") + '</details>' : "");
+  };
   const usageBreakdown = rows => {
     const a = usageSnapshot?.analytics;
     const week = usageView === "week";
@@ -1811,7 +1936,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
       const cards = rows.map(row => {
         const rank = levels.indexOf(row.effort) + 1;
-        const modelName = row.model?.split("/").at(-1) || "等待模型记录";
+        const modelName = (row.inferred ? "≈" : "") + ((row.responseModel || row.model)?.split("/").at(-1) || "等待模型记录");
         const percent = total && Number.isFinite(row.total) ? row.total / total * 100 : null;
         return `<section class="usage-item thread-card" data-level="${rank}">
           <div class="thread-heading"><strong>${escapeHtml(row.title || "对话 " + row.id.slice(0, 8))}</strong>
@@ -1836,16 +1961,17 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     const check = usageSnapshot?.weeklyProbe;
     const checkMessage = {
       baseline:"已监测周额度", sending:"正在发送临时消息", decreased:"临时消息已完成，额度已下降",
-      completed:"临时消息已完成，暂未确认百分比下降", failed:"未确认临时消息完成，不重复发送",
+      completed:check?.probeInfo?.replied ? "临时对话已回复 OK，额度百分比未下降" : "临时消息已完成，暂未确认百分比下降",
+      failed:check?.probeInfo?.retryAt ? "临时消息失败，将自动重试" : "临时消息未确认成功，已停止重试",
       unavailable:"暂时无法核对周额度",
     }[check?.result];
-    return tabs + `<strong>OpenCode Go · 剩余额度</strong>`
+    return tabs + quotaTrendHtml() + `<strong>OpenCode Go · 剩余额度</strong>`
       + (oc?.length ? oc.map((row,i) => `<div class="oc-row"><b>账户 ${i+1}</b>
         ${row.windows.map(w => `<span title="${w.resetsAt ? escapeHtml(new Date(w.resetsAt).toLocaleString()) + " 重置" : ""}">${escapeHtml(w.label)} ${w.remaining}%</span>`).join("") || "查询失败，请检查密钥或网络"}</div>`).join("") : oc ? "尚未配置账户" : "暂未取得额度")
       + '<div class="basis">在 DreamSkin 的「设置与维护」中管理 OpenCode Go 密钥。</div>'
       + `<strong>Codex · 周额度预计${etaText().startsWith("约") ? etaText() + "后耗尽" : etaText()}</strong>
         ${checkMessage ? '<div class="basis">' + checkMessage + (Number.isFinite(check.remaining) ? ' · 剩余 ' + check.remaining + '%' : '') + '</div>' : ''}
-        <div class="basis">${basis}。按当前模型组合分摊整周额度，API 为美元等效估值，不是账单。</div>`
+        <div class="basis">${basis}。只统计 GPT 模型，API 为美元等效估值，不是账单。</div>`
       + (a?.models || []).map(m => `<section class="usage-item"><b>${escapeHtml(m.model === "unknown" ? "未识别模型" : m.model)}</b>
         <div>已记录　${numeric(m.total)} Token　${dollars(m.usd)}</div>
         <div>整周约　${numeric(m.estimatedTokens)} Token　${dollars(m.estimatedUsd)}</div></section>`).join("");
@@ -1875,11 +2001,13 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (detail) {
       const tokens = usageSnapshot?.tokens;
+      const expanded = detail.querySelector("details[open]");
       detail.innerHTML = `${usageBreakdown(rows)}${usageWindowsHtml(false)}
         <div class="token-summary">
           <span>今日 Token</span><b>${tokens ? formatTokens(tokens.total) : "—"}</b>
           <small>${tokens ? `输入 ${formatTokens(tokens.input)} · 缓存 ${formatTokens(tokens.cachedInput)} · 输出 ${formatTokens(tokens.output)}` : "等待今日 Codex 用量快照"}</small>
         </div>`;
+      if (expanded) detail.querySelector("details")?.setAttribute("open","");
     }
   };
   const renderWallpaperStatus = () => {
@@ -1888,11 +2016,51 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (target) target.textContent = settings.wallpaper.name || "当前主题壁纸";
   };
 
-  const writeComposerPrompt = (prompt) => {
-    const editor = document.querySelector(
+  let capabilityBusy = false;
+  let capabilitySignature = "";
+  const capabilityEditor = () => document.querySelector(
       '[data-ds-part="composer"] textarea, [data-ds-part="composer"] [contenteditable="true"], ' +
       '.composer-surface-chrome textarea, .composer-surface-chrome [contenteditable="true"]',
     );
+  const capabilityEditorText = (editor) => String(
+    "value" in editor ? editor.value : editor.textContent || "",
+  );
+  const capabilityComposerRoot = (editor) => editor.closest?.('[data-ds-part="composer"]') ||
+    editor.closest?.('.composer-surface-chrome') ||
+    document.querySelector('[data-ds-part="composer"]')?.closest?.('[class*="composer"]') ||
+    document.querySelector('.composer-surface-chrome') || editor.parentElement || document;
+  const capabilityDraftPresent = (editor, root) => Boolean(
+    capabilityEditorText(editor).trim() ||
+    editor.querySelector?.('img,[contenteditable=false]') ||
+    root?.querySelector?.('[data-attachment-id],[data-composer-attachment],[data-file-attachment]'),
+  );
+  const capabilitySendButton = (root) => {
+    const scopes = [
+      root,
+      document.querySelector('[data-app-shell-active-page="true"]'),
+      document.querySelector('[data-ds-part="home"]'),
+      document,
+    ];
+    for (const scope of new Set(scopes.filter(Boolean))) {
+      const button = [...(scope.querySelectorAll?.("button") || [])].find((candidate) => {
+        const label = String(candidate.getAttribute?.("aria-label") || candidate.textContent || "").trim();
+        return /^(发送|发送消息|Send|Send message)$/i.test(label) &&
+          !candidate.disabled && candidate.getAttribute?.("aria-disabled") !== "true" &&
+          (Number(candidate.offsetWidth) > 0 || candidate.getClientRects?.().length > 0);
+      });
+      if (button) return button;
+    }
+  };
+  const allCapabilityCards = () => [
+    ...CAPABILITY_DEFAULTS.map((card) => ({ ...card, custom: false })),
+    ...settings.customCapabilities.map((card) => ({ ...card, custom: true })),
+  ];
+  const enabledCapabilityCards = () => {
+    const enabled = new Set(settings.capabilityIds);
+    return allCapabilityCards().filter((card) => enabled.has(card.id));
+  };
+  const writeComposerPrompt = (prompt, existingEditor = null) => {
+    const editor = existingEditor || capabilityEditor();
     if (!editor) return false;
     editor.focus?.();
     if (!("value" in editor)) {
@@ -1902,7 +2070,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         range.selectNodeContents(editor);
         selection.removeAllRanges();
         selection.addRange(range);
-        if (document.execCommand?.("insertText", false, prompt)) return true;
+        if (document.execCommand?.("insertText", false, prompt)) return editor;
       }
       editor.textContent = prompt;
     } else {
@@ -1916,10 +2084,53 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
         bubbles: true, inputType: "insertText", data: prompt,
       }));
     }
-    return true;
+    return editor;
   };
 
-  const reconcileCapabilityCards = () => {
+  const activateCapabilityCard = async (card, button) => {
+    if (capabilityBusy) return;
+    const editor = capabilityEditor();
+    if (!editor) {
+      branchStatus("未找到输入框，请先打开新聊天页面");
+      return;
+    }
+    const root = capabilityComposerRoot(editor);
+    if (settings.capabilityAutoSend && capabilityDraftPresent(editor, root)) {
+      branchStatus("输入框已有草稿或附件，未发送，请先清空或关闭一键发送");
+      return;
+    }
+    capabilityBusy = true;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    try {
+      writeComposerPrompt(card.prompt, editor);
+      if (!settings.capabilityAutoSend) return;
+      const send = await waitFor(() => {
+        if (destroyed || editor.isConnected === false) return null;
+        return capabilitySendButton(root);
+      }, 3000);
+      if (!send || destroyed || editor.isConnected === false) {
+        branchStatus(`已填入「${card.label}」，但未找到可用的发送按钮`);
+        return;
+      }
+      const beforeThread = threadId();
+      send.click();
+      const accepted = await waitFor(() => destroyed || editor.isConnected === false ||
+        !capabilityEditorText(editor).trim() || threadId() !== beforeThread, 4000);
+      branchStatus(accepted ? `已发送「${card.label}」` : `已点击发送「${card.label}」，请检查新对话`);
+    } catch (error) {
+      console.warn("[dream-skin] capability card failed", error);
+      branchStatus(`「${card.label}」未发送，请检查输入框状态`);
+    } finally {
+      capabilityBusy = false;
+      if (button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    }
+  };
+
+  const reconcileCapabilityCards = (force = false) => {
     const home = document.querySelector?.('[data-ds-part="home"]');
     const source = home?.querySelector?.('[data-feature="game-source"]');
     const hostNode = source?.parentElement || home;
@@ -1938,8 +2149,11 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     }
     if (!hostNode) {
       document.getElementById(CAPABILITY_GRID_ID)?.remove();
+      capabilitySignature = "";
       return;
     }
+    const cards = enabledCapabilityCards();
+    const signature = JSON.stringify([settings.capabilityAutoSend, cards]);
     let grid = document.getElementById(CAPABILITY_GRID_ID);
     if (!grid || grid.parentElement !== hostNode) {
       grid?.remove();
@@ -1947,20 +2161,53 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       grid.id = CAPABILITY_GRID_ID;
       grid.setAttribute("role", "list");
       hostNode.appendChild(grid);
+      capabilitySignature = "";
     }
-    if (grid.children.length === CAPABILITIES.length) return;
+    if (!force && grid.children.length && signature === capabilitySignature) return;
+    capabilitySignature = signature;
     grid.replaceChildren();
-    for (const [label, prompt] of CAPABILITIES) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.setAttribute("data-dream-capability-card", "");
-      card.setAttribute("role", "listitem");
-      card.setAttribute("aria-label", `${label}：写入优化目标`);
-      card.innerHTML = `<strong>${escapeHtml(label)}</strong><small>点击写入优化目标 →</small>`;
-      card.addEventListener("click", () => writeComposerPrompt(prompt));
-      grid.appendChild(card);
+    if (!cards.length) {
+      const empty = document.createElement("p");
+      empty.setAttribute("data-dream-capability-empty", "");
+      empty.style.cssText = "grid-column:1/-1;margin:0;padding:22px;text-align:center;color:var(--ds-muted);";
+      empty.textContent = "尚未启用快捷卡片，请在 DreamSkin 的「卡片」设置中添加。";
+      grid.appendChild(empty);
+      return;
+    }
+    for (const definition of cards) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-dream-capability-card", definition.id);
+      button.setAttribute("data-capability-id", definition.id);
+      button.setAttribute("role", "listitem");
+      button.setAttribute("aria-label",
+        `${definition.label}：${settings.capabilityAutoSend ? "一键发送" : "写入输入框"}`);
+      const action = settings.capabilityAutoSend ? "点击一键发送 →" : "点击写入输入框 →";
+      button.innerHTML = `<strong>${escapeHtml(definition.label)}</strong><small>${action}</small>`;
+      button.addEventListener("click", () => void activateCapabilityCard(definition, button));
+      grid.appendChild(button);
     }
   };
+
+  const renderCapabilitySettings = () => {
+    if (!shadow) return;
+    const list = shadow.querySelector("[data-capability-settings]");
+    if (!list) return;
+    const enabled = new Set(settings.capabilityIds);
+    list.innerHTML = allCapabilityCards().map((card) => `
+      <div class="capability-setting-row" data-capability-setting="${escapeHtml(card.id)}">
+        <input type="checkbox" data-capability-enabled="${escapeHtml(card.id)}" ${enabled.has(card.id) ? "checked" : ""}>
+        <span><b>${escapeHtml(card.label)}</b><small>${card.custom ? "自定义" : "内置"}</small></span>
+        ${card.custom
+          ? `<button type="button" data-action="capability-delete" data-capability-delete="${escapeHtml(card.id)}" aria-label="删除卡片 ${escapeHtml(card.label)}">删除</button>`
+          : ""}
+      </div>`).join("");
+    const count = shadow.querySelector("[data-capability-count]");
+    if (count) count.textContent = `${enabled.size} 张已启用 · ${settings.customCapabilities.length}/${CAPABILITY_LIMITS.custom} 张自定义`;
+    const autoSend = shadow.querySelector('[data-setting="capabilityAutoSend"]');
+    if (autoSend) autoSend.checked = settings.capabilityAutoSend;
+  };
+
 
   const panelMarkup = () => {
     const catalog = Array.isArray(runtime.wallpaperEngine?.catalog)
@@ -2017,6 +2264,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           <button type="button" data-tab="glass">玻璃</button>
           <button type="button" data-tab="type">字体</button>
           <button type="button" data-tab="performance">性能</button>
+          <button type="button" data-tab="capabilities">卡片</button>
           <button type="button" data-tab="usage">额度</button>
         </nav>
         <main>
@@ -2078,10 +2326,32 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
           </article>
           <article data-page="performance" hidden>
             <div class="settings-grid">
+      <label class="check"><input type="checkbox" data-auth-enabled ${authEnabled ? "checked" : ""}><span>自动授权</span></label>
+      <label class="check"><input type="checkbox" data-setting="authTextMatch" ${settings.authTextMatch ? "checked" : ""}><span>命中关键词就提交第一项</span></label>
+      <label>授权关键词<input type="text" maxlength="120" data-setting="authKeywords" value="${escapeHtml(settings.authKeywords)}"></label>
+              <label class="check"><input type="checkbox" data-setting="longChatHandoff" ${settings.longChatHandoff ? "checked" : ""}><span>长对话自动转接并归档</span></label>
+              <label>对话消息达到<select data-setting="handoffMessages">${handoffCounts.map(n => `<option value="${n}" ${Number(settings.handoffMessages) === n ? "selected" : ""}>${n.toLocaleString("zh-CN")} 条</option>`).join("")}</select></label>
+            </div>
+            <strong data-handoff-size></strong>
+            <div class="capability-note">用户和助手每条消息各计一次，不计工具调用、系统消息或文件大小。当前对话运行中达到阈值后，沿用原名、模型和档位转接，确认接收后归档原对话。</div>
+            <div class="settings-grid">
               <label><span>动画帧率</span><select data-performance="animationFps">${["system", "165", "120", "90", "60", "30"].map((value) => `<option value="${value}" ${String(settings.performance.animationFps) === value ? "selected" : ""}>${value === "system" ? "跟随屏幕 / 不限帧" : `${value} FPS`}</option>`).join("")}</select></label>
               <label><span>特效分辨率</span><select data-performance="effectResolution">${[["1", "100% 极致"], [".75", "75% 平衡"], [".5", "50% 节能"]].map(([value, label]) => `<option value="${value}" ${String(settings.performance.effectResolution) === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
             </div>
             ${[["antialias", "Canvas 抗锯齿"], ["pauseHidden", "后台暂停可选动画"], ["domOptimization", "限制 DOM 扫描与合并更新"], ["gpuHints", "启用 GPU 合成提示"]].map(([key, label]) => `<label class="check"><input type="checkbox" data-performance="${key}" ${settings.performance[key] ? "checked" : ""}><span>${label}</span></label>`).join("")}
+          </article>
+          <article data-page="capabilities" hidden>
+            <label class="check"><input type="checkbox" data-setting="capabilityAutoSend" ${settings.capabilityAutoSend ? "checked" : ""}><span>点击卡片后一键发送（默认开启）</span></label>
+            <div class="capability-note">关闭后只把内容写入输入框。输入框已有草稿或附件时不会自动发送或覆盖。</div>
+            <div class="section-title"><span>新聊天快捷卡片</span><b data-capability-count></b></div>
+            <div class="capability-settings" data-capability-settings></div>
+            <section class="capability-editor">
+              <strong>添加自定义卡片</strong>
+              <label><span>卡片名称</span><input type="text" data-capability-label maxlength="${CAPABILITY_LIMITS.label}" placeholder="例如：整理本周待办"></label>
+              <label><span>点击后发送的内容</span><textarea data-capability-prompt maxlength="${CAPABILITY_LIMITS.prompt}" rows="4" placeholder="输入希望 Codex 执行的任务"></textarea></label>
+              <button type="button" data-action="capability-add">添加卡片</button>
+              <small data-capability-edit-status role="status"></small>
+            </section>
           </article>
           <article data-page="usage" hidden>
             <label class="check"><input type="checkbox" data-setting="usageVisible" ${settings.usageVisible ? "checked" : ""}><span>在顶栏显示额度摘要</span></label>
@@ -2121,7 +2391,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       font-family: "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
     }
     *,*::before,*::after { box-sizing: border-box; }
-    button,input,select { font: inherit; color: inherit; }
+    button,input,select,textarea { font: inherit; color: inherit; }
     .launcher,.usage-meter,.panel,.panel * {
       -webkit-app-region: no-drag !important;
       app-region: no-drag !important;
@@ -2346,6 +2616,22 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     .settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
     .settings-grid label { min-width:0; }
     .settings-grid label>span { font-weight:650; color:#111; }
+    input[type="text"],textarea { width:100%; min-width:0; max-width:100%; border:1px solid rgba(17,17,17,.12); border-radius:10px; background:rgba(255,255,255,.26); padding:8px 10px; outline:none; }
+    input[type="text"] { height:34px; }
+    textarea { min-height:76px; resize:vertical; line-height:1.5; }
+    input[type="text"]:focus,textarea:focus { border-color:rgba(61,151,78,.52); box-shadow:0 0 0 3px rgba(83,180,102,.12); }
+    .capability-note { color:rgba(17,17,17,.64); font-size:11px; line-height:1.55; }
+    .capability-settings { display:grid; gap:7px; }
+    .capability-setting-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:9px; padding:8px 9px; border-radius:11px; background:rgba(255,255,255,.16); }
+    .capability-setting-row input { accent-color:#56b865; }
+    .capability-setting-row span { display:grid; min-width:0; gap:2px; }
+    .capability-setting-row b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+    .capability-setting-row small { color:rgba(17,17,17,.55); font-size:10px; }
+    .capability-setting-row button,.capability-editor>button { min-height:28px; border:1px solid rgba(17,17,17,.1); border-radius:9px; background:rgba(255,255,255,.3); padding:0 9px; cursor:pointer; font-size:11px; }
+    .capability-setting-row button:hover,.capability-editor>button:hover { background:rgba(255,255,255,.5); }
+    .capability-editor { display:grid; gap:9px; padding:12px; border-radius:14px; background:rgba(255,255,255,.14); }
+    .capability-editor strong { font-size:12px; }
+    .capability-editor small { min-height:15px; color:rgba(17,17,17,.62); font-size:10px; }
     .type-grid { display:block; }
     .type-row { display:grid; grid-template-columns:58px 1fr 54px 44px; align-items:center; gap:7px; min-height:48px; border-bottom:1px solid rgba(17,17,17,.08); }
     .type-row b { font-size:11px; }
@@ -2395,6 +2681,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const setPanelOpen = (open) => {
     panelOpen = Boolean(open);
     if (panel) panel.hidden = !panelOpen;
+    if (panelOpen) refreshHandoffSize(usageSnapshot?.turn);
+    else if (usageSnapshot?.turn?.id === threadId()) considerLongChat(threadId(), usageSnapshot?.turn);
     host?.setAttribute("data-open", panelOpen ? "true" : "false");
   };
 
@@ -2430,6 +2718,49 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     if (button.dataset.tab) return showTab(button.dataset.tab);
     const action = button.dataset.action;
     if (action === "close") return setPanelOpen(false);
+    if (action === "capability-add") {
+      const labelInput = panel.querySelector("[data-capability-label]");
+      const promptInput = panel.querySelector("[data-capability-prompt]");
+      const editStatus = panel.querySelector("[data-capability-edit-status]");
+      const label = String(labelInput?.value || "").trim();
+      const prompt = String(promptInput?.value || "").trim();
+      const say = (message) => { if (editStatus) editStatus.textContent = message; };
+      if (!label || !prompt) return say("请填写卡片名称和发送内容");
+      if (label.length > CAPABILITY_LIMITS.label || prompt.length > CAPABILITY_LIMITS.prompt) {
+        return say("卡片名称或发送内容超过长度限制");
+      }
+      if (settings.customCapabilities.length >= CAPABILITY_LIMITS.custom) {
+        return say(`最多添加 ${CAPABILITY_LIMITS.custom} 张自定义卡片`);
+      }
+      if (enabledCapabilityCards().length >= CAPABILITY_LIMITS.active) {
+        return say(`最多启用 ${CAPABILITY_LIMITS.active} 张卡片`);
+      }
+      let id;
+      do {
+        id = "custom-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+      } while (allCapabilityCards().some((card) => card.id === id));
+      settings.customCapabilities.push({ id, label, prompt });
+      settings.capabilityIds.push(id);
+      persist();
+      if (labelInput) labelInput.value = "";
+      if (promptInput) promptInput.value = "";
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
+      say(`已添加「${label}」`);
+      return;
+    }
+    if (action === "capability-delete") {
+      const id = button.dataset.capabilityDelete;
+      if (!settings.customCapabilities.some((card) => card.id === id)) return;
+      settings.customCapabilities = settings.customCapabilities.filter((card) => card.id !== id);
+      settings.capabilityIds = settings.capabilityIds.filter((candidate) => candidate !== id);
+      persist();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
+      const editStatus = panel.querySelector("[data-capability-edit-status]");
+      if (editStatus) editStatus.textContent = "已删除自定义卡片";
+      return;
+    }
     if (action === "pause-skin") {
       const status = shadow.querySelector("[data-control-status]");
       const bindingName = runtime.control?.pauseBinding;
@@ -2462,6 +2793,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       persist();
       applyRangeSettings();
       await configureMediaNode();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
       setPanelOpen(false);
     } else if (button.dataset.colorReset) {
       settings.customized = true;
@@ -2528,10 +2861,28 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       await configureMediaNode();
       return;
     }
+    if (input.hasAttribute("data-auth-enabled")) {
+      if (input.checked !== authEnabled) islandBoard.querySelector("[data-auto-authorize]").click();
+      return;
+    }
     if (input.dataset.setting) {
       const key = input.dataset.setting;
-      settings.customized = true;
       settings[key] = input.type === "checkbox" ? input.checked : input.value;
+      if (key === "authTextMatch" || key === "authKeywords") {
+        persist();
+        if (authEnabled) checkAuthorization();
+        return;
+      }
+      if (key === "longChatHandoff" || key === "handoffMessages") {
+        persist();
+        return;
+      }
+      if (key === "capabilityAutoSend") {
+        persist();
+        reconcileCapabilityCards(true);
+        return;
+      }
+      settings.customized = true;
       if (key === "autoAccent") {
         const color = shadow.querySelector('[data-setting="customAccent"]');
         if (color) color.disabled = settings.autoAccent;
@@ -2539,6 +2890,24 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       }
       persist();
       applyRangeSettings();
+      return;
+    }
+    if (input.dataset.capabilityEnabled) {
+      const id = input.dataset.capabilityEnabled;
+      if (!allCapabilityCards().some((card) => card.id === id)) return;
+      if (input.checked && !settings.capabilityIds.includes(id) &&
+          settings.capabilityIds.length >= CAPABILITY_LIMITS.active) {
+        input.checked = false;
+        const editStatus = panel.querySelector("[data-capability-edit-status]");
+        if (editStatus) editStatus.textContent = `最多启用 ${CAPABILITY_LIMITS.active} 张卡片`;
+        return;
+      }
+      settings.capabilityIds = input.checked
+        ? [...new Set([...settings.capabilityIds, id])]
+        : settings.capabilityIds.filter((candidate) => candidate !== id);
+      persist();
+      renderCapabilitySettings();
+      reconcileCapabilityCards(true);
       return;
     }
     if (input.dataset.wallpaperRange) {
@@ -2809,6 +3178,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `<style>${controlCss}</style>${panelMarkup()}`;
     panel = shadow.querySelector(".panel");
+    renderCapabilitySettings();
     installIsland();
     installNewChat();
     shadow.addEventListener("click", onShadowClick);
@@ -2874,6 +3244,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
   const updateTurn = (id, turn) => {
     if (destroyed || id !== threadId()) return;
     usageSnapshot = { ...usageSnapshot, turn: turn && { ...turn, id } };
+    if (panelOpen) refreshHandoffSize(usageSnapshot.turn);
+    considerLongChat(id, turn);
     if (turnMeter && accessButton?.isConnected && modelButton?.isConnected) positionTurnMeter();
     else reconcileTurnMeter();
   };
@@ -2883,6 +3255,8 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
       if (Array.isArray(next.analytics?.completed)) recentCompletions = next.analytics.completed;
       usageSnapshot = next;
       runtime.usage = next;
+      if (panelOpen) refreshHandoffSize(next.turn);
+      if (next.turn?.id && next.turn.id === threadId()) considerLongChat(next.turn.id, next.turn);
     }
     if (!document.hidden && !root.hasAttribute("data-dream-idle") && !root.hasAttribute("data-dream-viewing-image")) renderUsage();
     else if (!document.hidden) renderIslandBoard();
@@ -2930,6 +3304,7 @@ globalThis.__CODEX_DREAM_SKIN_INSTALL_CONTROL_CENTER__ = (context) => {
     splitObserver?.disconnect();
     clearInk();
     turnResize?.disconnect();
+    modelObserver?.disconnect();
     clearTimeout(turnSyncTimer);
     cancelRestart();
     clearTimeout(noticeTimer);

@@ -3,8 +3,35 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureDesktopTurns, createLocalRuntimeBridge, readLatestCodexUsage, summarizeTurn, unfinishedDesktopTurn,
-  weeklyMonitor, weeklyReading, weeklyRise } from "../scripts/local-runtime-bridge.mjs";
+  summarizeAnalytics, weeklyMonitor, weeklyReading, weeklyRise, copyHandoffGoal, matchMagpieRoute } from "../scripts/local-runtime-bridge.mjs";
 import { attachEmergencyPauseBinding, desktopRecovery, loadPayload, writePauseMarker } from "../scripts/injector.mjs";
+
+const routeLine = {agent:"codex",status:200,provider:"codex",native_session:"main",response_id:"resp_a",
+  served:"gpt-6.2-sol",effort:"low"};
+const route = matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","gpt-6.3-astra","high");
+assert.equal(route.changed,true);
+assert.equal(route.lower,true);
+assert.equal(matchMagpieRoute(JSON.stringify({...routeLine,out:240,ms:4000}),"main","resp_a").requestTps,60);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"child","resp_a","gpt-6.3-astra","high"),null);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_b","gpt-6.3-astra","high"),null);
+assert.equal(matchMagpieRoute(JSON.stringify(routeLine),"main","resp_a","codex/gpt-6.2-sol","low").changed,false);
+
+const originalGoal = {threadId:"source",objective:"完成本轮验收",status:"active",tokenBudget:100,tokensUsed:25};
+let targetGoal = null;
+const goalRpc = async (method,params) => {
+  if (method === "thread/goal/set") {
+    assert.equal(params.threadId,"target");
+    assert.equal(targetGoal,null);
+    targetGoal = params;
+  }
+  return {goal:params.threadId === "source" ? {...originalGoal,status:"paused"} : targetGoal};
+};
+assert.equal(await copyHandoffGoal(goalRpc,"source","target",originalGoal),true);
+assert.equal(targetGoal.objective,originalGoal.objective);
+assert.equal(targetGoal.status,"active");
+assert.equal(targetGoal.tokenBudget,75);
+targetGoal = {...targetGoal,objective:"保留已有目标"};
+assert.equal(await copyHandoffGoal(goalRpc,"source","target",originalGoal),false);
 
 const turnEvent = (second, type, extra = {}) => JSON.stringify({
   type: type === "turn_context" ? type : "event_msg", timestamp: new Date(second * 1000).toISOString(),
@@ -197,6 +224,8 @@ try {
   assert.equal(weeklyRise(week(20), week(0, "other")), false);
   assert.equal(weeklyRise(week(20), week(10)), true);
   assert.equal(weeklyRise(week(0.4), week(0)), true);
+  assert.equal(weeklyRise(week(0), { ...week(0), reset:2000000001 }), false);
+  assert.equal(weeklyRise(week(0), { ...week(0), reset:2000604800 }), true);
   let quota = week(20), probes = 0;
   const connect = async (_, dir, run) => run(async () => quota, async () => { probes++; return week(1); });
   const watch = () => weeklyMonitor(root, "fixture", () => true, connect);
@@ -237,6 +266,14 @@ try {
       assert.equal(raised.status.result,"failed");
       assert.equal(raised.status.probeInfo.stage,stage);
       assert.equal(raised.status.probeInfo.rpcCode,-32001);
+      const file = path.join(root, "weekly-probe.json");
+      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      saved.sent -= 180000;
+      await fs.writeFile(file, JSON.stringify(saved));
+      const retried = probeMonitor();
+      await retried.tick(100);
+      assert.equal(attempts, stage === "turn_failed" ? 2 : 1);
+      if (stage === "turn_failed") assert.equal(retried.status.probeInfo.replied, true);
     }
   }
   const checkpoint = path.join(root, "desktop-turns.json");
@@ -316,7 +353,78 @@ try {
   assert.notEqual(payloadWithUsage.payload, payloadWithoutUsage.payload,
     "Dynamic usage data must still reach the renderer payload.");
 
+  const quotaSample = (reset, used, total) => turnEvent(reset - 500, "token_count", {
+    rate_limits: { limit_id:"codex", primary:{ window_minutes:10080, resets_at:reset, used_percent:used } },
+    info: { last_token_usage:{ input_tokens:10000, output_tokens:0, total_tokens:10000 }, total_token_usage:{ total_tokens:total } },
+  });
+  const mixedWeek = [
+    turnEvent(1699998000,"turn_context",{model:"gpt-6.3-astra"}),
+    quotaSample(1700000000,25,10000),
+    quotaSample(1700000120,50,10000),
+    turnEvent(1699999621,"turn_context",{model:"opencode-go/deepseek-v4.1-flash"}),
+    quotaSample(1700000122,95,20000),
+    turnEvent(1699999623,"turn_context",{model:"codex-auto-review"}),
+    quotaSample(1700000124,99,30000),
+    turnEvent(1699999625,"turn_context",{model:"codex/gpt-6.3-astra"}),
+    quotaSample(1700000126,50,40000),
+  ];
+  const events = mixedWeek.map(line => JSON.parse(line)).map(record => ({
+    type:record.type, time:Date.parse(record.timestamp), data:record.payload,
+  }));
+  const summary = summarizeAnalytics([{events}], {
+    windowMinutes:10080, resetsAt:1700000000, usedPercent:50, limitId:"codex",
+  },1699999800000);
+  assert.deepEqual(summary.models, [{model:"gpt-6.3-astra", total:20000, usd:0.16,
+    estimatedTokens:40000, estimatedUsd:0.32}]);
+  await fs.writeFile(path.join(oldSessionRoot,"weekly.jsonl"), [
+    ...mixedWeek,
+    quotaSample(1700604800,0,50000),
+  ].join("\n") + "\n");
+  const chatItem = (type,text) => turnEvent(3,"item_completed", {
+    item:{type,content:[{type:type === "UserMessage" ? "text" : "Text",text}]},
+  });
+  await fs.appendFile(ordinaryFile, [
+    chatItem("UserMessage","新聊天😺"), chatItem("AgentMessage","收到"),
+    chatItem("CommandExecution","工具输出不计入对话长度"),
+  ].join("\n") + "\n");
   bridge = await createLocalRuntimeBridge({ codexHome });
+  let history = bridge.config.usage.history;
+  for (let attempt = 0; history.loading && attempt < 40; attempt++) {
+    await new Promise(resolve => setTimeout(resolve,25));
+    history = (await bridge.refreshUsage()).history;
+  }
+  assert.deepEqual(history.weeks.filter(row => row.reset < 1701000000), [
+    { reset:1700604800, used:0, usd:0.08, estimatedUsd:null },
+    { reset:1700000000, used:50, usd:0.16, estimatedUsd:0.32 },
+  ]);
+  assert.equal((await bridge.turnUsage(id)).messageCount,2);
+  const responseRecord = (model, fingerprint, turnId = turn) => JSON.stringify({
+    timestamp: new Date().toISOString(), type:"token_usage_record",
+    payload:{ thread_id:id, turn_id:turnId, response_id:"resp_test", model, system_fingerprint:fingerprint },
+  });
+  await fs.appendFile(ordinaryFile, [started,turnEvent(2,"turn_context",{model:"selected"}),
+    responseRecord("served","fp_1"), responseRecord(null,"fp_1"), responseRecord("old","fp_other","other")
+  ].join("\n") + "\n");
+  const detected = await bridge.turnUsage(id);
+  assert.equal(detected.responseModel,"served");
+  assert.equal(detected.fingerprint,"fp_1");
+  assert.equal(detected.inferred,true);
+  await fs.appendFile(ordinaryFile,responseRecord("other","fp_1") + "\n");
+  assert.equal((await bridge.turnUsage(id)).responseModel,"other");
+  await fs.appendFile(ordinaryFile,responseRecord(null,"fp_1") + "\n");
+  assert.equal((await bridge.turnUsage(id)).responseModel,null);
+  await fs.appendFile(ordinaryFile,turnEvent(5,"task_started",{turn_id:"next"}) + "\n");
+  assert.equal((await bridge.turnUsage(id)).fingerprint,undefined);
+  assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
+  await fs.appendFile(ordinaryFile, "日志追加\n");
+  assert.equal((await bridge.turnUsage(id)).sessionBytes, (await fs.stat(ordinaryFile)).size);
+  const segment = path.join(sessionRoot,"rollout-" + id + "_" + turn + ".jsonl");
+  await fs.writeFile(segment,meta + "\n" + log + "\n");
+  await fs.utimes(segment,new Date(),new Date(Date.now()+1000));
+  await bridge.refreshUsage();
+  const resumed = await bridge.turnUsage(id);
+  assert.equal(resumed.tps,20);
+  assert.equal(resumed.sessionBytes,(await fs.stat(segment)).size);
   assert.match(
     bridge.config.dreamSkinIconUrl,
     /^app:\/\/fs\/@fs\/(?:[A-Za-z]:)?\/.*\/assets\/nahida-dream-skin\.png$/,
